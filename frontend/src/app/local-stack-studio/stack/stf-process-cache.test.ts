@@ -3,6 +3,8 @@ import {
   prepareStfSourceForFinalRolloff, StfSourceCache,
 } from "./stf-process-cache";
 import { buildStfFrameSet } from "./stf-frame-generation";
+import type { StfRadialAttenuation } from "./stf-radial-weights";
+import { STF_FARNEBACK_LEVELS } from "./stf-farneback-levels";
 
 const aligned = () => ({
   sessionId: "session-A", width: 4, height: 3,
@@ -10,7 +12,7 @@ const aligned = () => ({
   matrices: [Float64Array.from([1, 0, 0, 0, 1, 0])],
 });
 
-const source = (radialAttenuation = 1, mode: "interpolation" | "extrapolation-2" = "interpolation") => {
+const source = (radialAttenuation: StfRadialAttenuation = 1, mode: "interpolation" | "extrapolation-2" = "interpolation") => {
   const frameSet = buildStfFrameSet([2, 2.5, 4], radialAttenuation, mode);
   return buildStfSourceCacheKey({ ...aligned(),
     gains: [1, 1, 1], scaledLogs: [0, 0, 0],
@@ -59,6 +61,10 @@ describe("STF Source cache isolation", () => {
     const interpolation = buildStfFrameSet([2, 2.5, 4], 1, "interpolation");
     const extrapolation = buildStfFrameSet([2, 2.5, 4], 1, "extrapolation-2");
     const key = buildStfSourceCacheKey({ ...baseInputs, frameSet: interpolation });
+    expect(STF_FARNEBACK_LEVELS).toBe(3);
+    expect(JSON.parse(key).at(-1)).toEqual(["flow-levels", 3]);
+    expect(JSON.parse(buildStfSourceCacheKey({ ...baseInputs, frameSet: off }))
+      .some((part: unknown) => Array.isArray(part) && part[0] === "flow-levels")).toBe(false);
     expect(buildStfSourceCacheKey({ ...baseInputs, frameSet: interpolation })).toBe(key);
     expect(buildStfSourceCacheKey({ ...baseInputs, frameSet: extrapolation })).not.toBe(key);
     expect(buildStfSourceCacheKey({ ...baseInputs, frameSet: off })).not.toBe(key);

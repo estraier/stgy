@@ -358,11 +358,6 @@ export default function PageBody() {
                     <option value="restore-strong">Restore+S</option>
                     <option value="gate">Gate (B)</option>
                     <option value="gate-restore">Gate (R)</option>
-                    <option value="naive-16mp">Naive 16MP</option>
-                    <option value="naive-0.5mp">Naive 0.5MP</option>
-                    <option value="naive-mixed">Naive mixed</option>
-                    <option value="enhanced-0.5mp">Enhanced 0.5MP</option>
-                    <option value="enhanced-mixed">Enhanced mixed</option>
                   </select>
                 </label>
                 <div id="stf-blur-primary-options" className="hidden items-end gap-2">
@@ -417,42 +412,6 @@ export default function PageBody() {
                 </div>
                 <div id="stf-blur-tuning-row" className="hidden w-full basis-full">
                   <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-4">
-                    <label id="stf-fine-floor-option" className="hidden flex-col items-start gap-1.5">
-                      <span className="text-xs font-medium text-gray-500">16MP floor</span>
-                      <select
-                        id="stf-fine-floor"
-                        defaultValue="32"
-                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
-                      >
-                        {[8, 16, 32, 64, 128, 256, 512, 1024].map((divisor) => (
-                          <option key={divisor} value={divisor}>P50 / {divisor}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label id="stf-coarse-floor-option" className="hidden flex-col items-start gap-1.5">
-                      <span className="text-xs font-medium text-gray-500">0.5MP floor</span>
-                      <select
-                        id="stf-coarse-floor"
-                        defaultValue="128"
-                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
-                      >
-                        {[8, 16, 32, 64, 128, 256, 512, 1024].map((divisor) => (
-                          <option key={divisor} value={divisor}>P50 / {divisor}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label id="stf-mixed-floor-option" className="hidden flex-col items-start gap-1.5">
-                      <span className="text-xs font-medium text-gray-500">Mixed floor</span>
-                      <select
-                        id="stf-mixed-floor"
-                        defaultValue="64"
-                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
-                      >
-                        {[8, 16, 32, 64, 128, 256, 512, 1024].map((divisor) => (
-                          <option key={divisor} value={divisor}>P50 / {divisor}</option>
-                        ))}
-                      </select>
-                    </label>
                     <label id="stf-blur-area-guard-option" className="hidden flex-col items-start gap-1.5">
                       <span className="text-xs font-medium text-gray-500">Area guard</span>
                       <select

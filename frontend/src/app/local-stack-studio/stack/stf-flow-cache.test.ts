@@ -1,3 +1,4 @@
+import { STF_FARNEBACK_LEVELS } from "./stf-farneback-levels";
 import {
   validateStfCachedFlow, stfFlowSessionKey,
   readStfCachedFlow, writeStfCachedFlow,
@@ -6,7 +7,12 @@ import {
 describe("STF session-owned bidirectional Flow cache", () => {
   test("the same session and geometry reuse Flow; a different session or alignment never does", () => {
     const a = stfFlowSessionKey("session-a", 0, 1, "aligned-v1", 2, 2);
+    expect(STF_FARNEBACK_LEVELS).toBe(3);
     expect(a).not.toBeNull();
+    expect(JSON.parse(a!)).toEqual([
+      "session-a", "stf-gray4mp-farneback-f-adaptive-winsize-v3",
+      0, 1, "aligned-v1", 2, 2, 21, "levels-3",
+    ]);
     expect(stfFlowSessionKey("session-a", 0, 1, "aligned-v1", 2, 2)).toBe(a);
     expect(stfFlowSessionKey("session-b", 0, 1, "aligned-v1", 2, 2)).not.toBe(a);
     expect(stfFlowSessionKey("session-a", 0, 1, "aligned-v2", 2, 2)).not.toBe(a);

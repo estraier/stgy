@@ -45,7 +45,7 @@ import type {
     : never;
 
   class DirectionClient {
-    private readonly worker = new Worker("/generated/local-stack-studio/optical-flow-direction.worker.js?revision=stf-base21-f-dependent-r2");
+    private readonly worker = new Worker("/generated/local-stack-studio/optical-flow-direction.worker.js?revision=stf-farneback-fixed3-r1");
     private readonly pending = new Map<number, {
       resolve: (value: OpticalFlowDirectionResponse) => void;
       reject: (reason: Error) => void;

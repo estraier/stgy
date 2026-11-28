@@ -1,4 +1,5 @@
 import type { StfFrameSet } from "./stf-frame-generation";
+import { STF_FARNEBACK_LEVELS } from "./stf-farneback-levels";
 
 // Version both keys whenever the aligned input, virtual warp or tone algorithm
 // changes. These keys describe actual pixel dependencies, not UI controls.
@@ -36,7 +37,7 @@ export function buildStfSourceCacheKey(inputs: StfAlignedCacheInputs & {
   frameSet?: StfFrameSet | null;
 }): string {
   const frameSet = inputs.frameSet;
-  return JSON.stringify([
+  const key: unknown[] = [
     STF_SOURCE_CACHE_VERSION,
     buildStfAlignmentCacheKey(inputs),
     Array.from(inputs.gains),
@@ -53,7 +54,14 @@ export function buildStfSourceCacheKey(inputs: StfAlignedCacheInputs & {
       frameSet.outerFrames.map((frame) => [frame.previousIndex, frame.nextIndex, frame.fNumber,
         frame.weight, frame.variant, frame.inverseWarpScale]),
     ] : null,
-  ]);
+  ];
+  // The virtual Source depends on the fixed three-level Flow field; the
+  // ungenerated/off Source is independent of Optical Flow. Preserve the
+  // previously selectable three-level cache identity for valid reuse.
+  if (frameSet && frameSet.mode !== "off") {
+    key.push(["flow-levels", STF_FARNEBACK_LEVELS]);
+  }
+  return JSON.stringify(key);
 }
 
 // One full-resolution source, independent of the much smaller Sobel/Gate cache.

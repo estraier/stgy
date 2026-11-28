@@ -4,6 +4,7 @@
 import { loadWorkerOpenCv, type OpenCvDynamic, type OpenCvRuntime } from "./opencv-runtime";
 import { transferableBuffer } from "./transfer-buffer";
 import { isStfFarnebackWinsize } from "../stack/stf-farneback-winsize";
+import { STF_FARNEBACK_LEVELS } from "../stack/stf-farneback-levels";
 import type {
   OpticalFlowDirectionRequest,
   OpticalFlowDirectionResponse,
@@ -20,7 +21,6 @@ import type {
 
   // Preserve other Farneback settings; the real-pair window is F-dependent.
   const FARNEBACK_PYR_SCALE = 0.5;
-  const FARNEBACK_LEVELS = 5;
   const FARNEBACK_ITERATIONS = 3;
   const FARNEBACK_POLY_N = 7;
   const FARNEBACK_POLY_SIGMA = 1.5;
@@ -57,7 +57,7 @@ import type {
         target,
         mat,
         FARNEBACK_PYR_SCALE,
-        FARNEBACK_LEVELS,
+        STF_FARNEBACK_LEVELS,
         winsize,
         FARNEBACK_ITERATIONS,
         FARNEBACK_POLY_N,

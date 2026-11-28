@@ -41,9 +41,9 @@ export class StfAdditionalBlurWorkerPool {
       throw error;
     }
   }
-  runAnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean, includeEnhancedCoarse: boolean, includeFine: boolean,
+  runAnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean,
     onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>) {
-    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource, includeEnhancedCoarse, includeFine), onComplete);
+    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource), onComplete);
   }
   runGateExpansionJobs(jobs: readonly LinearMergeStripeJob[],
     buildRequest: (job: LinearMergeStripeJob) => StfAdditionalBlurExpandGateRequest,

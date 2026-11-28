@@ -85,10 +85,10 @@ test("native Optical Flow worker preserves the exact Farneback settings and dire
     expect(new Float32Array(result.forwardBuffer)[0]).toBe(2);
     expect(new Float32Array(result.backwardBuffer)[0]).toBe(-2);
     expect(nativeCalls).toEqual([
-      { source: 10, target: 20, settings: [0.5, 5, 21, 3, 7, 1.5, 0] },
-      { source: 20, target: 10, settings: [0.5, 5, 21, 3, 7, 1.5, 0] },
-      { source: 10, target: 20, settings: [0.5, 5, 17, 3, 7, 1.5, 0] },
-      { source: 20, target: 10, settings: [0.5, 5, 17, 3, 7, 1.5, 0] },
+      { source: 10, target: 20, settings: [0.5, 3, 21, 3, 7, 1.5, 0] },
+      { source: 20, target: 10, settings: [0.5, 3, 21, 3, 7, 1.5, 0] },
+      { source: 10, target: 20, settings: [0.5, 3, 17, 3, 7, 1.5, 0] },
+      { source: 20, target: 10, settings: [0.5, 3, 17, 3, 7, 1.5, 0] },
     ]);
   } finally {
     if (previousOnmessage) Object.defineProperty(globalThis, "onmessage", previousOnmessage);

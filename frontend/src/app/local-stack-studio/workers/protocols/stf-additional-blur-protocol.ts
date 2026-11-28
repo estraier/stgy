@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-enhanced-coarse-global-area-v2-20261128";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-fixed-sobel-hotloops-v7-20261129";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -23,7 +23,7 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "sample-brightness-stripe"; requestId: number; y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "configure-relative-floors"; requestId: number;
       fineFloors: [number, number, number][]; coarseFloors: [number, number, number][] }
-  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean; includeEnhancedCoarse?: boolean; includeFine?: boolean }
+  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean }
   | { type: "volume-close"; requestId: number; width: number; height: number; unitRatioBuffer: ArrayBuffer }
   | { type: "graph-cut"; requestId: number; width: number; height: number; blurRatio: number; confidenceBuffer: ArrayBuffer }
   | { type: "expand-gate-stripe"; requestId: number; regionHeight: number; coreOffsetY: number; coreHeight: number;
@@ -37,7 +37,7 @@ export type StfAdditionalBlurWorkerReadyResponse = {
 export type StfAdditionalBlurWorkerAnalyzeStripeResponse = {
   type: "analyze-stripe-result"; requestId: number; y: number; height: number; groupCount: number;
   linearBuffer: ArrayBuffer; fineLogSumBuffer: ArrayBuffer; fineZeroBuffer: ArrayBuffer; coarseGroupsBuffer: ArrayBuffer;
-  enhancedCoarseGroupsBuffer?: ArrayBuffer; restoreSampleY?: number; restoreSampleBuffer?: ArrayBuffer;
+  restoreSampleY?: number; restoreSampleBuffer?: ArrayBuffer;
 };
 export type StfAdditionalBlurWorkerBrightnessSampleResponse = {
   type: "sample-brightness-stripe-result"; requestId: number; samplesBuffer: ArrayBuffer; // image-major, interleaved RGB (no STF-weighted mixing)

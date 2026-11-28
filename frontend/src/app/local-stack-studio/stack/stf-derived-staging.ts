@@ -4,7 +4,6 @@ export type StfDerivedStripe = {
   fineLogSum: Float32Array;
   fineZero: Uint8Array;
   coarseGroups: Float32Array;
-  enhancedCoarseGroups?: Float32Array;
 };
 
 export class StfDerivedStripeStaging {
@@ -24,8 +23,7 @@ export class StfDerivedStripeStaging {
     if (!Number.isSafeInteger(index) || index < 0 || this.stripes.has(index)) {
       throw new Error("STF derived staging stripe index is invalid or duplicated.");
     }
-    const bytes = stripe.fineLogSum.byteLength + stripe.fineZero.byteLength + stripe.coarseGroups.byteLength +
-      (stripe.enhancedCoarseGroups?.byteLength ?? 0);
+    const bytes = stripe.fineLogSum.byteLength + stripe.fineZero.byteLength + stripe.coarseGroups.byteLength;
     if (bytes > this.limitBytes - this.residentBytes) return false;
     this.stripes.set(index, stripe);
     this.residentBytes += bytes;
@@ -36,8 +34,7 @@ export class StfDerivedStripeStaging {
     const value = this.stripes.get(index);
     if (!value) return null;
     this.stripes.delete(index);
-    this.residentBytes -= value.fineLogSum.byteLength + value.fineZero.byteLength + value.coarseGroups.byteLength +
-      (value.enhancedCoarseGroups?.byteLength ?? 0);
+    this.residentBytes -= value.fineLogSum.byteLength + value.fineZero.byteLength + value.coarseGroups.byteLength;
     return value;
   }
 

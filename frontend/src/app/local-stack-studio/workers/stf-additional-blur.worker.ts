@@ -3,10 +3,9 @@ import { applyStfToneMatchInPlace, buildStfToneMatchLut, type StfToneMatchLut } 
 import {
   STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS, STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS,
   applyGuardedGaussianBlurRegion, applyStfGateExpansion,
-  buildStfApertureGroups, buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto,
-  buildStfRelativeSharpnessMapAtScaleInto,
+  buildStfApertureGroups, buildStfRelativeSharpnessMapAtScaleInto, buildStfRelativeFineSharpnessMapAtScaleInto,
   type StfPerImageChannelFloors, validateStfPerImageChannelFloors,
-  createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale, resolveStfEnhancedCoarseHalo,
+  createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale,
 } from "../stack/stf-additional-blur";
 import { WorkerCanonicalReader } from "../stack/worker-canonical-reader";
 import { sampleStfRestoreStripe, type StfRestoreSampleStripe } from "../stack/stf-restore-sampling";
@@ -101,9 +100,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         throw new Error("STF Additional blur requires configured RGB floors at both scales.");
       }
       if (typeof message.includeSource !== "boolean") throw new Error("STF Worker source flag is invalid.");
-      const includeEnhancedCoarse = Boolean(message.includeEnhancedCoarse);
-      const includeFine = message.includeFine !== false;
-      const result = await analyzeStripe(y, height, message.includeSource, includeEnhancedCoarse, includeFine);
+      const result = await analyzeStripe(y, height, message.includeSource);
       const sampleBuffer = result.referenceSample?.sums.buffer as ArrayBuffer | undefined;
       post({ type: "analyze-stripe-result", requestId, y, height, groupCount: groupImageCounts!.length,
         ...(sampleBuffer ? { restoreSampleY: result.referenceSample!.firstSampleY,
@@ -112,9 +109,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         fineLogSumBuffer: result.fineLogSum.buffer as ArrayBuffer,
         fineZeroBuffer: result.fineZero.buffer as ArrayBuffer,
         coarseGroupsBuffer: result.coarseGroups.buffer as ArrayBuffer,
-        ...(result.enhancedCoarseGroups ? { enhancedCoarseGroupsBuffer: result.enhancedCoarseGroups.buffer as ArrayBuffer } : {}),
       }, [...[result.linear.buffer, result.fineLogSum.buffer, result.fineZero.buffer, result.coarseGroups.buffer],
-        ...(result.enhancedCoarseGroups ? [result.enhancedCoarseGroups.buffer] : []),
         ...(sampleBuffer ? [sampleBuffer] : [])] as ArrayBuffer[]);
       return;
     }
@@ -213,20 +208,17 @@ async function sampleBrightnessStripe(
 }
 
 
-async function analyzeStripe(y: number, height: number, includeSource: boolean, includeEnhancedCoarse: boolean, includeFine: boolean): Promise<{
+async function analyzeStripe(y: number, height: number, includeSource: boolean): Promise<{
   linear: Float32Array;
   fineLogSum: Float32Array;
   fineZero: Uint8Array;
   coarseGroups: Float32Array;
-  enhancedCoarseGroups: Float32Array | null;
   referenceSample: StfRestoreSampleStripe | null;
 }> {
   ensureInitialized();
   const width = reader!.width;
-  const halo = includeEnhancedCoarse ? Math.max(analysisHalo,
-    resolveStfEnhancedCoarseHalo(width, reader!.height, STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS)) : analysisHalo;
-  const regionY = Math.max(0, y - halo);
-  const regionEnd = Math.min(reader!.height, y + height + halo);
+  const regionY = Math.max(0, y - analysisHalo);
+  const regionEnd = Math.min(reader!.height, y + height + analysisHalo);
   const regionHeight = regionEnd - regionY;
   const coreOffsetY = y - regionY;
   const corePixels = width * height;
@@ -234,13 +226,11 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean, 
   const groupCount = groupImageCounts!.length;
 
   const linearAccumulator = new Float32Array(includeSource ? corePixels * 3 : 0);
-  const fineGroups = includeFine ? Array.from({ length: groupCount }, () => new Float32Array(corePixels)) : [];
-  const coarseGroups = new Float32Array(includeEnhancedCoarse ? 0 : corePixels * groupCount);
-  const enhancedCoarseGroups = includeEnhancedCoarse ? new Float32Array(corePixels * groupCount) : null;
-  const fineMap = new Float32Array(includeFine ? regionPixels : 0);
-  const coarseMap = new Float32Array(includeEnhancedCoarse ? 0 : regionPixels);
-  const enhancedCoarseMap = includeEnhancedCoarse ? new Float32Array(regionPixels) : null;
-  const scratch = includeFine || !includeEnhancedCoarse ? createStfSharpnessScratch(regionPixels) : null;
+  const fineGroups = Array.from({ length: groupCount }, () => new Float32Array(corePixels));
+  const coarseGroups = new Float32Array(corePixels * groupCount);
+  const fineMap = new Float32Array(regionPixels);
+  const coarseMap = new Float32Array(regionPixels);
+  const scratch = createStfSharpnessScratch(regionPixels);
   let referenceSample: StfRestoreSampleStripe | null = null;
 
   for (let imageIndex = 0; imageIndex < reader!.imageCount; imageIndex += 1) {
@@ -268,17 +258,11 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean, 
       }
     }
 
-    if (includeFine && scratch) buildStfRelativeSharpnessMapAtScaleInto(linear, width, regionHeight,
-      fineScale, fineMap, scratch, fineChannelFloors![imageIndex]);
-    if (!includeEnhancedCoarse && scratch) buildStfRelativeSharpnessMapAtScaleInto(linear, width, regionHeight,
-      coarseScale, coarseMap, scratch, coarseChannelFloors![imageIndex]);
-    if (enhancedCoarseMap && enhancedCoarseGroups) {
-      buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto(linear, width, regionHeight,
-        STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS, enhancedCoarseMap, coarseChannelFloors![imageIndex],
-        reader!.height, regionY, coreOffsetY, height);
-    }
+    buildStfRelativeFineSharpnessMapAtScaleInto(linear, width, regionHeight, fineScale, fineMap, scratch,
+      fineChannelFloors![imageIndex]);
+    buildStfRelativeSharpnessMapAtScaleInto(linear, width, regionHeight, coarseScale, coarseMap, scratch, coarseChannelFloors![imageIndex]);
     const group = imageGroupIndexes![imageIndex];
-    const fineTarget = includeFine ? fineGroups[group] : null;
+    const fineTarget = fineGroups[group];
     const coarseBase = group * corePixels;
     for (let localY = 0; localY < height; localY += 1) {
       const sourceStart = (coreOffsetY + localY) * width;
@@ -286,33 +270,29 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean, 
       for (let x = 0; x < width; x += 1) {
         const sourcePixel = sourceStart + x;
         const targetPixel = targetStart + x;
-        if (fineTarget) fineTarget[targetPixel] += fineMap[sourcePixel];
-        if (!includeEnhancedCoarse) coarseGroups[coarseBase + targetPixel] += coarseMap[sourcePixel];
-        if (enhancedCoarseMap && enhancedCoarseGroups) enhancedCoarseGroups[coarseBase + targetPixel] += enhancedCoarseMap[sourcePixel];
+        fineTarget[targetPixel] += fineMap[sourcePixel];
+        coarseGroups[coarseBase + targetPixel] += coarseMap[sourcePixel];
       }
     }
   }
 
-  const fineLogSum = new Float32Array(includeFine ? corePixels : 0);
-  const fineZero = new Uint8Array(includeFine ? corePixels : 0);
+  const fineLogSum = new Float32Array(corePixels);
+  const fineZero = new Uint8Array(corePixels);
   for (let group = 0; group < groupCount; group += 1) {
     const count = groupImageCounts![group];
     const inverse = 1 / count;
-    const fine = includeFine ? fineGroups[group] : null;
+    const fine = fineGroups[group];
     const coarseBase = group * corePixels;
     for (let pixel = 0; pixel < corePixels; pixel += 1) {
+      const fineValue = Math.fround(fine[pixel] * inverse);
       const coarseIndex = coarseBase + pixel;
-      if (enhancedCoarseGroups) enhancedCoarseGroups[coarseIndex] = Math.fround(enhancedCoarseGroups[coarseIndex] * inverse);
-      else coarseGroups[coarseIndex] = Math.fround(coarseGroups[coarseIndex] * inverse);
-      if (fine) {
-        const fineValue = Math.fround(fine[pixel] * inverse);
-        if (!(Number.isFinite(fineValue) && fineValue > 0)) fineZero[pixel] = 1;
-        else if (!fineZero[pixel]) fineLogSum[pixel] += Math.log(fineValue);
-      }
+      coarseGroups[coarseIndex] = Math.fround(coarseGroups[coarseIndex] * inverse);
+      if (!(Number.isFinite(fineValue) && fineValue > 0)) fineZero[pixel] = 1;
+      else if (!fineZero[pixel]) fineLogSum[pixel] += Math.log(fineValue);
     }
   }
 
-  return { linear: linearAccumulator, fineLogSum, fineZero, coarseGroups, enhancedCoarseGroups, referenceSample };
+  return { linear: linearAccumulator, fineLogSum, fineZero, coarseGroups, referenceSample };
 }
 
 

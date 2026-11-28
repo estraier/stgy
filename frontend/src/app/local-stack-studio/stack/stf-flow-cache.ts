@@ -1,4 +1,5 @@
 import { STF_FARNEBACK_BASE_WINSIZE, STF_FARNEBACK_MIN_WINSIZE } from "./stf-farneback-winsize";
+import { STF_FARNEBACK_LEVELS } from "./stf-farneback-levels";
 
 /** Best-effort session-owned bidirectional 4MP Farneback Flow cache.
  * Every valid pair remains available until its Canonical session is removed
@@ -19,8 +20,11 @@ export function stfFlowSessionKey(
       !Number.isSafeInteger(width * height) || width <= 0 || height <= 0 ||
       !Number.isSafeInteger(winsize) || winsize < STF_FARNEBACK_MIN_WINSIZE ||
       winsize > STF_FARNEBACK_BASE_WINSIZE || winsize % 2 === 0) return null;
+  // Keep three-level Flow separate from the old five-level result. This also
+  // matches the old user-selectable three-level cache identity.
   return JSON.stringify([sessionId, FLOW_ALGORITHM_VERSION,
-    previousImageId, nextImageId, alignmentKey, width, height, winsize]);
+    previousImageId, nextImageId, alignmentKey, width, height, winsize,
+    `levels-${STF_FARNEBACK_LEVELS}`]);
 }
 
 const DB_NAME = "local-stack-studio-stf-flow";
