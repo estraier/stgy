@@ -104,7 +104,7 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfAdditionalBlurPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS, STF_BLUR_STRENGTH_VALUES, STF_BLUR_AREA_GUARD_VALUES, STF_BLUR_RATIO_VALUES, STF_BLUR_SIGMOID_VALUES } from "./stf-additional-blur-mode";
+import { buildStfAdditionalBlurPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS, STF_BLUR_STRENGTH_VALUES, STF_BLUR_AREA_GUARD_VALUES, STF_BLUR_RATIO_VALUES, STF_BLUR_SIGMOID_VALUES, STF_SHARPNESS_FLOOR_DIVISOR_VALUES, DEFAULT_STF_FINE_FLOOR_DIVISOR, DEFAULT_STF_COARSE_FLOOR_DIVISOR, DEFAULT_STF_MIXED_FLOOR_DIVISOR } from "./stf-additional-blur-mode";
 import { chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
 import { StfRestoreAreaSampleAccumulator, sampleStfRestoreImage, sampleStfRestoreStripe } from "./stf-restore-sampling";
@@ -232,7 +232,17 @@ const stfFrameGenerationOption = getElement("stf-frame-generation-option");
 const stfFrameGeneration = getElement("stf-frame-generation");
 const stfBlurStrengthOption = getElement("stf-blur-strength-option");
 const stfBlurStrength = getElement("stf-blur-strength");
-const stfBlurRatioOption = getElement("stf-blur-ratio-option");
+const stfBlurPrimaryOptions = getElement("stf-blur-primary-options");
+const stfBlurTune = getElement("stf-blur-tune");
+const stfBlurTuneChevron = getElement("stf-blur-tune-chevron");
+const stfBlurTuningRow = getElement("stf-blur-tuning-row");
+let stfTuneExpanded = false;
+const stfFineFloorOption = getElement("stf-fine-floor-option");
+const stfFineFloor = getElement("stf-fine-floor");
+const stfCoarseFloorOption = getElement("stf-coarse-floor-option");
+const stfCoarseFloor = getElement("stf-coarse-floor");
+const stfMixedFloorOption = getElement("stf-mixed-floor-option");
+const stfMixedFloor = getElement("stf-mixed-floor");
 const stfBlurRatio = getElement("stf-blur-ratio");
 const stfBlurAreaGuardOption = getElement("stf-blur-area-guard-option");
 const stfBlurAreaGuard = getElement("stf-blur-area-guard");
@@ -392,6 +402,9 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
     settings.push({ label: "Blur mode", value: stfBlurStrength.selectedOptions[0]?.textContent || stfBlurStrength.value });
     if (stfBlurStrength.value !== "none") {
       settings.push({ label: "Blur ratio", value: `${Math.round(Number(stfBlurRatio.value) * 100)}%` });
+      settings.push({ label: "16MP floor", value: `P50 / ${stfFineFloor.value}` });
+      settings.push({ label: "0.5MP floor", value: `P50 / ${stfCoarseFloor.value}` });
+      settings.push({ label: "Mixed floor", value: `P50 / ${stfMixedFloor.value}` });
       settings.push({ label: "Area guard", value: stfBlurAreaGuard.selectedOptions[0]?.textContent || stfBlurAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfBlurSigmoid.value}%` });
       if (isStfRestoreModeSelected() && inputFiles.files?.length > 1) {
@@ -533,21 +546,44 @@ function selectedStfReferenceRank(): number | null {
 }
 
 function updateStfBlurOptionsVisibility() {
-  const active = mergeMode.value === "stf" && stfBlurStrength.value !== "none";
-  for (const element of [stfBlurRatioOption, stfBlurAreaGuardOption, stfBlurSigmoidOption]) {
-    element.classList.toggle("hidden", !active);
-    element.classList.toggle("flex", active);
+  const isStf = mergeMode.value === "stf";
+  const blurActive = isStf && stfBlurStrength.value !== "none";
+  const previewOnly = stfBlurStrength.value === "naive-16mp" ||
+    stfBlurStrength.value === "naive-0.5mp" || stfBlurStrength.value === "naive-mixed" ||
+    stfBlurStrength.value === "enhanced-0.5mp" || stfBlurStrength.value === "enhanced-mixed";
+  const shapingActive = blurActive && !previewOnly;
+  const tuningVisible = blurActive && stfTuneExpanded;
+
+  stfBlurPrimaryOptions.classList.toggle("hidden", !blurActive);
+  stfBlurPrimaryOptions.classList.toggle("flex", blurActive);
+  stfBlurTune.disabled = processingActive || !blurActive;
+  stfBlurTune.setAttribute("aria-expanded", String(tuningVisible));
+  stfBlurTuneChevron.classList.toggle("rotate-180", tuningVisible);
+  stfBlurTuningRow.classList.toggle("hidden", !tuningVisible);
+
+  for (const element of [stfFineFloorOption, stfCoarseFloorOption, stfMixedFloorOption,
+    stfBlurAreaGuardOption, stfBlurSigmoidOption]) {
+    const visible = tuningVisible;
+    element.classList.toggle("hidden", !visible);
+    element.classList.toggle("flex", visible);
   }
-  const referenceActive = mergeMode.value === "stf" && isStfRestoreModeSelected() &&
+  stfFineFloor.disabled = processingActive || !tuningVisible;
+  stfCoarseFloor.disabled = processingActive || !tuningVisible;
+  stfMixedFloor.disabled = processingActive || !tuningVisible;
+  stfBlurAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
+  stfBlurSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
+
+  const referenceActive = tuningVisible && isStfRestoreModeSelected() &&
     (inputFiles.files?.length || 0) > 1;
   stfReferenceFrameOption.classList.toggle("hidden", !referenceActive);
   stfReferenceFrameOption.classList.toggle("flex", referenceActive);
   stfReferenceFrame.disabled = processingActive || !referenceActive;
-  // Without Graph Cut and without sigmoid, Blur ratio is unused.
-  stfBlurRatio.disabled = processingActive || !active ||
+  // Blur ratio remains visible for all non-None modes, but previews do not use it.
+  stfBlurRatio.disabled = processingActive || !shapingActive ||
     (stfBlurAreaGuard.value === "none" && stfBlurSigmoid.value === "0");
-  stfBlurRatio.title = stfBlurRatio.disabled && active && !processingActive
-    ? "This setting is not used when area guard is none and sigmoid is 0%." : "";
+  stfBlurRatio.title = stfBlurRatio.disabled && blurActive && !processingActive
+    ? previewOnly ? "Preview modes do not use Blur ratio."
+      : "This setting is not used when area guard is none and sigmoid is 0%." : "";
 }
 
 function selectedInternalMergeMode() {
@@ -598,17 +634,30 @@ function selectedStfBlurPlan() {
   const ratio = Number(stfBlurRatio.value);
   const areaGuard = stfBlurAreaGuard.value;
   const sigmoid = Number(stfBlurSigmoid.value);
+  const fineFloorDivisor = Number(stfFineFloor.value);
+  const coarseFloorDivisor = Number(stfCoarseFloor.value);
+  const mixedFloorDivisor = Number(stfMixedFloor.value);
   return buildStfAdditionalBlurPlan({
     strength,
     ratio: STF_BLUR_RATIO_VALUES.some((v) => Math.abs(v - ratio) < 1e-9) ? ratio : DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS.ratio,
     areaGuard: STF_BLUR_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS.areaGuard,
     sigmoid: STF_BLUR_SIGMOID_VALUES.includes(sigmoid) ? sigmoid : DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS.sigmoid,
+    fineFloorDivisor: STF_SHARPNESS_FLOOR_DIVISOR_VALUES.some((v) => v === fineFloorDivisor)
+      ? fineFloorDivisor : DEFAULT_STF_FINE_FLOOR_DIVISOR,
+    coarseFloorDivisor: STF_SHARPNESS_FLOOR_DIVISOR_VALUES.some((v) => v === coarseFloorDivisor)
+      ? coarseFloorDivisor : DEFAULT_STF_COARSE_FLOOR_DIVISOR,
+    mixedFloorDivisor: STF_SHARPNESS_FLOOR_DIVISOR_VALUES.some((v) => v === mixedFloorDivisor)
+      ? mixedFloorDivisor : DEFAULT_STF_MIXED_FLOOR_DIVISOR,
   });
 }
 
 updateMergeOptionsVisibility();
 listen(mergeMode, "change", updateMergeOptionsVisibility);
 listen(stfBlurStrength, "change", updateStfBlurOptionsVisibility);
+listen(stfBlurTune, "click", () => {
+  stfTuneExpanded = !stfTuneExpanded;
+  updateStfBlurOptionsVisibility();
+});
 listen(stfBlurAreaGuard, "change", updateStfBlurOptionsVisibility);
 listen(stfBlurSigmoid, "change", updateStfBlurOptionsVisibility);
 
@@ -878,6 +927,7 @@ listen(processButton, "click", async () => {
       // The aperture-dependent Additional Blur gate cannot be computed without
       // those values. Keep the real-only uniform merge and report the omission.
       const skippedGateFeatures = [
+        selectedBlurPlan.naivePreview !== null ? "Naive sharpness preview" : null,
         selectedBlurPlan.blurEnabled ? "Additional Blur" : null,
         selectedBlurPlan.restoreEnabled
           ? "Restore"
@@ -3360,15 +3410,21 @@ function stfAdditionalBlurScratchKeys(sessionId, jobIndex) {
     fineLogSum: `${prefix}:fine-log-sum`,
     fineZero: `${prefix}:fine-zero`,
     coarseGroups: `${prefix}:coarse-groups`,
+    enhancedCoarseGroups: `${prefix}:enhanced-coarse-groups`,
   };
 }
 
-function finalizeStfBasicGate(values, width, height, outputColorSpace) {
+// Naive Sobel maps are raw nonnegative ratios, not percentile-normalized gates.
+// Clip only for display; leave the computed maps themselves unmodified.
+function finalizeStfBasicGate(values, width, height, outputColorSpace, rawSharpness = false) {
   if (values.length !== width * height) throw new Error("STF gate dimensions are invalid.");
   const stored = new Uint16Array(values.length * 3);
   for (let i = 0, o = 0; i < values.length; i++, o += 3) {
-    const value = values[i];
-    if (!Number.isFinite(value) || value < 0 || value > 1) throw new Error("STF gate must be in [0,1].");
+    const raw = values[i];
+    if (!Number.isFinite(raw) || raw < 0 || (!rawSharpness && raw > 1)) {
+      throw new Error(rawSharpness ? "STF sharpness must be finite and nonnegative." : "STF gate must be in [0,1].");
+    }
+    const value = rawSharpness ? Math.min(1, raw) : raw;
     const encoded = Math.round(Math.sqrt(value) * RESULT_BUFFER_MAX_UINT16);
     stored[o] = stored[o + 1] = stored[o + 2] = encoded;
   }
@@ -3397,6 +3453,8 @@ async function mergeStfWithAdditionalBlur(
   const gateKey = algorithm.buildStfRealGateCacheKey({
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
+    fineFloorDivisor: plan.fineFloorDivisor, coarseFloorDivisor: plan.coarseFloorDivisor,
+    mixedFloorDivisor: plan.mixedFloorDivisor,
   });
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
@@ -3417,7 +3475,7 @@ async function mergeStfWithAdditionalBlur(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-restore-sampling-20261126");
+  workerUrl.searchParams.set("revision", "stf-scale-floors-20261128");
   let pool = null;
   // Avoid writing temporary Sobel arrays to IndexedDB when a bounded amount
   // of RAM is enough; large images still spill to scratch storage as before.
@@ -3453,11 +3511,13 @@ async function mergeStfWithAdditionalBlur(
   };
   try {
     const sharpnessStartedAt = performance.now();
-    if (!cache.ratio) {
+    // Naive previews require the pre-closing Sobel products even when the
+    // production (post-closing) gate has already been cached.
+    if (!cache.ratio || plan.naivePreview !== null) {
       const p = await ensurePool();
       const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-      // Gate normalization uses independent RGB P50/64 floors for each REAL input.
-      // The Worker returns image-major RGB samples, not a single interleaved image.
+      // Gate normalization uses independent P50/divisor floors at each Sobel scale,
+      // measured from the same real-image RGB brightness samples.
       const brightnessSamples = Array.from({ length: inputInfos.length },
         () => [[], [], []] as [number[], number[], number[]]);
       setProgress(`STF sampling RGB brightness 0/${jobs.length}...`);
@@ -3465,13 +3525,18 @@ async function mergeStfWithAdditionalBlur(
         algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, samples);
         setProgress(`STF sampling RGB brightness ${completed}/${total}...`);
       });
-      const floors = algorithm.deriveStfPerImageChannelFloorsFromSamples(brightnessSamples);
-      await p.configureRelativeChannelFloors(floors);
+      const fineFloors = algorithm.deriveStfPerImageChannelFloorsFromSamples(brightnessSamples, plan.fineFloorDivisor);
+      const coarseFloors = plan.coarseFloorDivisor === plan.fineFloorDivisor ? fineFloors
+        : algorithm.deriveStfPerImageChannelFloorsFromSamples(brightnessSamples, plan.coarseFloorDivisor);
+      await p.configureRelativeChannelFloors(fineFloors, coarseFloors);
 
       // Defer opening scratch storage until a stripe exceeds the RAM budget.
       scratchSessionId = createStfAdditionalBlurScratchSessionId(sessionId, sessionCreatedAt);
       const groupCount = p.ready.groupCount;
+      const includeEnhancedCoarse = plan.naivePreview === "enhanced-coarse" || plan.naivePreview === "enhanced-mixed";
+      const includeFine = plan.naivePreview !== "enhanced-coarse";
       const sharpnessSamples = [];
+      const enhancedSharpnessSamples = includeEnhancedCoarse ? [] : null;
       // Never synthesize a second real-only source when virtual frames have
       // already been merged into the complete sourceOverride.
       const includeSource = !previewOnly && !sourceOverride;
@@ -3480,10 +3545,13 @@ async function mergeStfWithAdditionalBlur(
         ? new Array(jobs.length).fill(null) : null;
       if (includeSource) source = new Float32Array(width * height * 3);
       setProgress(`STF analyzing Sobel sharpness 0/${jobs.length}...`);
-      await p.runAnalysisJobs(jobs, includeSource, async (job, result, completed, total) => {
+      await p.runAnalysisJobs(jobs, includeSource, includeEnhancedCoarse, includeFine, async (job, result, completed, total) => {
         const pixels = width * job.height;
-        if (result.linear.length !== (includeSource ? pixels * 3 : 0) || result.fineLogSum.length !== pixels ||
-            result.fineZero.length !== pixels || result.coarseGroups.length !== pixels * groupCount ||
+        if (result.linear.length !== (includeSource ? pixels * 3 : 0) ||
+            result.fineLogSum.length !== (includeFine ? pixels : 0) ||
+            result.fineZero.length !== (includeFine ? pixels : 0) ||
+            result.coarseGroups.length !== (includeEnhancedCoarse ? 0 : pixels * groupCount) ||
+            (includeEnhancedCoarse && (!result.enhancedCoarseGroups || result.enhancedCoarseGroups.length !== pixels * groupCount)) ||
             result.groupCount !== groupCount) {
           throw new Error("STF Additional blur Worker returned invalid analysis geometry.");
         }
@@ -3492,8 +3560,12 @@ async function mergeStfWithAdditionalBlur(
           if (!result.referenceSample) throw new Error("STF Restore Sobel stripe has no reference sample.");
           sampleParts[job.index] = result.referenceSample;
         }
-        algorithm.appendPersistentCoarseSamplesFromStripe(sharpnessSamples, result.coarseGroups,
+        if (!includeEnhancedCoarse) algorithm.appendPersistentCoarseSamplesFromStripe(sharpnessSamples, result.coarseGroups,
           groupCount, width, job.y, job.height, sampleGrid);
+        if (enhancedSharpnessSamples && result.enhancedCoarseGroups) {
+          algorithm.appendPersistentCoarseSamplesFromStripe(enhancedSharpnessSamples, result.enhancedCoarseGroups,
+            groupCount, width, job.y, job.height, sampleGrid);
+        }
         if (!derivedStaging.put(job.index, result)) {
           const db = await ensureScratchDb();
           const keys = stfAdditionalBlurScratchKeys(scratchSessionId, job.index);
@@ -3501,6 +3573,7 @@ async function mergeStfWithAdditionalBlur(
             { key: keys.fineLogSum, buffer: result.fineLogSum.buffer },
             { key: keys.fineZero, buffer: result.fineZero.buffer },
             { key: keys.coarseGroups, buffer: result.coarseGroups.buffer },
+            ...(result.enhancedCoarseGroups ? [{ key: keys.enhancedCoarseGroups, buffer: result.enhancedCoarseGroups.buffer }] : []),
           ], "STF Additional blur Sobel analysis");
         }
         setProgress(`STF analyzing Sobel sharpness ${completed}/${total}...`);
@@ -3513,10 +3586,12 @@ async function mergeStfWithAdditionalBlur(
         }
         cacheStfRestoreReferenceSample(restoreReferenceCapture.key, samples.finish());
       }
-      const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
-      const epsilon = algorithm.deriveStfRatioEpsilon(coarseP50);
-      const fineMap = new Float32Array(width * height);
-      const coarseMap = new Float32Array(width * height);
+      const coarseP50 = algorithm.deriveStfMedianSharpnessC(
+        plan.naivePreview === "enhanced-mixed" && enhancedSharpnessSamples ? enhancedSharpnessSamples : sharpnessSamples);
+      const epsilon = algorithm.deriveStfRatioEpsilon(coarseP50, plan.mixedFloorDivisor);
+      const fineMap = new Float32Array(includeFine ? width * height : 0);
+      const coarseMap = new Float32Array(includeEnhancedCoarse ? 0 : width * height);
+      const enhancedCoarseMap = includeEnhancedCoarse ? new Float32Array(width * height) : null;
       setProgress(`STF generating dilated sharpness ratio 0/${jobs.length}...`);
       for (let completed = 0; completed < jobs.length; completed += 1) {
         const job = jobs[completed];
@@ -3524,22 +3599,38 @@ async function mergeStfWithAdditionalBlur(
         let fineLogSum: Float32Array;
         let fineZero: Uint8Array;
         let coarseGroups: Float32Array;
+        let enhancedCoarseGroups: Float32Array | null = null;
         if (resident) {
           fineLogSum = resident.fineLogSum;
           fineZero = resident.fineZero;
           coarseGroups = resident.coarseGroups;
+          enhancedCoarseGroups = resident.enhancedCoarseGroups ?? null;
         } else {
           const db = await ensureScratchDb();
           const keys = stfAdditionalBlurScratchKeys(scratchSessionId, job.index);
-          const [fineLogSumBuffer, fineZeroBuffer, coarseGroupsBuffer] = await getStfAdditionalBlurScratchBuffers(
-            db, [keys.fineLogSum, keys.fineZero, keys.coarseGroups], `STF Additional blur stripe ${job.index + 1}`);
+          const buffers = await getStfAdditionalBlurScratchBuffers(
+            db, includeEnhancedCoarse
+              ? [keys.fineLogSum, keys.fineZero, keys.coarseGroups, keys.enhancedCoarseGroups]
+              : [keys.fineLogSum, keys.fineZero, keys.coarseGroups], `STF Additional blur stripe ${job.index + 1}`);
+          const [fineLogSumBuffer, fineZeroBuffer, coarseGroupsBuffer, enhancedCoarseGroupsBuffer] = buffers;
           fineLogSum = new Float32Array(fineLogSumBuffer);
           fineZero = new Uint8Array(fineZeroBuffer);
           coarseGroups = new Float32Array(coarseGroupsBuffer);
+          enhancedCoarseGroups = includeEnhancedCoarse && enhancedCoarseGroupsBuffer ? new Float32Array(enhancedCoarseGroupsBuffer) : null;
         }
-        fineMap.set(algorithm.buildStfFineGeometricMeanFromDerived(fineLogSum, fineZero, groupCount), job.y * width);
-        coarseMap.set(algorithm.buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount), job.y * width);
+        if (includeFine) fineMap.set(algorithm.buildStfFineGeometricMeanFromDerived(fineLogSum, fineZero, groupCount), job.y * width);
+        if (!includeEnhancedCoarse) coarseMap.set(algorithm.buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount), job.y * width);
+        if (enhancedCoarseMap) {
+          if (!enhancedCoarseGroups) throw new Error("STF Enhanced coarse stripe staging is incomplete.");
+          enhancedCoarseMap.set(algorithm.buildStfCoarseGeometricMeanFromDerived(enhancedCoarseGroups, groupCount), job.y * width);
+        }
         setProgress(`STF generating dilated sharpness ratio ${completed + 1}/${jobs.length}...`);
+      }
+      // The single-scale previews show the corresponding user-selected
+      // P50/divisor-floored Sobel map, before dilation, ratio or shaping.
+      if (plan.naivePreview === "fine" || plan.naivePreview === "coarse" || plan.naivePreview === "enhanced-coarse") {
+        return finalizeStfBasicGate(
+          plan.naivePreview === "fine" ? fineMap : plan.naivePreview === "coarse" ? coarseMap : enhancedCoarseMap!, width, height, outputColorSpace, true);
       }
       const dilatedFine = algorithm.dilateStfSharpnessAbovePercentile(
         fineMap, width, height, algorithm.STF_SHARPNESS_DILATED_PERCENTILE,
@@ -3547,10 +3638,17 @@ async function mergeStfWithAdditionalBlur(
       // The coarse map is no longer needed after computing the ratio.  Each
       // output pixel reads its own coarse value before overwriting it, so the
       // ratio can reuse this full-resolution Float32 allocation in place.
-      algorithm.buildStfDilatedLogRatioInto(dilatedFine, coarseMap, epsilon, coarseMap);
-      algorithm.normalizeStfLogRatioBufferInPlace(coarseMap);
+      const mixedTarget = plan.naivePreview === "enhanced-mixed" ? (enhancedCoarseMap ?? coarseMap) : coarseMap;
+      algorithm.buildStfDilatedLogRatioInto(dilatedFine, mixedTarget, epsilon, mixedTarget);
+      algorithm.normalizeStfLogRatioBufferInPlace(mixedTarget);
+      // Naive/enhanced mixed stop at the production P3/P97-normalized log ratio.
+      // No Volume Closing 2, Graph Cut, sigmoid, or spatial expansion.
+      if (plan.naivePreview === "mixed" || plan.naivePreview === "enhanced-mixed") {
+        return finalizeStfBasicGate(mixedTarget, width, height, outputColorSpace);
+      }
+      const gateBuffer = mixedTarget;
       setProgress("STF applying Volume Closing 2...");
-      const closed = await p.volumeClose(coarseMap, width, height);
+      const closed = await p.volumeClose(gateBuffer, width, height);
       activeRatio = closed.values;
       // Store large full-resolution buffers only within the cache budget;
       // oversized maps remain local to this Process and are released after it.
@@ -5651,6 +5749,10 @@ function setProcessing(processing) {
   stfRadialAttenuation.disabled = processing;
   stfFrameGeneration.disabled = processing;
   stfBlurStrength.disabled = processing;
+  stfFineFloor.disabled = processing;
+  stfCoarseFloor.disabled = processing;
+  stfMixedFloor.disabled = processing;
+  stfBlurTune.disabled = processing;
   stfBlurRatio.disabled = processing;
   stfBlurAreaGuard.disabled = processing;
   stfBlurSigmoid.disabled = processing;

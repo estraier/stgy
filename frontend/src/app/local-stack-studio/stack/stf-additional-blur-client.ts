@@ -16,7 +16,7 @@ import type { StfRestoreSampleStripe } from "./stf-restore-sampling";
 
 export type StfAdditionalBlurAnalyzeResult = {
   linear: Float32Array; fineLogSum: Float32Array; fineZero: Uint8Array;
-  coarseGroups: Float32Array; groupCount: number; referenceSample?: StfRestoreSampleStripe;
+  coarseGroups: Float32Array; enhancedCoarseGroups?: Float32Array; groupCount: number; referenceSample?: StfRestoreSampleStripe;
 };
 export type StfAdditionalBlurExpandGateRequest = {
   regionHeight: number; coreOffsetY: number; coreHeight: number; radius: number; gate: Float32Array;
@@ -59,13 +59,14 @@ export class StfAdditionalBlurWorkerClient {
       return response;
     });
   }
-  analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean): Promise<StfAdditionalBlurAnalyzeResult> {
-    return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height, includeSource }, []).then((value) => {
+  analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean, includeEnhancedCoarse = false, includeFine = true): Promise<StfAdditionalBlurAnalyzeResult> {
+    return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height, includeSource, includeEnhancedCoarse, includeFine }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeStripeResponse;
       return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
         fineLogSum: new Float32Array(asBuffer(r.fineLogSumBuffer, "fine log sum")),
         fineZero: new Uint8Array(asBuffer(r.fineZeroBuffer, "fine zero")),
         coarseGroups: new Float32Array(asBuffer(r.coarseGroupsBuffer, "coarse groups")),
+        ...(r.enhancedCoarseGroupsBuffer !== undefined ? { enhancedCoarseGroups: new Float32Array(asBuffer(r.enhancedCoarseGroupsBuffer, "enhanced coarse groups")) } : {}),
         groupCount: Number(r.groupCount),
         ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
           firstSampleY: Number(r.restoreSampleY),
@@ -79,8 +80,11 @@ export class StfAdditionalBlurWorkerClient {
       stride: grid.stride, offsetX: grid.offsetX, offsetY: grid.offsetY,
     }, []).then((r) => new Float32Array(asBuffer(r.samplesBuffer, "brightness samples")));
   }
-  configureRelativeChannelFloors(floors: StfPerImageChannelFloors): Promise<StfPerImageChannelFloors> {
-    return this.request("relative-floors-configured", { type: "configure-relative-floors", floors }, []).then((r) => r.floors);
+  configureRelativeChannelFloors(fineFloors: StfPerImageChannelFloors, coarseFloors: StfPerImageChannelFloors):
+    Promise<{ fineFloors: StfPerImageChannelFloors; coarseFloors: StfPerImageChannelFloors }> {
+    return this.request("relative-floors-configured", {
+      type: "configure-relative-floors", fineFloors, coarseFloors,
+    }, []).then((r) => ({ fineFloors: r.fineFloors, coarseFloors: r.coarseFloors }));
   }
   volumeClose(values: Float32Array, width: number, height: number): Promise<{
     values: Float32Array; info: { workingWidth: number; workingHeight: number; volumeThreshold: number };

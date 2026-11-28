@@ -12,7 +12,8 @@ import {
 
 export type StfAdditionalBlurPoolReady = {
   workerCount: number; imageCount: number; width: number; height: number;
-  analysisHalo: number; groupCount: number; relativeChannelFloors?: StfPerImageChannelFloors;
+  analysisHalo: number; groupCount: number;
+  fineChannelFloors?: StfPerImageChannelFloors; coarseChannelFloors?: StfPerImageChannelFloors;
 };
 export class StfAdditionalBlurWorkerPool {
   private constructor(private readonly clients: StfAdditionalBlurWorkerClient[], readonly ready: StfAdditionalBlurPoolReady) {}
@@ -40,9 +41,9 @@ export class StfAdditionalBlurWorkerPool {
       throw error;
     }
   }
-  runAnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean,
+  runAnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean, includeEnhancedCoarse: boolean, includeFine: boolean,
     onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>) {
-    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource), onComplete);
+    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource, includeEnhancedCoarse, includeFine), onComplete);
   }
   runGateExpansionJobs(jobs: readonly LinearMergeStripeJob[],
     buildRequest: (job: LinearMergeStripeJob) => StfAdditionalBlurExpandGateRequest,
@@ -64,16 +65,20 @@ export class StfAdditionalBlurWorkerPool {
   graphCut(values: Float32Array, width: number, height: number, ratio: number) {
     return this.clients[0].graphCut(values, width, height, ratio);
   }
-  async configureRelativeChannelFloors(floors: StfPerImageChannelFloors): Promise<void> {
-    const valid = validateStfPerImageChannelFloors(floors, this.ready.imageCount);
-    const responses = await Promise.all(this.clients.map((client) => client.configureRelativeChannelFloors(valid)));
+  async configureRelativeChannelFloors(fineFloors: StfPerImageChannelFloors, coarseFloors: StfPerImageChannelFloors): Promise<void> {
+    const fine = validateStfPerImageChannelFloors(fineFloors, this.ready.imageCount);
+    const coarse = validateStfPerImageChannelFloors(coarseFloors, this.ready.imageCount);
+    const responses = await Promise.all(this.clients.map((client) => client.configureRelativeChannelFloors(fine, coarse)));
+    const matches = (actual: StfPerImageChannelFloors, expected: StfPerImageChannelFloors) =>
+      actual.length === expected.length && !actual.some((channels, i) =>
+        channels.length !== 3 || channels.some((v, c) => v !== expected[i][c]));
     for (const response of responses) {
-      if (response.length !== valid.length || response.some((channels, i) =>
-        channels.length !== 3 || channels.some((v, c) => v !== valid[i][c]))) {
+      if (!matches(response.fineFloors, fine) || !matches(response.coarseFloors, coarse)) {
         throw new Error("STF RGB brightness Worker was not configured correctly.");
       }
     }
-    this.ready.relativeChannelFloors = valid;
+    this.ready.fineChannelFloors = fine;
+    this.ready.coarseChannelFloors = coarse;
   }
   terminate(): void {
     for (const client of this.clients) client.terminate();

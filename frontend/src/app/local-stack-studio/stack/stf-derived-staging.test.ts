@@ -5,15 +5,16 @@ describe("STF bounded derived intermediate staging", () => {
     fineLogSum: new Float32Array(count),
     fineZero: new Uint8Array(count),
     coarseGroups: new Float32Array(count * 3),
+    enhancedCoarseGroups: new Float32Array(count * 3),
   });
 
   test("keeps up to the budget in RAM and allows subsequent scratch-storage fallback", () => {
-    const first = stripe(5); // 20 + 5 + 60 bytes
-    const second = stripe(6); // 24 + 6 + 72 bytes
-    const staging = new StfDerivedStripeStaging(100);
+    const first = stripe(5); // 20 + 5 + 60 + 60 bytes
+    const second = stripe(6); // 24 + 6 + 72 + 72 bytes
+    const staging = new StfDerivedStripeStaging(160);
     expect(staging.put(0, first)).toBe(true);
     expect(staging.size).toBe(1);
-    expect(staging.bytes).toBe(85);
+    expect(staging.bytes).toBe(145);
     expect(staging.put(1, second)).toBe(false);
     expect(staging.size).toBe(1);
     expect(staging.take(1)).toBeNull();
@@ -34,6 +35,7 @@ describe("STF bounded derived intermediate staging", () => {
     expect(returned.fineLogSum).toBe(data.fineLogSum);
     expect(returned.fineZero).toBe(data.fineZero);
     expect(returned.coarseGroups).toBe(data.coarseGroups);
+    expect(returned.enhancedCoarseGroups).toBe(data.enhancedCoarseGroups);
     expect(returned.fineLogSum[0]).toBe(7.125);
     expect(staging.take(4)).toBeNull();
     expect(() => new StfDerivedStripeStaging(-1)).toThrow();

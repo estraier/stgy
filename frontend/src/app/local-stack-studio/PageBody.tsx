@@ -358,87 +358,156 @@ export default function PageBody() {
                     <option value="restore-strong">Restore+S</option>
                     <option value="gate">Gate (B)</option>
                     <option value="gate-restore">Gate (R)</option>
+                    <option value="naive-16mp">Naive 16MP</option>
+                    <option value="naive-0.5mp">Naive 0.5MP</option>
+                    <option value="naive-mixed">Naive mixed</option>
+                    <option value="enhanced-0.5mp">Enhanced 0.5MP</option>
+                    <option value="enhanced-mixed">Enhanced mixed</option>
                   </select>
                 </label>
-                <label id="stf-blur-ratio-option" className="hidden flex-col items-start gap-1.5">
-                  <span className="text-xs font-medium text-gray-500">Blur ratio</span>
-                  <select
-                    id="stf-blur-ratio"
-                    defaultValue="0.5"
-                    className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                <div id="stf-blur-primary-options" className="hidden items-end gap-2">
+                  <label id="stf-blur-ratio-option" className="flex flex-col items-start gap-1.5">
+                    <span className="text-xs font-medium text-gray-500">Blur ratio</span>
+                    <select
+                      id="stf-blur-ratio"
+                      defaultValue="0.7"
+                      className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                    >
+                      <option value="0.1">10%</option>
+                      <option value="0.15">15%</option>
+                      <option value="0.2">20%</option>
+                      <option value="0.25">25%</option>
+                      <option value="0.3">30%</option>
+                      <option value="0.35">35%</option>
+                      <option value="0.4">40%</option>
+                      <option value="0.45">45%</option>
+                      <option value="0.5">50%</option>
+                      <option value="0.55">55%</option>
+                      <option value="0.6">60%</option>
+                      <option value="0.65">65%</option>
+                      <option value="0.7">70%</option>
+                      <option value="0.75">75%</option>
+                      <option value="0.8">80%</option>
+                      <option value="0.85">85%</option>
+                      <option value="0.9">90%</option>
+                    </select>
+                  </label>
+                  <button
+                    id="stf-blur-tune"
+                    type="button"
+                    aria-controls="stf-blur-tuning-row"
+                    aria-expanded="false"
+                    className="flex h-[38px] items-center gap-1 rounded px-1.5 text-xs font-medium text-gray-500 opacity-80 transition-[color,opacity] hover:text-gray-800 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-400 disabled:opacity-50"
                   >
-                    <option value="0.1">10%</option>
-                    <option value="0.15">15%</option>
-                    <option value="0.2">20%</option>
-                    <option value="0.25">25%</option>
-                    <option value="0.3">30%</option>
-                    <option value="0.35">35%</option>
-                    <option value="0.4">40%</option>
-                    <option value="0.45">45%</option>
-                    <option value="0.5">50%</option>
-                    <option value="0.55">55%</option>
-                    <option value="0.6">60%</option>
-                    <option value="0.65">65%</option>
-                    <option value="0.7">70%</option>
-                    <option value="0.75">75%</option>
-                    <option value="0.8">80%</option>
-                    <option value="0.85">85%</option>
-                    <option value="0.9">90%</option>
-                  </select>
-                </label>
-                <label id="stf-blur-area-guard-option" className="hidden flex-col items-start gap-1.5">
-                  <span className="text-xs font-medium text-gray-500">Area guard</span>
-                  <select
-                    id="stf-blur-area-guard"
-                    defaultValue="medium"
-                    className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
-                  >
-                    <option value="none">None</option>
-                    <option value="weak">Weak</option>
-                    <option value="medium">Medium</option>
-                    <option value="strong">Strong</option>
-                  </select>
-                </label>
-                <label id="stf-blur-sigmoid-option" className="hidden flex-col items-start gap-1.5">
-                  <span className="text-xs font-medium text-gray-500">Sigmoid</span>
-                  <select
-                    id="stf-blur-sigmoid"
-                    defaultValue="75"
-                    className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
-                  >
-                    <option value="0">0%</option>
-                    <option value="5">5%</option>
-                    <option value="10">10%</option>
-                    <option value="15">15%</option>
-                    <option value="20">20%</option>
-                    <option value="25">25%</option>
-                    <option value="30">30%</option>
-                    <option value="35">35%</option>
-                    <option value="40">40%</option>
-                    <option value="45">45%</option>
-                    <option value="50">50%</option>
-                    <option value="55">55%</option>
-                    <option value="60">60%</option>
-                    <option value="65">65%</option>
-                    <option value="70">70%</option>
-                    <option value="75">75%</option>
-                    <option value="80">80%</option>
-                    <option value="85">85%</option>
-                    <option value="90">90%</option>
-                    <option value="95">95%</option>
-                    <option value="100">100%</option>
-                  </select>
-                </label>
-                <label id="stf-reference-frame-option" className="hidden flex-col items-start gap-1.5">
-                  <span className="text-xs font-medium text-gray-500">Reference frame</span>
-                  <select
-                    id="stf-reference-frame"
-                    defaultValue="auto"
-                    className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
-                  >
-                    <option value="auto">Auto</option>
-                  </select>
-                </label>
+                    <span>Tune</span>
+                    <svg
+                      id="stf-blur-tune-chevron"
+                      aria-hidden="true"
+                      viewBox="0 0 20 20"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      className="h-4 w-4 transition-transform duration-150"
+                    >
+                      <path d="m5 7.5 5 5 5-5" />
+                    </svg>
+                  </button>
+                </div>
+                <div id="stf-blur-tuning-row" className="hidden w-full basis-full">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-4">
+                    <label id="stf-fine-floor-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">16MP floor</span>
+                      <select
+                        id="stf-fine-floor"
+                        defaultValue="32"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                      >
+                        {[8, 16, 32, 64, 128, 256, 512, 1024].map((divisor) => (
+                          <option key={divisor} value={divisor}>P50 / {divisor}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label id="stf-coarse-floor-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">0.5MP floor</span>
+                      <select
+                        id="stf-coarse-floor"
+                        defaultValue="128"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                      >
+                        {[8, 16, 32, 64, 128, 256, 512, 1024].map((divisor) => (
+                          <option key={divisor} value={divisor}>P50 / {divisor}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label id="stf-mixed-floor-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">Mixed floor</span>
+                      <select
+                        id="stf-mixed-floor"
+                        defaultValue="64"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                      >
+                        {[8, 16, 32, 64, 128, 256, 512, 1024].map((divisor) => (
+                          <option key={divisor} value={divisor}>P50 / {divisor}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label id="stf-blur-area-guard-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">Area guard</span>
+                      <select
+                        id="stf-blur-area-guard"
+                        defaultValue="medium"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                      >
+                        <option value="none">None</option>
+                        <option value="weak">Weak</option>
+                        <option value="medium">Medium</option>
+                        <option value="strong">Strong</option>
+                      </select>
+                    </label>
+                    <label id="stf-blur-sigmoid-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">Sigmoid</span>
+                      <select
+                        id="stf-blur-sigmoid"
+                        defaultValue="75"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                      >
+                        <option value="0">0%</option>
+                        <option value="5">5%</option>
+                        <option value="10">10%</option>
+                        <option value="15">15%</option>
+                        <option value="20">20%</option>
+                        <option value="25">25%</option>
+                        <option value="30">30%</option>
+                        <option value="35">35%</option>
+                        <option value="40">40%</option>
+                        <option value="45">45%</option>
+                        <option value="50">50%</option>
+                        <option value="55">55%</option>
+                        <option value="60">60%</option>
+                        <option value="65">65%</option>
+                        <option value="70">70%</option>
+                        <option value="75">75%</option>
+                        <option value="80">80%</option>
+                        <option value="85">85%</option>
+                        <option value="90">90%</option>
+                        <option value="95">95%</option>
+                        <option value="100">100%</option>
+                      </select>
+                    </label>
+                    <label id="stf-reference-frame-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">Reference frame</span>
+                      <select
+                        id="stf-reference-frame"
+                        defaultValue="auto"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                      >
+                        <option value="auto">Auto</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

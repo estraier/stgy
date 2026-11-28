@@ -2,12 +2,14 @@ import {
   buildStfAdditionalBlurPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS,
   STF_BLUR_STRENGTH_VALUES, STF_BLUR_AREA_GUARD_VALUES,
   STF_BLUR_RATIO_VALUES, STF_BLUR_SIGMOID_VALUES,
+  STF_SHARPNESS_FLOOR_DIVISOR_VALUES, DEFAULT_STF_FINE_FLOOR_DIVISOR, DEFAULT_STF_COARSE_FLOOR_DIVISOR, DEFAULT_STF_MIXED_FLOOR_DIVISOR,
 } from "./stf-additional-blur-mode";
 
 describe("STF Additional Blur production option specification", () => {
   test("only official values and defaults are exposed", () => {
     expect([...STF_BLUR_STRENGTH_VALUES]).toEqual([
       "none", "weak", "medium", "strong", "restore", "restore-weak", "restore-medium", "restore-strong", "gate", "gate-restore",
+      "naive-16mp", "naive-0.5mp", "naive-mixed", "enhanced-0.5mp", "enhanced-mixed",
     ]);
     expect([...STF_BLUR_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
     expect(STF_BLUR_RATIO_VALUES).toHaveLength(17);
@@ -16,7 +18,41 @@ describe("STF Additional Blur production option specification", () => {
     expect(STF_BLUR_SIGMOID_VALUES).toHaveLength(21);
     expect(STF_BLUR_SIGMOID_VALUES[0]).toBe(0);
     expect(STF_BLUR_SIGMOID_VALUES[20]).toBe(100);
-    expect(DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS).toEqual({ strength: "none", ratio: 0.5, areaGuard: "medium", sigmoid: 75 });
+    expect(DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS).toEqual({ strength: "none", ratio: 0.7, areaGuard: "medium", sigmoid: 75 });
+  });
+
+  test("16MP, 0.5MP, and mixed floors have independent experiment defaults", () => {
+    expect(STF_SHARPNESS_FLOOR_DIVISOR_VALUES).toEqual([8, 16, 32, 64, 128, 256, 512, 1024]);
+    expect(DEFAULT_STF_FINE_FLOOR_DIVISOR).toBe(32);
+    expect(DEFAULT_STF_COARSE_FLOOR_DIVISOR).toBe(128);
+    expect(DEFAULT_STF_MIXED_FLOOR_DIVISOR).toBe(64);
+    for (const strength of ["naive-16mp", "naive-0.5mp", "naive-mixed", "enhanced-0.5mp", "enhanced-mixed", "restore", "medium"] as const) {
+      const defaults = buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS, strength });
+      expect(defaults.fineFloorDivisor).toBe(32);
+      expect(defaults.coarseFloorDivisor).toBe(128);
+      expect(defaults.mixedFloorDivisor).toBe(64);
+      const fineOnly = buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS,
+        strength, fineFloorDivisor: 16 });
+      expect(fineOnly.fineFloorDivisor).toBe(16);
+      expect(fineOnly.coarseFloorDivisor).toBe(128);
+      expect(fineOnly.mixedFloorDivisor).toBe(64);
+      const coarseOnly = buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS,
+        strength, coarseFloorDivisor: 256 });
+      expect(coarseOnly.fineFloorDivisor).toBe(32);
+      expect(coarseOnly.coarseFloorDivisor).toBe(256);
+      expect(coarseOnly.mixedFloorDivisor).toBe(64);
+      const mixedOnly = buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS,
+        strength, mixedFloorDivisor: 128 });
+      expect(mixedOnly.fineFloorDivisor).toBe(32);
+      expect(mixedOnly.coarseFloorDivisor).toBe(128);
+      expect(mixedOnly.mixedFloorDivisor).toBe(128);
+    }
+    expect(() => buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS,
+      fineFloorDivisor: 0 })).toThrow();
+    expect(() => buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS,
+      coarseFloorDivisor: 12 })).toThrow();
+    expect(() => buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS,
+      mixedFloorDivisor: 7 })).toThrow();
   });
 
   test("none disables processing; gate is medium-strength expanded mask without Gaussian blur", () => {
@@ -49,6 +85,32 @@ describe("STF Additional Blur production option specification", () => {
     const gateB = buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS, strength: "gate" });
     expect(gateB.restoreGateOnly).toBe(false);
     expect(gateB.blurEnabled).toBe(true);
+  });
+
+  test("Naive previews use Sobel maps without source merge, closing, or guard shaping", () => {
+    for (const [strength, naivePreview] of [
+      ["naive-16mp", "fine"], ["naive-0.5mp", "coarse"], ["naive-mixed", "mixed"],
+      ["enhanced-0.5mp", "enhanced-coarse"], ["enhanced-mixed", "enhanced-mixed"],
+    ] as const) {
+      const plan = buildStfAdditionalBlurPlan({ ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS, strength });
+      expect(plan.enabled).toBe(true);
+      expect(plan.gateOnly).toBe(true);
+      expect(plan.naivePreview).toBe(naivePreview);
+      expect(plan.restoreGateOnly).toBe(false);
+      expect(plan.restoreEnabled).toBe(false);
+      expect(plan.blurEnabled).toBe(false);
+      expect(plan.strengthMultiplier).toBeNull();
+      expect(plan.areaExponent).toBeNull();
+      expect(plan.effectiveRatio).toBeNull();
+      expect(() => resolveStfGateExpansionMultiplier(plan)).toThrow();
+      const unshaped = buildStfAdditionalBlurPlan({
+        ...DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS, strength, ratio: 0.9,
+        areaGuard: "strong", sigmoid: 100,
+      });
+      expect(unshaped.naivePreview).toBe(naivePreview);
+      expect(unshaped.areaExponent).toBeNull();
+      expect(unshaped.effectiveRatio).toBeNull();
+    }
   });
 
   test("official weak/medium/strong have unchanged radius multipliers and Graph Cut guards", () => {

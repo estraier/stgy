@@ -8,9 +8,11 @@ import {
   normalizeStfLogRatioValue, buildStfLogRatioNormalizationPlan,
   buildStfSigmoidPlan, applyStfSigmoidGateInPlace,
   resolveStfAdditionalBlurRadius, applyStfGateExpansion, applyGuardedGaussianBlurRegion,
-  buildStfRelativeSharpnessMapAtScaleInto, createStfSharpnessScratch,
+  buildStfRelativeSharpnessMapAtScaleInto, buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto, createStfSharpnessScratch,
   buildStfFineGeometricMeanFromDerived, buildStfCoarseGeometricMeanFromDerived,
   dilateStfSharpnessAbovePercentile, resolveStfDilatedFineRadius,
+  resolveStfSharpnessScale, resolveStfEnhancedCoarseHalo,
+  resolveStfEnhancedCoarseGeometry, STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
 } from "./stf-additional-blur";
 
 describe("STF production sharpness and protection gate", () => {
@@ -43,6 +45,94 @@ describe("STF production sharpness and protection gate", () => {
     buildStfRelativeSharpnessMapAtScaleInto(input, w, h, 1, less, createStfSharpnessScratch(w * h), [1, floors[1], floors[2]]);
     expect(less[8 * w + 8]).toBeLessThan(output[8 * w + 8]);
   });
+  test("Enhanced 0.5MP keeps constant fields flat", () => {
+    const w = 1024, h = 768;
+    const input = new Float32Array(w * h * 3);
+    input.fill(0.25);
+    const floors: [number, number, number] = [0.25 / 64, 0.25 / 64, 0.25 / 64];
+    const output = new Float32Array(w * h);
+    buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto(input, w, h,
+      STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS, output, floors);
+    expect(Math.max(...Array.from(output.slice(0, 1000)))).toBeCloseTo(0, 6);
+    expect(output[w * Math.floor(h / 2) + Math.floor(w / 2)]).toBeCloseTo(0, 6);
+  });
+
+  test("Enhanced 0.5MP uses whole-image target dimensions and is seam-free across arbitrary stripes", () => {
+    const w = 173, h = 147, targetPixels = 3800;
+    const geometry = resolveStfEnhancedCoarseGeometry(w, h, targetPixels);
+    expect(geometry.width * geometry.height).toBeGreaterThan(3600);
+    expect(geometry.width * geometry.height).toBeLessThan(4000);
+    const image = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = 3 * (y * w + x);
+      const value = Math.max(0.01, 0.35 + 0.1 * Math.sin(x * 0.11) + 0.14 * Math.cos(y * 0.07)
+        + ((x * 31 + y * 17) % 11) * 0.006 + (x > w / 2 ? 0.22 : 0));
+      image[i] = value;
+      image[i + 1] = value * 0.8;
+      image[i + 2] = value * 1.1;
+    }
+    const floors: [number, number, number] = [0.35 / 32, 0.28 / 32, 0.385 / 32];
+    const whole = new Float32Array(w * h);
+    buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto(image, w, h, targetPixels, whole, floors);
+    const stripes = new Float32Array(w * h);
+    const halo = resolveStfEnhancedCoarseHalo(w, h, targetPixels);
+    for (let coreY = 0; coreY < h; coreY += 17) {
+      const coreHeight = Math.min(17, h - coreY);
+      const regionY = Math.max(0, coreY - halo);
+      const regionEnd = Math.min(h, coreY + coreHeight + halo);
+      const regionHeight = regionEnd - regionY;
+      const local = new Float32Array(w * regionHeight);
+      buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto(
+        image.subarray(regionY * w * 3, regionEnd * w * 3), w, regionHeight,
+        targetPixels, local, floors, h, regionY, coreY - regionY, coreHeight);
+      stripes.set(local.subarray((coreY - regionY) * w, (coreY - regionY + coreHeight) * w), coreY * w);
+    }
+    let difference = 0;
+    for (let i = 0; i < whole.length; i++) {
+      difference = Math.max(difference, Math.abs(whole[i] - stripes[i]));
+    }
+    expect(difference).toBeLessThan(1e-6);
+    expect(Math.max(...Array.from(whole.slice(0, 1000)))).toBeGreaterThan(0);
+  });
+
+  test("Enhanced 0.5MP suppresses flat-region noise more than naive 0.5MP while preserving the step edge", () => {
+    const w = 1000, h = 1000;
+    const linear = new Float32Array(w * h * 3);
+    let state = 0x12345678;
+    const random = () => {
+      state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+      return state / 0x1_0000_0000;
+    };
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) {
+      const base = x < w / 2 ? 0.4 : 0.6;
+      const noise = (random() - 0.5) * 0.08;
+      const value = Math.max(0, base + noise);
+      const i = (y * w + x) * 3;
+      linear[i] = value;
+      linear[i + 1] = value;
+      linear[i + 2] = value;
+    }
+    const floors: [number, number, number] = [0.5 / 64, 0.5 / 64, 0.5 / 64];
+    const naive = new Float32Array(w * h);
+    const enhanced = new Float32Array(w * h);
+    buildStfRelativeSharpnessMapAtScaleInto(linear, w, h,
+      resolveStfSharpnessScale(w, h, STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS),
+      naive, createStfSharpnessScratch(w * h), floors);
+    buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto(linear, w, h,
+      STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS, enhanced, floors);
+    // Compare mean noise over a flat region; one random sample may increase.
+    let naiveSum = 0, enhancedSum = 0, count = 0;
+    for (let y = 100; y < 250; y += 1) for (let x = 100; x < 300; x += 1) {
+      const i = y * w + x;
+      naiveSum += naive[i];
+      enhancedSum += enhanced[i];
+      count += 1;
+    }
+    expect(enhancedSum / count).toBeLessThan(naiveSum / count);
+    const edgeIndex = Math.floor(h / 2) * w + Math.floor(w / 2);
+    expect(enhanced[edgeIndex]).toBeGreaterThan(0);
+  });
+
   test("Gate RGB P50/64 uses the SAME real image/channel, not STF blend weights or other images", () => {
     const samples: [number[], number[], number[]][] = [
       [[], [], []], [[], [], []],
@@ -87,6 +177,43 @@ describe("STF production sharpness and protection gate", () => {
     buildStfRelativeSharpnessMapAtScaleInto(linear, w, h, 1, b, createStfSharpnessScratch(w * h), floors[1]);
     expect(a[8 * w + 8]).toBeGreaterThan(b[8 * w + 8]);
   });
+  test("separate Sobel brightness floors change only the selected scale", () => {
+    const samples: [number[], number[], number[]][] = [
+      [[1, 2, 3], [4, 8, 12], [0.5, 1, 1.5]],
+      [[2, 4, 6], [8, 16, 24], [1, 2, 3]],
+    ];
+    const baseline = deriveStfPerImageChannelFloorsFromSamples(samples);
+    const fine = deriveStfPerImageChannelFloorsFromSamples(samples, 16);
+    const coarse = deriveStfPerImageChannelFloorsFromSamples(samples, 256);
+    expect(baseline[0]).toEqual([2 / 64, 8 / 64, 1 / 64]);
+    expect(fine[0]).toEqual([2 / 16, 8 / 16, 1 / 16]);
+    expect(coarse[0]).toEqual([2 / 256, 8 / 256, 1 / 256]);
+    expect(fine[1]).toEqual([4 / 16, 16 / 16, 2 / 16]);
+    expect(coarse[1]).toEqual([4 / 256, 16 / 256, 2 / 256]);
+    expect(() => deriveStfPerImageChannelFloorsFromSamples(samples, 0)).toThrow();
+    const w = 33, h = 33, input = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 3;
+      input[i] = x < 16 ? 0.1 : 0.8;
+      input[i + 1] = 0.3;
+      input[i + 2] = 0.3;
+    }
+    const sobel = (scale: number, floors: [number, number, number]) => {
+      const output = new Float32Array(w * h);
+      buildStfRelativeSharpnessMapAtScaleInto(input, w, h, scale, output,
+        createStfSharpnessScratch(w * h), floors);
+      return output;
+    };
+    const fineBase = sobel(1, baseline[0]);
+    const coarseBase = sobel(4, baseline[0]);
+    const fineChanged = sobel(1, fine[0]);
+    const coarseChanged = sobel(4, coarse[0]);
+    expect(fineChanged[16 * w + 16]).toBeLessThan(fineBase[16 * w + 16]);
+    expect(coarseChanged[16 * w + 16]).toBeGreaterThan(coarseBase[16 * w + 16]);
+    expect(sobel(1, baseline[0])).toEqual(fineBase);
+    expect(sobel(4, baseline[0])).toEqual(coarseBase);
+  });
+
   test("real Gate cache key excludes W but invalidates alignment, tone, and aperture inputs", () => {
     const parts = {
       sessionId: "session", width: 20, height: 10,
@@ -100,15 +227,22 @@ describe("STF production sharpness and protection gate", () => {
     expect(buildStfRealGateCacheKey({ ...parts, gains: [1, 1.1] })).not.toBe(key);
     expect(buildStfRealGateCacheKey({ ...parts, fNumbers: [2, 4] })).not.toBe(key);
     expect(buildStfRealGateCacheKey({ ...parts, matrices: [null, [1, 0, 2, 0, 1, 0]] })).not.toBe(key);
+    expect(buildStfRealGateCacheKey({ ...parts, fineFloorDivisor: 16 })).not.toBe(key);
+    expect(buildStfRealGateCacheKey({ ...parts, coarseFloorDivisor: 256 })).not.toBe(key);
+    expect(buildStfRealGateCacheKey({ ...parts, fineFloorDivisor: 64, coarseFloorDivisor: 64 })).not.toBe(key);
+    expect(buildStfRealGateCacheKey({ ...parts, mixedFloorDivisor: 16 })).not.toBe(key);
+    expect(buildStfRealGateCacheKey({ ...parts, mixedFloorDivisor: 64 })).toBe(key);
+    expect(buildStfRealGateCacheKey({ ...parts, fineFloorDivisor: 32, coarseFloorDivisor: 128, mixedFloorDivisor: 64 })).toBe(key);
   });
-  test("official ratio uses P50/32 epsilon and dilated fine sharpness raised to 1.3", () => {
+  test("official ratio defaults to P50/64 epsilon and supports independent tuning", () => {
     expect(deriveStfMedianSharpnessC([1, 4, 2, 3])).toBeCloseTo(2.5);
-    expect(STF_SHARPNESS_RATIO_P50_DIVISOR).toBe(32);
+    expect(STF_SHARPNESS_RATIO_P50_DIVISOR).toBe(64);
     expect(STF_SHARPNESS_RATIO_FINE_EXPONENT).toBe(1.3);
-    expect(deriveStfRatioEpsilon(2.5)).toBeCloseTo(2.5 / 32);
+    expect(deriveStfRatioEpsilon(2.5)).toBeCloseTo(2.5 / 64);
+    expect(deriveStfRatioEpsilon(2.5, 128)).toBeCloseTo(2.5 / 128);
     const fine = Float32Array.from([4, 8, 2, 1]);
     const coarse = Float32Array.from([2, 1, 1, 1]);
-    const epsilon = deriveStfRatioEpsilon(16);
+    const epsilon = deriveStfRatioEpsilon(16, 32);
     expect(epsilon).toBe(0.5);
     const out = new Float32Array(fine.length);
     buildStfDilatedLogRatioInto(fine, coarse, epsilon, out);

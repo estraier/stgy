@@ -1,12 +1,16 @@
 import { applyUnitScaledSigmoid, createUnitScaledSigmoid } from "./scaled-sigmoid";
+import {
+  DEFAULT_STF_FINE_FLOOR_DIVISOR, DEFAULT_STF_COARSE_FLOOR_DIVISOR,
+  DEFAULT_STF_MIXED_FLOOR_DIVISOR,
+} from "./stf-additional-blur-mode";
 
-// Official STF gate: P80-dilated 16MP Sobel^1.3 / (0.5MP Sobel + P50/32), P3/P97 normalized once.
+// Official STF gate: P80-dilated 16MP Sobel^1.3 / (0.5MP Sobel + P50/mixedFloorDivisor), P3/P97 normalized once.
 export const STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS = 16_000_000;
 export const STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS = 500_000;
 export const STF_ADDITIONAL_BLUR_MAX_WORKERS = 4;
 export const STF_ADDITIONAL_BLUR_SAMPLE_LIMIT = 65_536;
 export const STF_RELATIVE_BRIGHTNESS_P50_DIVISOR = 64;
-export const STF_SHARPNESS_RATIO_P50_DIVISOR = 32;
+export const STF_SHARPNESS_RATIO_P50_DIVISOR = DEFAULT_STF_MIXED_FLOOR_DIVISOR;
 export const STF_SHARPNESS_RATIO_FINE_EXPONENT = 1.3;
 export const STF_SHARPNESS_DILATED_PERCENTILE = 0.8;
 const SHARPNESS_RGB_WEIGHTS = [0.3, 0.4, 0.3] as const;
@@ -105,9 +109,149 @@ export function buildStfRelativeSharpnessMapAtScaleInto(
   buildStfSharpnessMapAtScaleInternal(linear, width, height, scale, output, scratch, floors);
 }
 
+/** Full-image grid for the 0.5MP experiment. Never derive this from a stripe. */
+export function resolveStfEnhancedCoarseGeometry(width: number, fullHeight: number, referencePixels: number): {
+  width: number; height: number; sourceScaleY: number;
+} {
+  if (!Number.isSafeInteger(width) || width < 1 || !Number.isSafeInteger(fullHeight) || fullHeight < 1) {
+    throw new Error("STF enhanced sharpness image dimensions are invalid.");
+  }
+  const scale = resolveStfSharpnessScale(width, fullHeight, referencePixels);
+  const scaledWidth = Math.max(1, Math.min(width, Math.round(width / scale)));
+  const scaledHeight = Math.max(1, Math.min(fullHeight, Math.round(fullHeight / scale)));
+  return { width: scaledWidth, height: scaledHeight, sourceScaleY: fullHeight / scaledHeight };
+}
+
+/** Read halo in original pixels for coarse-grid area bins + 3px low-res Sobel.
+ * Four extra coarse rows cover bilinear interpolation and boundaries. */
+export function resolveStfEnhancedCoarseHalo(width: number, fullHeight: number, referencePixels: number): number {
+  const { sourceScaleY } = resolveStfEnhancedCoarseGeometry(width, fullHeight, referencePixels);
+  return Math.ceil(sourceScaleY * 6) + 3;
+}
+
+/** Area-bin image RGB on the FULL-IMAGE grid, then Sobel on the reduced grid.
+ * `linear` contains contiguous original rows [regionY, regionY + regionHeight).
+ * Only core rows are filled in `output`; the enlarged read halo must contain
+ * complete area footprints of the four low-res Sobel-neighbour rows.
+ * All global dimensions and row positions are from the original image. */
+export function buildStfEnhancedRelativeSharpnessMapAtReferenceSizeInto(
+  linear: Float32Array, width: number, regionHeight: number, referencePixels: number,
+  output: Float32Array, floors: StfRelativeChannelFloors,
+  fullHeight = regionHeight, regionY = 0, coreOffsetY = 0, coreHeight = regionHeight,
+): void {
+  validateStfRelativeChannelFloors(floors);
+  if (!Number.isInteger(regionY) || regionY < 0 || !Number.isInteger(coreOffsetY) || coreOffsetY < 0 ||
+      !Number.isInteger(coreHeight) || coreHeight < 1 || coreOffsetY + coreHeight > regionHeight ||
+      regionY + regionHeight > fullHeight || linear.length !== width * regionHeight * 3 ||
+      output.length !== width * regionHeight) {
+    throw new Error("STF enhanced sharpness stripe geometry is invalid.");
+  }
+  const geometry = resolveStfEnhancedCoarseGeometry(width, fullHeight, referencePixels);
+  const dstWidth = geometry.width, dstHeight = geometry.height;
+  // The full-size fallback is exactly the original scale-1 Sobel.
+  if (dstWidth === width && dstHeight === fullHeight) {
+    buildStfSharpnessMapAtScaleInternal(linear, width, regionHeight, 1, output,
+      createStfSharpnessScratch(width * regionHeight), floors);
+    return;
+  }
+  const scaleY = fullHeight / dstHeight;
+  const scaleX = width / dstWidth;
+  const firstFullY = regionY + coreOffsetY;
+  const lastFullY = firstFullY + coreHeight - 1;
+  const coarseY = (y: number): number => Math.max(0, Math.min(dstHeight - 1,
+    (y + 0.5) * dstHeight / fullHeight - 0.5));
+  // Two blur passes plus Sobel at 1px use at most three coarse-grid pixels.
+  // The fourth row protects the bilinear interpolation neighbours.
+  const start = Math.max(0, Math.floor(coarseY(firstFullY)) - 4);
+  const end = Math.min(dstHeight, Math.ceil(coarseY(lastFullY)) + 5);
+  const croppedHeight = end - start;
+  // At every included reduced-resolution row, the input area must be complete.
+  const sourceFirst = Math.max(0, Math.floor(start * scaleY));
+  const sourceEnd = Math.min(fullHeight, Math.ceil(end * scaleY));
+  if (sourceFirst < regionY || sourceEnd > regionY + regionHeight) {
+    throw new Error("STF Enhanced 0.5MP requires a larger global-coordinate read halo.");
+  }
+  // Separable, area-overlap-weighted RGB averaging. This visits each source
+  // pixel once per dimension rather than building full-size RGB staging images.
+  const rows = sourceEnd - sourceFirst;
+  const horizontal = new Float32Array(rows * dstWidth * 3);
+  for (let sy = sourceFirst; sy < sourceEnd; sy += 1) {
+    const inRow = (sy - regionY) * width * 3;
+    const outRow = (sy - sourceFirst) * dstWidth * 3;
+    for (let dx = 0; dx < dstWidth; dx += 1) {
+      const left = dx * scaleX, right = (dx + 1) * scaleX;
+      const first = Math.floor(left), last = Math.min(width - 1, Math.ceil(right) - 1);
+      let r = 0, g = 0, b = 0;
+      for (let sx = first; sx <= last; sx += 1) {
+        const weight = Math.min(right, sx + 1) - Math.max(left, sx);
+        if (weight <= 0) continue;
+        const i = inRow + sx * 3;
+        r += linear[i] * weight;
+        g += linear[i + 1] * weight;
+        b += linear[i + 2] * weight;
+      }
+      const i = outRow + dx * 3;
+      horizontal[i] = Math.fround(r / scaleX);
+      horizontal[i + 1] = Math.fround(g / scaleX);
+      horizontal[i + 2] = Math.fround(b / scaleX);
+    }
+  }
+  const reduced = new Float32Array(dstWidth * croppedHeight * 3);
+  for (let dy = start; dy < end; dy += 1) {
+    const top = dy * scaleY, bottom = (dy + 1) * scaleY;
+    const first = Math.floor(top), last = Math.min(fullHeight - 1, Math.ceil(bottom) - 1);
+    const outRow = (dy - start) * dstWidth * 3;
+    for (let dx = 0; dx < dstWidth; dx += 1) {
+      const i = outRow + dx * 3;
+      let r = 0, g = 0, b = 0;
+      for (let sy = first; sy <= last; sy += 1) {
+        const weight = Math.min(bottom, sy + 1) - Math.max(top, sy);
+        if (weight <= 0) continue;
+        const source = (sy - sourceFirst) * dstWidth * 3 + dx * 3;
+        r += horizontal[source] * weight;
+        g += horizontal[source + 1] * weight;
+        b += horizontal[source + 2] * weight;
+      }
+      reduced[i] = Math.fround(r / scaleY);
+      reduced[i + 1] = Math.fround(g / scaleY);
+      reduced[i + 2] = Math.fround(b / scaleY);
+    }
+  }
+  const reducedMap = new Float32Array(dstWidth * croppedHeight);
+  buildStfSharpnessMapAtScaleInternal(reduced, dstWidth, croppedHeight, 1, reducedMap,
+    createStfSharpnessScratch(dstWidth * croppedHeight), floors);
+  // Interpolate from reduced pixel centres, using the same GLOBAL coordinates
+  // for every stripe; only the assigned core is written.
+  const xLeft = new Int32Array(width), xRight = new Int32Array(width);
+  const xWeight = new Float32Array(width);
+  for (let x = 0; x < width; x += 1) {
+    const sourceX = Math.max(0, Math.min(dstWidth - 1, (x + 0.5) * dstWidth / width - 0.5));
+    const left = Math.floor(sourceX);
+    xLeft[x] = left;
+    xRight[x] = Math.min(dstWidth - 1, left + 1);
+    xWeight[x] = Math.fround(sourceX - left);
+  }
+  for (let localY = coreOffsetY; localY < coreOffsetY + coreHeight; localY += 1) {
+    const sourceY = coarseY(regionY + localY);
+    const y0 = Math.floor(sourceY) - start;
+    const y1 = Math.min(dstHeight - 1, Math.floor(sourceY) + 1) - start;
+    const wy = sourceY - Math.floor(sourceY);
+    const top = y0 * dstWidth, bottom = y1 * dstWidth;
+    const row = localY * width;
+    for (let x = 0; x < width; x += 1) {
+      const wx = xWeight[x];
+      const high = reducedMap[top + xLeft[x]] * (1 - wx) + reducedMap[top + xRight[x]] * wx;
+      const low = reducedMap[bottom + xLeft[x]] * (1 - wx) + reducedMap[bottom + xRight[x]] * wx;
+      output[row + x] = Math.fround(high * (1 - wy) + low * wy);
+    }
+  }
+}
+
 export function deriveStfRelativeChannelFloorsFromSamples(
   samples: readonly [ArrayLike<number>, ArrayLike<number>, ArrayLike<number>],
+  divisor = STF_RELATIVE_BRIGHTNESS_P50_DIVISOR,
 ): StfRelativeChannelFloors {
+  if (!(Number.isFinite(divisor) && divisor > 0)) throw new Error("STF sharpness floor divisor is invalid.");
   return samples.map((values) => {
     const sorted: number[] = [];
     for (let i = 0; i < values.length; i += 1) {
@@ -116,7 +260,7 @@ export function deriveStfRelativeChannelFloorsFromSamples(
     }
     if (sorted.length === 0) throw new Error("STF production requires finite RGB brightness samples.");
     sorted.sort((a, b) => a - b);
-    return Math.max(LOG_FLOOR, percentileFromSorted(sorted, 0.5) / STF_RELATIVE_BRIGHTNESS_P50_DIVISOR);
+    return Math.max(LOG_FLOOR, percentileFromSorted(sorted, 0.5) / divisor);
   }) as StfRelativeChannelFloors;
 }
 
@@ -152,13 +296,14 @@ export function appendStfPerImageChannelSamplesFromPacked(
   }
 }
 
-/** Image-specific RGB P50/64, in the same aligned, tone-matched linear domain
- * as the Sobel inputs. The tiny LOG_FLOOR remains a numerical safety floor. */
+/** Image-specific RGB P50/divisor, in the same aligned, tone-matched linear
+ * domain as the Sobel inputs. LOG_FLOOR is only a numerical safety floor. */
 export function deriveStfPerImageChannelFloorsFromSamples(
   samples: readonly (readonly [ArrayLike<number>, ArrayLike<number>, ArrayLike<number>])[],
+  divisor = STF_RELATIVE_BRIGHTNESS_P50_DIVISOR,
 ): StfPerImageChannelFloors {
   if (samples.length < 2) throw new Error("STF requires at least two real images for RGB floor estimation.");
-  return samples.map((channels) => deriveStfRelativeChannelFloorsFromSamples(channels));
+  return samples.map((channels) => deriveStfRelativeChannelFloorsFromSamples(channels, divisor));
 }
 
 export function validateStfPerImageChannelFloors(
@@ -178,8 +323,12 @@ export function buildStfRealGateCacheKey(parts: {
   alignmentPlan: { normalizationMode: string; targetWidth: number; targetHeight: number };
   matrices: readonly (ArrayLike<number> | null)[];
   gains: ArrayLike<number>; scaledLogs: ArrayLike<number>; fNumbers: ArrayLike<number>;
+  fineFloorDivisor?: number; coarseFloorDivisor?: number; mixedFloorDivisor?: number;
 }): string {
-  return JSON.stringify(["stf-real-gate-per-image-rgb-p50over64-v1",
+  return JSON.stringify(["stf-real-gate-per-image-rgb-scale-floors-v3",
+    parts.fineFloorDivisor ?? DEFAULT_STF_FINE_FLOOR_DIVISOR,
+    parts.coarseFloorDivisor ?? DEFAULT_STF_COARSE_FLOOR_DIVISOR,
+    parts.mixedFloorDivisor ?? DEFAULT_STF_MIXED_FLOOR_DIVISOR,
     parts.sessionId, parts.width, parts.height,
     parts.alignmentPlan.normalizationMode, parts.alignmentPlan.targetWidth, parts.alignmentPlan.targetHeight,
     parts.matrices.map((matrix) => matrix === null ? null : Array.from(matrix)),
@@ -343,10 +492,11 @@ export function deriveStfMedianSharpnessC(rawSamples: ArrayLike<number>): number
   return Math.max(LOG_FLOOR, percentileFromSorted(sorted, 0.5));
 }
 
-export function deriveStfRatioEpsilon(c: number): number {
+export function deriveStfRatioEpsilon(c: number, divisor = STF_SHARPNESS_RATIO_P50_DIVISOR): number {
   const value = Number(c);
   if (!(Number.isFinite(value) && value > 0)) throw new Error("STF Additional blur dynamic c is invalid.");
-  return Math.max(LOG_FLOOR, value / STF_SHARPNESS_RATIO_P50_DIVISOR);
+  if (!(Number.isFinite(divisor) && divisor > 0)) throw new Error("STF Additional blur ratio floor divisor is invalid.");
+  return Math.max(LOG_FLOOR, value / divisor);
 }
 
 /** Ratio of dilated fine^1.3 to unchanged coarse; output is in log space. */
