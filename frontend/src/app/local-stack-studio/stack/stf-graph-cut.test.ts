@@ -4,7 +4,7 @@ describe("STF area-guard Graph Cut production", () => {
   test("binary mask is computed separately from guard strength", () => {
     const w = 20, h = 12;
     const gate = Float32Array.from(Array.from({ length: w * h }, (_, i) => i % w < 8 ? 0.9 : 0.1));
-    const { mask, info } = buildStfGraphCutMask(gate, w, h, 0.6);
+    const { mask, info } = buildStfGraphCutMask(gate, w, h, 0.4);
     expect(mask).toHaveLength(w * h);
     expect(info.targetWhiteFraction).toBeCloseTo(0.4);
     expect(info.cuts).toBeLessThanOrEqual(12);

@@ -15,7 +15,7 @@ import type { StfPerImageChannelFloors, StfSampleGrid } from "./stf-additional-b
 import type { StfRestoreSampleStripe } from "./stf-restore-sampling";
 
 export type StfAdditionalBlurAnalyzeResult = {
-  linear: Float32Array; fineLogSum: Float32Array; fineZero: Uint8Array;
+  linear: Float32Array; fineGroups: Float32Array;
   coarseGroups: Float32Array; groupCount: number; referenceSample?: StfRestoreSampleStripe;
 };
 export type StfAdditionalBlurExpandGateRequest = {
@@ -63,8 +63,7 @@ export class StfAdditionalBlurWorkerClient {
     return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height, includeSource }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeStripeResponse;
       return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
-        fineLogSum: new Float32Array(asBuffer(r.fineLogSumBuffer, "fine log sum")),
-        fineZero: new Uint8Array(asBuffer(r.fineZeroBuffer, "fine zero")),
+        fineGroups: new Float32Array(asBuffer(r.fineGroupsBuffer, "fine groups")),
         coarseGroups: new Float32Array(asBuffer(r.coarseGroupsBuffer, "coarse groups")),
         groupCount: Number(r.groupCount),
         ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
@@ -96,11 +95,11 @@ export class StfAdditionalBlurWorkerClient {
         info: { workingWidth: r.workingWidth, workingHeight: r.workingHeight, volumeThreshold: r.volumeThreshold } };
     });
   }
-  graphCut(confidence: Float32Array, width: number, height: number, blurRatio: number): Promise<{
+  graphCut(confidence: Float32Array, width: number, height: number, subjectArea: number): Promise<{
     mask: Uint8Array; info: Omit<StfAdditionalBlurWorkerGraphCutResponse, "type" | "requestId" | "maskBuffer">;
   }> {
     const confidenceBuffer = confidence.buffer as ArrayBuffer;
-    return this.request("graph-cut-result", { type: "graph-cut", width, height, blurRatio, confidenceBuffer },
+    return this.request("graph-cut-result", { type: "graph-cut", width, height, subjectArea, confidenceBuffer },
       [confidenceBuffer]).then((r: StfAdditionalBlurWorkerGraphCutResponse) => {
       checkVersion(r.protocolVersion);
       return { mask: new Uint8Array(asBuffer(r.maskBuffer, "cut mask")),

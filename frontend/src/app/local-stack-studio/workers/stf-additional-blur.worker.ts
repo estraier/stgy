@@ -106,10 +106,9 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         ...(sampleBuffer ? { restoreSampleY: result.referenceSample!.firstSampleY,
           restoreSampleBuffer: sampleBuffer } : {}),
         linearBuffer: result.linear.buffer as ArrayBuffer,
-        fineLogSumBuffer: result.fineLogSum.buffer as ArrayBuffer,
-        fineZeroBuffer: result.fineZero.buffer as ArrayBuffer,
+        fineGroupsBuffer: result.fineGroups.buffer as ArrayBuffer,
         coarseGroupsBuffer: result.coarseGroups.buffer as ArrayBuffer,
-      }, [...[result.linear.buffer, result.fineLogSum.buffer, result.fineZero.buffer, result.coarseGroups.buffer],
+      }, [...[result.linear.buffer, result.fineGroups.buffer, result.coarseGroups.buffer],
         ...(sampleBuffer ? [sampleBuffer] : [])] as ArrayBuffer[]);
       return;
     }
@@ -127,11 +126,11 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
     }
     if (message.type === "graph-cut") {
       ensureInitialized();
-      const { width, height, blurRatio } = message;
+      const { width, height, subjectArea } = message;
       if (width !== reader!.width || height !== reader!.height || message.confidenceBuffer.byteLength !== width * height * 4) {
         throw new Error("STF Graph Cut Worker geometry is invalid.");
       }
-      const result = buildStfGraphCutMask(new Float32Array(message.confidenceBuffer), width, height, blurRatio);
+      const result = buildStfGraphCutMask(new Float32Array(message.confidenceBuffer), width, height, subjectArea);
       post({ type: "graph-cut-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
         maskBuffer: result.mask.buffer as ArrayBuffer, ...result.info }, [result.mask.buffer as ArrayBuffer]);
       return;
@@ -210,8 +209,7 @@ async function sampleBrightnessStripe(
 
 async function analyzeStripe(y: number, height: number, includeSource: boolean): Promise<{
   linear: Float32Array;
-  fineLogSum: Float32Array;
-  fineZero: Uint8Array;
+  fineGroups: Float32Array;
   coarseGroups: Float32Array;
   referenceSample: StfRestoreSampleStripe | null;
 }> {
@@ -276,23 +274,20 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean):
     }
   }
 
-  const fineLogSum = new Float32Array(corePixels);
-  const fineZero = new Uint8Array(corePixels);
+  const packedFineGroups = new Float32Array(corePixels * groupCount);
   for (let group = 0; group < groupCount; group += 1) {
     const count = groupImageCounts![group];
     const inverse = 1 / count;
     const fine = fineGroups[group];
     const coarseBase = group * corePixels;
+    const fineBase = group * corePixels;
     for (let pixel = 0; pixel < corePixels; pixel += 1) {
-      const fineValue = Math.fround(fine[pixel] * inverse);
-      const coarseIndex = coarseBase + pixel;
-      coarseGroups[coarseIndex] = Math.fround(coarseGroups[coarseIndex] * inverse);
-      if (!(Number.isFinite(fineValue) && fineValue > 0)) fineZero[pixel] = 1;
-      else if (!fineZero[pixel]) fineLogSum[pixel] += Math.log(fineValue);
+      packedFineGroups[fineBase + pixel] = Math.fround(fine[pixel] * inverse);
+      coarseGroups[coarseBase + pixel] = Math.fround(coarseGroups[coarseBase + pixel] * inverse);
     }
   }
 
-  return { linear: linearAccumulator, fineLogSum, fineZero, coarseGroups, referenceSample };
+  return { linear: linearAccumulator, fineGroups: packedFineGroups, coarseGroups, referenceSample };
 }
 
 

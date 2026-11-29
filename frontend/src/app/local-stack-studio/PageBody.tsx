@@ -341,31 +341,31 @@ export default function PageBody() {
 
                   </select>
                 </label>
-                <label id="stf-blur-strength-option" className="hidden flex-col items-start gap-1.5">
-                  <span className="text-xs font-medium text-gray-500">Blur mode</span>
+                <label id="stf-postprocess-mode-option" className="hidden flex-col items-start gap-1.5">
+                  <span className="text-xs font-medium text-gray-500">Postprocess</span>
                   <select
-                    id="stf-blur-strength"
+                    id="stf-postprocess-mode"
                     defaultValue="none"
                     className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
                   >
                     <option value="none">None</option>
-                    <option value="weak">Weak</option>
-                    <option value="medium">Medium</option>
-                    <option value="strong">Strong</option>
+                    <option value="blur-weak">Blur (weak)</option>
+                    <option value="blur-medium">Blur (medium)</option>
+                    <option value="blur-strong">Blur (strong)</option>
                     <option value="restore">Restore</option>
-                    <option value="restore-weak">Restore+W</option>
-                    <option value="restore-medium">Restore+M</option>
-                    <option value="restore-strong">Restore+S</option>
-                    <option value="gate">Gate (B)</option>
-                    <option value="gate-restore">Gate (R)</option>
+                    <option value="restore-blur-weak">Restore+B(w)</option>
+                    <option value="restore-blur-medium">Restore+B(m)</option>
+                    <option value="restore-blur-strong">Restore+B(s)</option>
+                    <option value="gate-blur">Gate (Blur)</option>
+                    <option value="gate-restore">Gate (Restore)</option>
                   </select>
                 </label>
-                <div id="stf-blur-primary-options" className="hidden items-end gap-2">
-                  <label id="stf-blur-ratio-option" className="flex flex-col items-start gap-1.5">
-                    <span className="text-xs font-medium text-gray-500">Blur ratio</span>
+                <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">
+                  <label id="stf-subject-area-option" className="flex flex-col items-start gap-1.5">
+                    <span className="text-xs font-medium text-gray-500">Subject area</span>
                     <select
-                      id="stf-blur-ratio"
-                      defaultValue="0.7"
+                      id="stf-subject-area"
+                      defaultValue="0.3"
                       className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
                     >
                       <option value="0.1">10%</option>
@@ -388,15 +388,15 @@ export default function PageBody() {
                     </select>
                   </label>
                   <button
-                    id="stf-blur-tune"
+                    id="stf-postprocess-tune"
                     type="button"
-                    aria-controls="stf-blur-tuning-row"
+                    aria-controls="stf-postprocess-tuning-row"
                     aria-expanded="false"
                     className="flex h-[38px] items-center gap-1 rounded px-1.5 text-xs font-medium text-gray-500 opacity-80 transition-[color,opacity] hover:text-gray-800 hover:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-400 disabled:opacity-50"
                   >
                     <span>Tune</span>
                     <svg
-                      id="stf-blur-tune-chevron"
+                      id="stf-postprocess-tune-chevron"
                       aria-hidden="true"
                       viewBox="0 0 20 20"
                       fill="none"
@@ -410,12 +410,12 @@ export default function PageBody() {
                     </svg>
                   </button>
                 </div>
-                <div id="stf-blur-tuning-row" className="hidden w-full basis-full">
+                <div id="stf-postprocess-tuning-row" className="hidden w-full basis-full">
                   <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-4">
-                    <label id="stf-blur-area-guard-option" className="hidden flex-col items-start gap-1.5">
+                    <label id="stf-postprocess-area-guard-option" className="hidden flex-col items-start gap-1.5">
                       <span className="text-xs font-medium text-gray-500">Area guard</span>
                       <select
-                        id="stf-blur-area-guard"
+                        id="stf-postprocess-area-guard"
                         defaultValue="medium"
                         className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
                       >
@@ -425,10 +425,10 @@ export default function PageBody() {
                         <option value="strong">Strong</option>
                       </select>
                     </label>
-                    <label id="stf-blur-sigmoid-option" className="hidden flex-col items-start gap-1.5">
+                    <label id="stf-postprocess-sigmoid-option" className="hidden flex-col items-start gap-1.5">
                       <span className="text-xs font-medium text-gray-500">Sigmoid</span>
                       <select
-                        id="stf-blur-sigmoid"
+                        id="stf-postprocess-sigmoid"
                         defaultValue="75"
                         className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
                       >

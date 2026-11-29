@@ -1,7 +1,7 @@
 import {
-  buildStfApertureGroups, sameStfFNumber,
+  buildStfApertureGroups, buildStfApertureGroupWeights, sameStfFNumber,
   STF_FINE_BRIGHTNESS_P50_DIVISOR, STF_COARSE_BRIGHTNESS_P50_DIVISOR,
-  STF_FINE_BRIGHTNESS_GAMMA, STF_COARSE_BRIGHTNESS_GAMMA,
+  STF_FINE_BRIGHTNESS_GAMMA, STF_COARSE_BRIGHTNESS_GAMMA, STF_SHARPNESS_F_BIAS,
   deriveStfRelativeChannelFloorsFromSamples, deriveStfMedianSharpnessC,
   appendStfPerImageChannelSamplesFromPacked, deriveStfPerImageChannelFloorsFromSamples,
   deriveStfFixedScaleChannelFloorsFromSamples,
@@ -61,6 +61,12 @@ describe("STF production sharpness and protection gate", () => {
     const groups = buildStfApertureGroups([4, 2, 2.0000001, 2.8]);
     expect(Array.from(groups.imageGroupIndexes)).toEqual([2, 0, 0, 1]);
     expect(Array.from(groups.groupImageCounts)).toEqual([2, 1, 1]);
+    expect(Array.from(groups.groupFNumbers)).toEqual([2, 2.8, 4]);
+    expect(STF_SHARPNESS_F_BIAS).toBe(2);
+    const weights = Array.from(buildStfApertureGroupWeights(groups.groupFNumbers));
+    expect(weights[0]).toBeGreaterThan(weights[1]);
+    expect(weights[1]).toBeGreaterThan(weights[2]);
+    expect(weights.reduce((sum, value) => sum + value, 0)).toBeCloseTo(1, 6);
     expect(() => buildStfApertureGroups([2, 2])).toThrow();
     expect(() => buildStfApertureGroups([2, 0])).toThrow();
   });
@@ -297,17 +303,17 @@ describe("STF production sharpness and protection gate", () => {
       expect(values[i]).toBe(Math.fround(expected));
     }
   });
-  test("sigmoid keeps both endpoints fixed, is monotone and percentile depends on bokeh ratio", () => {
+  test("sigmoid keeps both endpoints fixed; threshold percentile complements subject area", () => {
     const values = Float32Array.from(Array.from({ length: 101 }, (_, i) => i / 100));
-    const plan = buildStfSigmoidPlan(values, 0.7);
+    const plan = buildStfSigmoidPlan(values, 0.3);
     expect(plan.thresholdPercentile).toBeCloseTo(0.7);
     expect(plan.threshold).toBeCloseTo(0.7);
-    applyStfSigmoidGateInPlace(values, 101, 1, 0.7, 75);
+    applyStfSigmoidGateInPlace(values, 101, 1, 0.3, 75);
     expect(values[0]).toBe(0);
     expect(values[100]).toBe(1);
     for (let i = 1; i < values.length; i++) expect(values[i]).toBeGreaterThanOrEqual(values[i - 1]);
   });
-  test("Scaled Log centers P(Blur ratio) at 0.5 before the existing sigmoid for skewed maps", () => {
+  test("Scaled Log centers P(1 - subject area) at 0.5 before the existing sigmoid for skewed maps", () => {
     const size = 1001;
     // Input values are monotone, so P30, P50 and P70 each coincide with
     // an actual pixel. Both extreme skews have the same desired area target.
@@ -319,14 +325,14 @@ describe("STF production sharpness and protection gate", () => {
       Array.from({ length: size }, (_, i) => i / 1000),
     ];
     for (const map of maps) {
-      for (const ratio of [0.3, 0.5, 0.7]) {
+      for (const subjectArea of [0.3, 0.5, 0.7]) {
         const gate = Float32Array.from(map);
-        const originalThreshold = buildStfSigmoidPlan(gate, ratio).threshold;
-        const result = applyStfSigmoidGateInPlace(gate, size, 1, ratio, 75);
+        const originalThreshold = buildStfSigmoidPlan(gate, subjectArea).threshold;
+        const result = applyStfSigmoidGateInPlace(gate, size, 1, subjectArea, 75);
         // The centered threshold is the percentile of the TRANSFORMED
         // samples, not the original samples: slope adaptation is preserved.
         expect(result.threshold).toBeCloseTo(0.5, 5);
-        expect(gate[Math.round(ratio * (size - 1))]).toBeCloseTo(0.5, 5);
+        expect(gate[Math.round((1 - subjectArea) * (size - 1))]).toBeCloseTo(0.5, 5);
         expect(Number.isFinite(originalThreshold)).toBe(true);
         for (let i = 0; i < gate.length; i += 1) {
           expect(Number.isFinite(gate[i])).toBe(true);
@@ -554,12 +560,12 @@ describe("STF Additional Blur memory optimizations", () => {
 
 describe("STF official dilated fine sharpness", () => {
   test("geometric means and P80 max dilation retain fine sharpness and scaled radius", () => {
-    const fineLog = new Float32Array([Math.log(1) * 2, Math.log(8) * 2, Math.log(2) * 2, Math.log(1) * 2]);
-    const fineZero = new Uint8Array(4);
+    const weights = new Float32Array([0.8, 0.2]);
+    const fineGroups = new Float32Array([1, 8, 2, 1, 1, 8, 2, 1]);
     const coarse = new Float32Array([1, 2, 1, 1, 1, 2, 1, 1]);
-    const fine = buildStfFineGeometricMeanFromDerived(fineLog, fineZero, 2);
+    const fine = buildStfFineGeometricMeanFromDerived(fineGroups, 2, weights);
     expect(Array.from(fine)).toEqual([1, 8, 2, 1]);
-    expect(Array.from(buildStfCoarseGeometricMeanFromDerived(coarse, 2))).toEqual([1, 2, 1, 1]);
+    expect(Array.from(buildStfCoarseGeometricMeanFromDerived(coarse, 2, weights))).toEqual([1, 2, 1, 1]);
     const dilated = dilateStfSharpnessAbovePercentile(fine, 2, 2, 0.8, 1);
     expect(Array.from(dilated)).toEqual([8, 8, 8, 8]);
     expect(resolveStfDilatedFineRadius(5184, 3888)).toBe(5);

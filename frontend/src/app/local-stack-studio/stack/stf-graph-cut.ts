@@ -188,13 +188,13 @@ export function buildStfGraphCutMask(
   confidence: Float32Array,
   width: number,
   height: number,
-  blurRatio: number,
+  subjectArea: number,
   maxWorkPixels = STF_GRAPH_CUT_MAX_WORK_PIXELS,
 ): { mask: Uint8Array; info: StfGraphCutInfo } {
   const pixels = width * height;
   if (!Number.isSafeInteger(pixels) || pixels < 1 || confidence.length !== pixels ||
       !Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1 ||
-      !Number.isFinite(blurRatio) || blurRatio < 0 || blurRatio > 1 ||
+      !Number.isFinite(subjectArea) || subjectArea < 0 || subjectArea > 1 ||
       !Number.isInteger(maxWorkPixels) || maxWorkPixels < 1) {
     throw new Error("STF Graph Cut parameters are invalid.");
   }
@@ -225,6 +225,9 @@ export function buildStfGraphCutMask(
   }
   const reduced = new Float32Array(count);
   for (let i = 0; i < count; i++) reduced[i] = counts[i] ? sums[i] / counts[i] : 0;
+  // Preserve the previous 1 - blurRatio rounding, including exact ties in Graph Cut.
+  // Subject area is the public setting; blurRatio is its complementary internal target.
+  const blurRatio = 1 - subjectArea;
   const target = 1 - blurRatio;
   const cut = new StfGridCut(reduced, workingWidth, workingHeight);
   // Lower (negative) white costs increase the chosen white area. The symmetric

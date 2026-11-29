@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-fixed-sobel-hotloops-v7-20261129";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-postprocess-subject-area-v9-20261129";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -25,7 +25,7 @@ export type StfAdditionalBlurWorkerRequest =
       fineFloors: [number, number, number][]; coarseFloors: [number, number, number][] }
   | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean }
   | { type: "volume-close"; requestId: number; width: number; height: number; unitRatioBuffer: ArrayBuffer }
-  | { type: "graph-cut"; requestId: number; width: number; height: number; blurRatio: number; confidenceBuffer: ArrayBuffer }
+  | { type: "graph-cut"; requestId: number; width: number; height: number; subjectArea: number; confidenceBuffer: ArrayBuffer }
   | { type: "expand-gate-stripe"; requestId: number; regionHeight: number; coreOffsetY: number; coreHeight: number;
       radius: number; gateBuffer: ArrayBuffer }
   | { type: "blur-stripe"; requestId: number; regionHeight: number; coreOffsetY: number; coreHeight: number;
@@ -36,7 +36,7 @@ export type StfAdditionalBlurWorkerReadyResponse = {
 };
 export type StfAdditionalBlurWorkerAnalyzeStripeResponse = {
   type: "analyze-stripe-result"; requestId: number; y: number; height: number; groupCount: number;
-  linearBuffer: ArrayBuffer; fineLogSumBuffer: ArrayBuffer; fineZeroBuffer: ArrayBuffer; coarseGroupsBuffer: ArrayBuffer;
+  linearBuffer: ArrayBuffer; fineGroupsBuffer: ArrayBuffer; coarseGroupsBuffer: ArrayBuffer;
   restoreSampleY?: number; restoreSampleBuffer?: ArrayBuffer;
 };
 export type StfAdditionalBlurWorkerBrightnessSampleResponse = {

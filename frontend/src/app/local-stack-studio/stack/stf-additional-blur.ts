@@ -13,6 +13,7 @@ export const STF_COARSE_BRIGHTNESS_GAMMA = 1;
 export const STF_RELATIVE_BRIGHTNESS_P50_DIVISOR = 64;
 export const STF_SHARPNESS_RATIO_P50_DIVISOR = 64;
 export const STF_SHARPNESS_RATIO_FINE_EXPONENT = 1.3;
+export const STF_SHARPNESS_F_BIAS = 2;
 export const STF_SHARPNESS_DILATED_PERCENTILE = 0.8;
 const SHARPNESS_RGB_WEIGHTS = [0.3, 0.4, 0.3] as const;
 const LOG_FLOOR = 1e-12;
@@ -48,6 +49,7 @@ export function sameStfFNumber(a: number, b: number): boolean {
 export function buildStfApertureGroups(fNumbers: ArrayLike<number>): {
   imageGroupIndexes: Int32Array;
   groupImageCounts: Int32Array;
+  groupFNumbers: Float64Array;
 } {
   const entries: Array<{ index: number; fNumber: number }> = [];
   for (let index = 0; index < fNumbers.length; index += 1) {
@@ -63,6 +65,7 @@ export function buildStfApertureGroups(fNumbers: ArrayLike<number>): {
   const indexes = new Int32Array(entries.length);
   indexes.fill(-1);
   const counts: number[] = [];
+  const groupFNumbers: number[] = [];
   let position = 0;
   let groupIndex = 0;
   while (position < entries.length) {
@@ -74,10 +77,42 @@ export function buildStfApertureGroups(fNumbers: ArrayLike<number>): {
       position += 1;
     }
     counts.push(count);
+    groupFNumbers.push(groupFNumber);
     groupIndex += 1;
   }
   if (counts.length < 2) throw new Error("STF Additional blur requires at least two distinct F-numbers.");
-  return { imageGroupIndexes: indexes, groupImageCounts: Int32Array.from(counts) };
+  return {
+    imageGroupIndexes: indexes,
+    groupImageCounts: Int32Array.from(counts),
+    groupFNumbers: Float64Array.from(groupFNumbers),
+  };
+}
+
+export function buildStfApertureGroupWeights(
+  groupFNumbers: ArrayLike<number>,
+  bias = STF_SHARPNESS_F_BIAS,
+): Float32Array {
+  if (!(Number.isFinite(bias) && bias >= 0)) throw new Error("STF aperture-group bias is invalid.");
+  if (groupFNumbers.length < 2) throw new Error("STF Additional blur requires at least two distinct F-numbers.");
+  let minimumFNumber = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < groupFNumbers.length; index += 1) {
+    const fNumber = Number(groupFNumbers[index]);
+    if (!(Number.isFinite(fNumber) && fNumber > 0)) {
+      throw new Error("STF aperture-group F-number is invalid.");
+    }
+    if (fNumber < minimumFNumber) minimumFNumber = fNumber;
+  }
+  const output = new Float32Array(groupFNumbers.length);
+  let total = 0;
+  for (let index = 0; index < groupFNumbers.length; index += 1) {
+    const fNumber = Number(groupFNumbers[index]);
+    const rawWeight = Math.pow(minimumFNumber / fNumber, bias);
+    output[index] = Math.fround(rawWeight);
+    total += rawWeight;
+  }
+  if (!(Number.isFinite(total) && total > 0)) throw new Error("STF aperture-group weight sum is invalid.");
+  for (let index = 0; index < output.length; index += 1) output[index] = Math.fround(output[index] / total);
+  return output;
 }
 
 export function resolveStfSharpnessScale(width: number, height: number, referencePixels: number): number {
@@ -211,12 +246,13 @@ export function buildStfRealGateCacheKey(parts: {
   matrices: readonly (ArrayLike<number> | null)[];
   gains: ArrayLike<number>; scaledLogs: ArrayLike<number>; fNumbers: ArrayLike<number>;
 }): string {
-  return JSON.stringify(["stf-real-gate-fixed-sobel-floors-v7",
+  return JSON.stringify(["stf-real-gate-fixed-sobel-f-bias2-v8",
     STF_FINE_BRIGHTNESS_P50_DIVISOR,
     STF_COARSE_BRIGHTNESS_P50_DIVISOR,
     STF_SHARPNESS_RATIO_P50_DIVISOR,
     STF_FINE_BRIGHTNESS_GAMMA,
     STF_COARSE_BRIGHTNESS_GAMMA,
+    STF_SHARPNESS_F_BIAS,
     parts.sessionId, parts.width, parts.height,
     parts.alignmentPlan.normalizationMode, parts.alignmentPlan.targetWidth, parts.alignmentPlan.targetHeight,
     parts.matrices.map((matrix) => matrix === null ? null : Array.from(matrix)),
@@ -271,11 +307,13 @@ export function appendPersistentCoarseSamplesFromStripe(
   stripeY: number,
   stripeHeight: number,
   grid: StfSampleGrid,
+  groupWeights: ArrayLike<number>,
 ): void {
   const stripePixels = width * stripeHeight;
   if (packedGroups.length !== stripePixels * groupCount) {
     throw new Error("STF Additional blur coarse-group buffer has an invalid size.");
   }
+  validateStfApertureGroupWeights(groupWeights, groupCount);
   const firstSampleY = firstGridCoordinateAtOrAfter(stripeY, grid.offsetY, grid.stride);
   const stripeEnd = stripeY + stripeHeight;
   for (let y = firstSampleY; y < stripeEnd; y += grid.stride) {
@@ -290,9 +328,9 @@ export function appendPersistentCoarseSamplesFromStripe(
           valid = false;
           break;
         }
-        logSum += Math.log(value);
+        logSum += Math.log(value) * Number(groupWeights[group]);
       }
-      if (valid) target.push(Math.exp(logSum / groupCount));
+      if (valid) target.push(Math.exp(logSum));
     }
   }
 }
@@ -390,6 +428,20 @@ export function deriveStfRatioEpsilon(c: number): number {
   return Math.max(LOG_FLOOR, value / STF_SHARPNESS_RATIO_P50_DIVISOR);
 }
 
+
+function validateStfApertureGroupWeights(groupWeights: ArrayLike<number>, groupCount: number): void {
+  if (!(Number.isInteger(groupCount) && groupCount >= 2) || groupWeights.length !== groupCount) {
+    throw new Error("STF aperture-group weight geometry is invalid.");
+  }
+  let sum = 0;
+  for (let group = 0; group < groupCount; group += 1) {
+    const weight = Number(groupWeights[group]);
+    if (!(Number.isFinite(weight) && weight > 0)) throw new Error("STF aperture-group weight is invalid.");
+    sum += weight;
+  }
+  if (Math.abs(sum - 1) > 1e-5) throw new Error("STF aperture-group weights must sum to 1.");
+}
+
 /** Ratio of dilated fine^1.3 to unchanged coarse; output is in log space. */
 export function buildStfDilatedLogRatioInto(
   dilatedFine: Float32Array, coarse: Float32Array,
@@ -409,17 +461,28 @@ export function buildStfDilatedLogRatioInto(
 }
 
 export function buildStfFineGeometricMeanFromDerived(
-  fineLogSum: Float32Array,
-  fineZero: Uint8Array,
+  fineGroups: Float32Array,
   groupCount: number,
+  groupWeights: ArrayLike<number>,
 ): Float32Array {
-  const pixelCount = fineLogSum.length;
-  if (fineZero.length !== pixelCount || !(Number.isInteger(groupCount) && groupCount >= 2)) {
+  const pixelCount = Math.floor(fineGroups.length / groupCount);
+  if (fineGroups.length !== pixelCount * groupCount || !(Number.isInteger(groupCount) && groupCount >= 2)) {
     throw new Error("STF Additional blur fine sharpness parameters are invalid.");
   }
+  validateStfApertureGroupWeights(groupWeights, groupCount);
   const output = new Float32Array(pixelCount);
   for (let pixel = 0; pixel < pixelCount; pixel += 1) {
-    output[pixel] = fineZero[pixel] ? 0 : Math.exp(fineLogSum[pixel] / groupCount);
+    let logSum = 0;
+    let valid = true;
+    for (let group = 0; group < groupCount; group += 1) {
+      const fine = fineGroups[group * pixelCount + pixel] ?? 0;
+      if (!(Number.isFinite(fine) && fine > 0)) {
+        valid = false;
+        break;
+      }
+      logSum += Math.log(fine) * Number(groupWeights[group]);
+    }
+    output[pixel] = valid ? Math.exp(logSum) : 0;
   }
   return output;
 }
@@ -427,11 +490,13 @@ export function buildStfFineGeometricMeanFromDerived(
 export function buildStfCoarseGeometricMeanFromDerived(
   coarseGroups: Float32Array,
   groupCount: number,
+  groupWeights: ArrayLike<number>,
 ): Float32Array {
   const pixelCount = Math.floor(coarseGroups.length / groupCount);
   if (coarseGroups.length !== pixelCount * groupCount || !(Number.isInteger(groupCount) && groupCount >= 2)) {
     throw new Error("STF Additional blur coarse sharpness parameters are invalid.");
   }
+  validateStfApertureGroupWeights(groupWeights, groupCount);
   const output = new Float32Array(pixelCount);
   for (let pixel = 0; pixel < pixelCount; pixel += 1) {
     let logSum = 0;
@@ -442,9 +507,9 @@ export function buildStfCoarseGeometricMeanFromDerived(
         valid = false;
         break;
       }
-      logSum += Math.log(coarse);
+      logSum += Math.log(coarse) * Number(groupWeights[group]);
     }
-    output[pixel] = valid ? Math.exp(logSum / groupCount) : 0;
+    output[pixel] = valid ? Math.exp(logSum) : 0;
   }
   return output;
 }
@@ -535,7 +600,10 @@ function dilateMaxSeparable(source: Float32Array, width: number, height: number,
 }
 
 /** Determine the adaptive quantiles and steepness from unit-interval samples. */
-export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, blurRatio: number): StfSigmoidPlan {
+export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, subjectArea: number): StfSigmoidPlan {
+  // Preserve the original sigmoid arithmetic exactly: its percentile follows
+  // the blurred-area fraction, which is complementary to Subject area.
+  const blurRatio = 1 - subjectArea;
   const safeBokeh = Math.max(0.1, Math.min(0.9, Number.isFinite(blurRatio) ? blurRatio : 0.5));
   const sharpFraction = 1 - safeBokeh;
   const thresholdPercentile = safeBokeh;
@@ -581,7 +649,7 @@ export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, blurRatio: n
     threshold, lowerValue, upperValue, robustScale, strength };
 }
 
-/** Scaled Log anchored at P(Blur ratio): f(0)=0, f(t)=0.5, f(1)=1.
+/** Scaled Log anchored at P(1 - subject area): f(0)=0, f(t)=0.5, f(1)=1.
  * Solving log(1+a*t)/log(1+a)=0.5 yields a=(1-2*t)/(t*t).
  * No finite monotone transform can move a percentile at exactly 0 or 1;
  * retain the unmodified gate in that degenerate case. */
@@ -601,9 +669,9 @@ function applyStfGateScaledLog(value: number, factor: number, logDenominator: nu
   return Math.max(0, Math.min(1, Math.log1p(factor * value) / logDenominator));
 }
 
-/** Adaptively center P(Blur ratio) using Scaled Log, then apply the existing
+/** Adaptively center P(1 - subject area) using Scaled Log, then apply the existing
  * endpoint-normalized sigmoid with its slope re-estimated in that new domain. */
-export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number, height: number, blurRatio: number, strengthPercent: number): StfSigmoidPlan {
+export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number, height: number, subjectArea: number, strengthPercent: number): StfSigmoidPlan {
   if (!(Number.isFinite(strengthPercent) && strengthPercent > 0 && strengthPercent <= 100)) {
     throw new Error("STF Blur sigmoid must be in (0,100].");
   }
@@ -620,7 +688,7 @@ export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number
     samples.push(unitGate[0]);
     samples.push(unitGate[Math.max(0, unitGate.length - 1)]);
   }
-  const initialPlan = buildStfSigmoidPlan(samples, blurRatio);
+  const initialPlan = buildStfSigmoidPlan(samples, subjectArea);
   const scaledLog = createStfGateScaledLog(initialPlan.threshold);
   if (scaledLog) {
     // Use the SAME sampled population to re-estimate the existing sigmoid
@@ -629,7 +697,7 @@ export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number
       samples[index] = applyStfGateScaledLog(samples[index], scaledLog.factor, scaledLog.logDenominator);
     }
   }
-  const plan = scaledLog ? buildStfSigmoidPlan(samples, blurRatio) : initialPlan;
+  const plan = scaledLog ? buildStfSigmoidPlan(samples, subjectArea) : initialPlan;
   // Clamp automatic strength to [1,10] first, then apply the specified percentage.
   const sigmoid = createUnitScaledSigmoid(plan.threshold, plan.robustScale,
     plan.strength * strengthPercent / 100);

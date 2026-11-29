@@ -62,8 +62,8 @@ export class StfAdditionalBlurWorkerPool {
   volumeClose(values: Float32Array, width: number, height: number) {
     return this.clients[0].volumeClose(values, width, height);
   }
-  graphCut(values: Float32Array, width: number, height: number, ratio: number) {
-    return this.clients[0].graphCut(values, width, height, ratio);
+  graphCut(values: Float32Array, width: number, height: number, subjectArea: number) {
+    return this.clients[0].graphCut(values, width, height, subjectArea);
   }
   async configureRelativeChannelFloors(fineFloors: StfPerImageChannelFloors, coarseFloors: StfPerImageChannelFloors): Promise<void> {
     const fine = validateStfPerImageChannelFloors(fineFloors, this.ready.imageCount);

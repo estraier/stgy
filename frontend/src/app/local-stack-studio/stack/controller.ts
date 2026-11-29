@@ -104,7 +104,7 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfAdditionalBlurPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS, STF_BLUR_STRENGTH_VALUES, STF_BLUR_AREA_GUARD_VALUES, STF_BLUR_RATIO_VALUES, STF_BLUR_SIGMOID_VALUES } from "./stf-additional-blur-mode";
+import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
 import { chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
 import { StfRestoreAreaSampleAccumulator, sampleStfRestoreImage, sampleStfRestoreStripe } from "./stf-restore-sampling";
@@ -230,18 +230,18 @@ const stfRadialAttenuationOption = getElement("stf-radial-attenuation-option");
 const stfRadialAttenuation = getElement("stf-radial-attenuation");
 const stfFrameGenerationOption = getElement("stf-frame-generation-option");
 const stfFrameGeneration = getElement("stf-frame-generation");
-const stfBlurStrengthOption = getElement("stf-blur-strength-option");
-const stfBlurStrength = getElement("stf-blur-strength");
-const stfBlurPrimaryOptions = getElement("stf-blur-primary-options");
-const stfBlurTune = getElement("stf-blur-tune");
-const stfBlurTuneChevron = getElement("stf-blur-tune-chevron");
-const stfBlurTuningRow = getElement("stf-blur-tuning-row");
-let stfTuneExpanded = false;
-const stfBlurRatio = getElement("stf-blur-ratio");
-const stfBlurAreaGuardOption = getElement("stf-blur-area-guard-option");
-const stfBlurAreaGuard = getElement("stf-blur-area-guard");
-const stfBlurSigmoidOption = getElement("stf-blur-sigmoid-option");
-const stfBlurSigmoid = getElement("stf-blur-sigmoid");
+const stfPostprocessModeOption = getElement("stf-postprocess-mode-option");
+const stfPostprocessMode = getElement("stf-postprocess-mode");
+const stfPostprocessPrimaryOptions = getElement("stf-postprocess-primary-options");
+const stfPostprocessTune = getElement("stf-postprocess-tune");
+const stfPostprocessTuneChevron = getElement("stf-postprocess-tune-chevron");
+const stfPostprocessTuningRow = getElement("stf-postprocess-tuning-row");
+let stfPostprocessTuneExpanded = false;
+const stfSubjectArea = getElement("stf-subject-area");
+const stfPostprocessAreaGuardOption = getElement("stf-postprocess-area-guard-option");
+const stfPostprocessAreaGuard = getElement("stf-postprocess-area-guard");
+const stfPostprocessSigmoidOption = getElement("stf-postprocess-sigmoid-option");
+const stfPostprocessSigmoid = getElement("stf-postprocess-sigmoid");
 const stfReferenceFrameOption = getElement("stf-reference-frame-option");
 const stfReferenceFrame = getElement("stf-reference-frame");
 const alignmentMode = getElement("alignment-mode");
@@ -393,11 +393,11 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
   } else if (selectedMode === "stf") {
     settings.push({ label: "Radial attenuation", value: stfRadialAttenuation.selectedOptions[0]?.textContent || stfRadialAttenuation.value });
     settings.push({ label: "Frame generation", value: stfFrameGeneration.selectedOptions[0]?.textContent || stfFrameGeneration.value });
-    settings.push({ label: "Blur mode", value: stfBlurStrength.selectedOptions[0]?.textContent || stfBlurStrength.value });
-    if (stfBlurStrength.value !== "none") {
-      settings.push({ label: "Blur ratio", value: `${Math.round(Number(stfBlurRatio.value) * 100)}%` });
-      settings.push({ label: "Area guard", value: stfBlurAreaGuard.selectedOptions[0]?.textContent || stfBlurAreaGuard.value });
-      settings.push({ label: "Sigmoid", value: `${stfBlurSigmoid.value}%` });
+    settings.push({ label: "Postprocess", value: stfPostprocessMode.selectedOptions[0]?.textContent || stfPostprocessMode.value });
+    if (stfPostprocessMode.value !== "none") {
+      settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
+      settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
+      settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
       if (isStfRestoreModeSelected() && inputFiles.files?.length > 1) {
         settings.push({ label: "Reference frame", value: stfReferenceFrame.selectedOptions[0]?.textContent || stfReferenceFrame.value });
       }
@@ -507,15 +507,14 @@ function updateMergeOptionsVisibility() {
   stfRadialAttenuationOption.classList.toggle("flex", isStf);
   stfFrameGenerationOption.classList.toggle("hidden", !isStf);
   stfFrameGenerationOption.classList.toggle("flex", isStf);
-  stfBlurStrengthOption.classList.toggle("hidden", !isStf);
-  stfBlurStrengthOption.classList.toggle("flex", isStf);
-  updateStfBlurOptionsVisibility();
+  stfPostprocessModeOption.classList.toggle("hidden", !isStf);
+  stfPostprocessModeOption.classList.toggle("flex", isStf);
+  updateStfPostprocessOptionsVisibility();
   updateAlignmentAvailability();
 }
 
 function isStfRestoreModeSelected() {
-  return stfBlurStrength.value === "restore" || stfBlurStrength.value === "restore-weak" ||
-    stfBlurStrength.value === "restore-medium" || stfBlurStrength.value === "restore-strong";
+  return stfPostprocessMode.value === "restore" || stfPostprocessMode.value.startsWith("restore-blur-");
 }
 
 function updateStfReferenceFrameOptions(count: number, reset = false) {
@@ -536,35 +535,35 @@ function selectedStfReferenceRank(): number | null {
   return Number(selection);
 }
 
-function updateStfBlurOptionsVisibility() {
+function updateStfPostprocessOptionsVisibility() {
   const isStf = mergeMode.value === "stf";
-  const blurActive = isStf && stfBlurStrength.value !== "none";
-  const shapingActive = blurActive;
-  const tuningVisible = blurActive && stfTuneExpanded;
+  const postprocessActive = isStf && stfPostprocessMode.value !== "none";
+  const shapingActive = postprocessActive;
+  const tuningVisible = postprocessActive && stfPostprocessTuneExpanded;
 
-  stfBlurPrimaryOptions.classList.toggle("hidden", !blurActive);
-  stfBlurPrimaryOptions.classList.toggle("flex", blurActive);
-  stfBlurTune.disabled = processingActive || !blurActive;
-  stfBlurTune.setAttribute("aria-expanded", String(tuningVisible));
-  stfBlurTuneChevron.classList.toggle("rotate-180", tuningVisible);
-  stfBlurTuningRow.classList.toggle("hidden", !tuningVisible);
+  stfPostprocessPrimaryOptions.classList.toggle("hidden", !postprocessActive);
+  stfPostprocessPrimaryOptions.classList.toggle("flex", postprocessActive);
+  stfPostprocessTune.disabled = processingActive || !postprocessActive;
+  stfPostprocessTune.setAttribute("aria-expanded", String(tuningVisible));
+  stfPostprocessTuneChevron.classList.toggle("rotate-180", tuningVisible);
+  stfPostprocessTuningRow.classList.toggle("hidden", !tuningVisible);
 
-  for (const element of [stfBlurAreaGuardOption, stfBlurSigmoidOption]) {
+  for (const element of [stfPostprocessAreaGuardOption, stfPostprocessSigmoidOption]) {
     const visible = tuningVisible;
     element.classList.toggle("hidden", !visible);
     element.classList.toggle("flex", visible);
   }
-  stfBlurAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
-  stfBlurSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
+  stfPostprocessAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
+  stfPostprocessSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
 
   const referenceActive = tuningVisible && isStfRestoreModeSelected() &&
     (inputFiles.files?.length || 0) > 1;
   stfReferenceFrameOption.classList.toggle("hidden", !referenceActive);
   stfReferenceFrameOption.classList.toggle("flex", referenceActive);
   stfReferenceFrame.disabled = processingActive || !referenceActive;
-  stfBlurRatio.disabled = processingActive || !shapingActive ||
-    (stfBlurAreaGuard.value === "none" && stfBlurSigmoid.value === "0");
-  stfBlurRatio.title = stfBlurRatio.disabled && blurActive && !processingActive
+  stfSubjectArea.disabled = processingActive || !shapingActive ||
+    (stfPostprocessAreaGuard.value === "none" && stfPostprocessSigmoid.value === "0");
+  stfSubjectArea.title = stfSubjectArea.disabled && postprocessActive && !processingActive
     ? "This setting is not used when area guard is none and sigmoid is 0%." : "";
 }
 
@@ -609,30 +608,31 @@ function selectedStfFrameGeneration() {
   return stfFrameGeneration.value;
 }
 
-function selectedStfBlurPlan() {
+function selectedStfPostprocessPlan() {
   // Reject any stale option that is not part of the production configuration.
-  const strength = STF_BLUR_STRENGTH_VALUES.includes(stfBlurStrength.value)
-    ? stfBlurStrength.value : DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS.strength;
-  const ratio = Number(stfBlurRatio.value);
-  const areaGuard = stfBlurAreaGuard.value;
-  const sigmoid = Number(stfBlurSigmoid.value);
-  return buildStfAdditionalBlurPlan({
-    strength,
-    ratio: STF_BLUR_RATIO_VALUES.some((v) => Math.abs(v - ratio) < 1e-9) ? ratio : DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS.ratio,
-    areaGuard: STF_BLUR_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS.areaGuard,
-    sigmoid: STF_BLUR_SIGMOID_VALUES.includes(sigmoid) ? sigmoid : DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS.sigmoid,
+  const mode = STF_POSTPROCESS_MODE_VALUES.includes(stfPostprocessMode.value)
+    ? stfPostprocessMode.value : DEFAULT_STF_POSTPROCESS_OPTIONS.mode;
+  const subjectArea = Number(stfSubjectArea.value);
+  const areaGuard = stfPostprocessAreaGuard.value;
+  const sigmoid = Number(stfPostprocessSigmoid.value);
+  return buildStfPostprocessPlan({
+    mode,
+    subjectArea: STF_SUBJECT_AREA_VALUES.some((v) => Math.abs(v - subjectArea) < 1e-9)
+      ? subjectArea : DEFAULT_STF_POSTPROCESS_OPTIONS.subjectArea,
+    areaGuard: STF_POSTPROCESS_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.areaGuard,
+    sigmoid: STF_POSTPROCESS_SIGMOID_VALUES.includes(sigmoid) ? sigmoid : DEFAULT_STF_POSTPROCESS_OPTIONS.sigmoid,
   });
 }
 
 updateMergeOptionsVisibility();
 listen(mergeMode, "change", updateMergeOptionsVisibility);
-listen(stfBlurStrength, "change", updateStfBlurOptionsVisibility);
-listen(stfBlurTune, "click", () => {
-  stfTuneExpanded = !stfTuneExpanded;
-  updateStfBlurOptionsVisibility();
+listen(stfPostprocessMode, "change", updateStfPostprocessOptionsVisibility);
+listen(stfPostprocessTune, "click", () => {
+  stfPostprocessTuneExpanded = !stfPostprocessTuneExpanded;
+  updateStfPostprocessOptionsVisibility();
 });
-listen(stfBlurAreaGuard, "change", updateStfBlurOptionsVisibility);
-listen(stfBlurSigmoid, "change", updateStfBlurOptionsVisibility);
+listen(stfPostprocessAreaGuard, "change", updateStfPostprocessOptionsVisibility);
+listen(stfPostprocessSigmoid, "change", updateStfPostprocessOptionsVisibility);
 
 updateToneControlLabels();
 previewExposure.disabled = true;
@@ -664,7 +664,7 @@ function onInputFileSelection() {
       ? "1 file selected"
       : `${count} files selected`;
   updateStfReferenceFrameOptions(count, true);
-  updateStfBlurOptionsVisibility();
+  updateStfPostprocessOptionsVisibility();
   mergeMode.disabled = false;
 }
 listen(inputFiles, "change", onInputFileSelection);
@@ -894,30 +894,30 @@ listen(processButton, "click", async () => {
     const processingSettings = captureProcessingSettings(selectedMergeMode);
     const missingStfFNumber = effectiveMergeMode === "stf" && inputInfos.some((info) =>
       typeof info.fNumber !== "number" || !Number.isFinite(info.fNumber) || info.fNumber <= 0);
-    const selectedBlurPlan = selectedStfBlurPlan();
+    const selectedPostprocessPlan = selectedStfPostprocessPlan();
     if (missingStfFNumber) {
       // Frame generation is validated separately and still requires real F values.
       // The aperture-dependent Additional Blur gate cannot be computed without
       // those values. Keep the real-only uniform merge and report the omission.
       const skippedGateFeatures = [
-        selectedBlurPlan.blurEnabled ? "Additional Blur" : null,
-        selectedBlurPlan.restoreEnabled
-          ? "Restore"
-          : null,
+        selectedPostprocessPlan.mode === "gate-blur" || selectedPostprocessPlan.mode === "gate-restore"
+          ? "Gate preview" : null,
+        selectedPostprocessPlan.blurEnabled && !selectedPostprocessPlan.gateOnly ? "Blur" : null,
+        selectedPostprocessPlan.restoreEnabled ? "Restore" : null,
       ].filter(Boolean);
       const warning = skippedGateFeatures.length > 0
         ? `STF missing EXIF F-number: uniform real-image weights were used; ${skippedGateFeatures.join(" and ")} skipped because its protection gate requires F-numbers.`
         : "STF missing EXIF F-number: uniform real-image weights were used.";
       trace.warnings.push(warning);
     }
-    const effectiveBlurPlan = missingStfFNumber && selectedBlurPlan.enabled
-      ? buildStfAdditionalBlurPlan({ ...selectedBlurPlan, strength: "none" }) : selectedBlurPlan;
+    const effectivePostprocessPlan = missingStfFNumber && selectedPostprocessPlan.enabled
+      ? buildStfPostprocessPlan({ ...selectedPostprocessPlan, mode: "none" }) : selectedPostprocessPlan;
     const mergePlan = buildMergePlan(
       files,
       inputInfos,
       effectiveMergeMode,
       currentCanonicalSession.images,
-      effectiveBlurPlan,
+      effectivePostprocessPlan,
       selectedTileFolding(),
       selectedFocusSoftness(),
       selectedPanoramaMaxOutputMegapixels(),
@@ -936,7 +936,7 @@ listen(processButton, "click", async () => {
         referenceToneStatistics?.p95, radialAttenuation, referenceToneStatistics?.mean);
       mergePlan.stfFrameSet = preparedFrameSet;
       mergePlan.weights = preparedFrameSet.realWeights;
-      if (effectiveBlurPlan.restoreEnabled) {
+      if (effectivePostprocessPlan.restoreEnabled) {
         mergePlan.stfRestoreReferenceIndex = chooseStfRestoreReferenceIndex(
           fNumbers.map(Number), selectedStfReferenceRank());
       }
@@ -2523,7 +2523,7 @@ function buildMergePlan(
   inputInfos,
   mode,
   canonicalImages = [],
-  stfBlurPlan = buildStfAdditionalBlurPlan(DEFAULT_STF_ADDITIONAL_BLUR_OPTIONS),
+  stfPostprocessPlan = buildStfPostprocessPlan(DEFAULT_STF_POSTPROCESS_OPTIONS),
   tileFoldingValue = null,
   focusSoftnessValue = DEFAULT_FOCUS_SOFTNESS,
   panoramaMaxOutputMegapixels = 16,
@@ -2604,7 +2604,7 @@ function buildMergePlan(
     gains,
     scaledLogs,
     toneReferenceIndex: toneMatch.referenceIndex,
-    stfBlurPlan,
+    stfPostprocessPlan,
   };
 }
 
@@ -3158,7 +3158,7 @@ async function alignAndMergeFilesWithOpenCv(
       toneReferenceIndex: mergePlan.toneReferenceIndex, frameSet: stfFrameSet,
     }) : null;
     const sourceLength = width * height * 3;
-    const restoreReferenceIndex = stfAlignedInputs && mergePlan.stfBlurPlan?.restoreEnabled
+    const restoreReferenceIndex = stfAlignedInputs && mergePlan.stfPostprocessPlan?.restoreEnabled
       ? mergePlan.stfRestoreReferenceIndex : -1;
     const restoreReferenceKey = stfAlignedInputs && restoreReferenceIndex >= 0 ? JSON.stringify([
       "stf-restore-tone-reference-v1", buildStfAlignmentCacheKey(stfAlignedInputs),
@@ -3166,7 +3166,7 @@ async function alignAndMergeFilesWithOpenCv(
     ]) : null;
     const restoreReferenceCapture = restoreReferenceKey
       ? { key: restoreReferenceKey, index: restoreReferenceIndex } : null;
-    // No Flow and no source merge for a cache hit, irrespective of Blur settings.
+    // No Flow and no source merge for a cache hit, irrespective of Postprocess settings.
     const getStfSource = () => stfSourceKey ? stfSourceCache.get(stfSourceKey, sourceLength) : null;
     const buildStfSource = async () => {
       const source = await mergeLinearFromWorkerPool(
@@ -3187,14 +3187,14 @@ async function alignAndMergeFilesWithOpenCv(
       return source;
     };
 
-    if (mergePlan.mode === "stf" && mergePlan.stfBlurPlan?.enabled) {
+    if (mergePlan.mode === "stf" && mergePlan.stfPostprocessPlan?.enabled) {
       // Gate-only must never start Flow or construct a full Source.
-      let sourceOverride = mergePlan.stfBlurPlan.gateOnly ? null : getStfSource();
-      // Generated frames must be part of Source before Additional Blur.
-      if (!sourceOverride && needsStfVirtualFrames && !mergePlan.stfBlurPlan.gateOnly) {
+      let sourceOverride = mergePlan.stfPostprocessPlan.gateOnly ? null : getStfSource();
+      // Generated frames must be part of Source before Postprocess.
+      if (!sourceOverride && needsStfVirtualFrames && !mergePlan.stfPostprocessPlan.gateOnly) {
         sourceOverride = await buildStfSource();
       }
-      return await mergeStfWithAdditionalBlur(
+      return await mergeStfWithPostprocess(
         canonicalSession.id,
         canonicalSession.createdAt,
         reader,
@@ -3379,8 +3379,7 @@ function canCacheStfBuffer(cache, buffer) {
 function stfAdditionalBlurScratchKeys(sessionId, jobIndex) {
   const prefix = `${sessionId}:${jobIndex}`;
   return {
-    fineLogSum: `${prefix}:fine-log-sum`,
-    fineZero: `${prefix}:fine-zero`,
+    fineGroups: `${prefix}:fine-groups`,
     coarseGroups: `${prefix}:coarse-groups`,
   };
 }
@@ -3399,15 +3398,15 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
   return finalizeStoredGamma2Result(stored, width, height, outputColorSpace);
 }
 
-async function mergeStfWithAdditionalBlur(
+async function mergeStfWithPostprocess(
   sessionId, sessionCreatedAt, reader, alignmentPlan, matrices, inputInfos, mergePlan, width, height, outputColorSpace,
   infoTrace: { previewMs: number; add: (label: string, durationMs: number, includedIn?: string) => void; warnings: string[] } | null = null,
   sourceOverride = null,
   sourceCacheKey = null,
   restoreReferenceCapture: { key: string; index: number } | null = null,
 ) {
-  const plan = mergePlan.stfBlurPlan;
-  if (!plan?.enabled) throw new Error("STF Additional blur was invoked while disabled.");
+  const plan = mergePlan.stfPostprocessPlan;
+  if (!plan?.enabled) throw new Error("STF Postprocess was invoked while disabled.");
   const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
   const [algorithm, poolModule, graphCutModule, stagingModule] = await Promise.all([
     import("./stf-additional-blur"),
@@ -3415,7 +3414,7 @@ async function mergeStfWithAdditionalBlur(
     plan.areaExponent === null ? Promise.resolve(null) : import("./stf-graph-cut"),
     import("./stf-derived-staging"),
   ]);
-  algorithm.buildStfApertureGroups(fNumbers);
+  const apertureGroups = algorithm.buildStfApertureGroups(fNumbers);
   // Only real-image pixels and their tone matching determine the Sobel gate.
   // STF radial attenuation and generated frame count must not invalidate it.
   const gateKey = algorithm.buildStfRealGateCacheKey({
@@ -3425,7 +3424,7 @@ async function mergeStfWithAdditionalBlur(
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
     stfGateCache = { key: gateKey, ratio: null, source: null, sourceWeightsKey: null,
-      mask: null, maskRatio: null, maskInfo: null, base: null, baseKey: null,
+      mask: null, maskSubjectArea: null, maskInfo: null, base: null, baseKey: null,
       expanded: null, expandedKey: null };
   }
   const cache = stfGateCache;
@@ -3440,7 +3439,7 @@ async function mergeStfWithAdditionalBlur(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-fixed-sobel-hotloops-v7-20261129");
+  workerUrl.searchParams.set("revision", "stf-postprocess-subject-area-v9-20261129");
   let pool = null;
   // Avoid writing temporary Sobel arrays to IndexedDB when a bounded amount
   // of RAM is enough; large images still spill to scratch storage as before.
@@ -3496,6 +3495,7 @@ async function mergeStfWithAdditionalBlur(
       // Defer opening scratch storage until a stripe exceeds the RAM budget.
       scratchSessionId = createStfAdditionalBlurScratchSessionId(sessionId, sessionCreatedAt);
       const groupCount = p.ready.groupCount;
+      const groupWeights = algorithm.buildStfApertureGroupWeights(apertureGroups.groupFNumbers);
       // Virtual frames, when present, are already included in sourceOverride.
       const includeSource = !sourceOverride && !plan.gateOnly;
       const sharpnessSamples: number[] = [];
@@ -3506,7 +3506,7 @@ async function mergeStfWithAdditionalBlur(
       await p.runAnalysisJobs(jobs, includeSource, async (job, result, completed, total) => {
         const pixels = width * job.height;
         if (result.linear.length !== (includeSource ? pixels * 3 : 0) ||
-            result.fineLogSum.length !== pixels || result.fineZero.length !== pixels ||
+            result.fineGroups.length !== pixels * groupCount ||
             result.coarseGroups.length !== pixels * groupCount || result.groupCount !== groupCount) {
           throw new Error("STF Additional blur Worker returned invalid analysis geometry.");
         }
@@ -3516,13 +3516,12 @@ async function mergeStfWithAdditionalBlur(
           sampleParts[job.index] = result.referenceSample;
         }
         algorithm.appendPersistentCoarseSamplesFromStripe(sharpnessSamples, result.coarseGroups,
-          groupCount, width, job.y, job.height, sampleGrid);
+          groupCount, width, job.y, job.height, sampleGrid, groupWeights);
         if (!derivedStaging.put(job.index, result)) {
           const db = await ensureScratchDb();
           const keys = stfAdditionalBlurScratchKeys(scratchSessionId, job.index);
           await putStfAdditionalBlurScratchBuffers(db, [
-            { key: keys.fineLogSum, buffer: result.fineLogSum.buffer },
-            { key: keys.fineZero, buffer: result.fineZero.buffer },
+            { key: keys.fineGroups, buffer: result.fineGroups.buffer },
             { key: keys.coarseGroups, buffer: result.coarseGroups.buffer },
           ], "STF Additional blur Sobel analysis");
         }
@@ -3544,25 +3543,22 @@ async function mergeStfWithAdditionalBlur(
       for (let completed = 0; completed < jobs.length; completed += 1) {
         const job = jobs[completed];
         const resident = derivedStaging.take(job.index);
-        let fineLogSum: Float32Array;
-        let fineZero: Uint8Array;
+        let fineGroups: Float32Array;
         let coarseGroups: Float32Array;
         if (resident) {
-          fineLogSum = resident.fineLogSum;
-          fineZero = resident.fineZero;
+          fineGroups = resident.fineGroups;
           coarseGroups = resident.coarseGroups;
         } else {
           const db = await ensureScratchDb();
           const keys = stfAdditionalBlurScratchKeys(scratchSessionId, job.index);
           const buffers = await getStfAdditionalBlurScratchBuffers(
-            db, [keys.fineLogSum, keys.fineZero, keys.coarseGroups], `STF Additional blur stripe ${job.index + 1}`);
-          const [fineLogSumBuffer, fineZeroBuffer, coarseGroupsBuffer] = buffers;
-          fineLogSum = new Float32Array(fineLogSumBuffer);
-          fineZero = new Uint8Array(fineZeroBuffer);
+            db, [keys.fineGroups, keys.coarseGroups], `STF Additional blur stripe ${job.index + 1}`);
+          const [fineGroupsBuffer, coarseGroupsBuffer] = buffers;
+          fineGroups = new Float32Array(fineGroupsBuffer);
           coarseGroups = new Float32Array(coarseGroupsBuffer);
         }
-        fineMap.set(algorithm.buildStfFineGeometricMeanFromDerived(fineLogSum, fineZero, groupCount), job.y * width);
-        coarseMap.set(algorithm.buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount), job.y * width);
+        fineMap.set(algorithm.buildStfFineGeometricMeanFromDerived(fineGroups, groupCount, groupWeights), job.y * width);
+        coarseMap.set(algorithm.buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights), job.y * width);
         setProgress(`STF generating dilated sharpness ratio ${completed + 1}/${jobs.length}...`);
       }
       const dilatedFine = algorithm.dilateStfSharpnessAbovePercentile(
@@ -3592,26 +3588,26 @@ async function mergeStfWithAdditionalBlur(
     const gateStartedAt = performance.now();
     const ratio = activeRatio;
     if (!ratio || ratio.length !== width * height) throw new Error("STF base sharpness gate is missing.");
-    const effectiveRatio = plan.effectiveRatio;
-    const baseKey = JSON.stringify([effectiveRatio, plan.areaExponent, plan.sigmoid]);
+    const effectiveSubjectArea = plan.effectiveSubjectArea;
+    const baseKey = JSON.stringify([effectiveSubjectArea, plan.areaExponent, plan.sigmoid]);
     let base = cache.baseKey === baseKey ? cache.base : null;
     if (!base) {
       let gated = ratio;
       if (plan.areaExponent !== null) {
-        if (!cache.mask || cache.maskRatio !== effectiveRatio) {
+        if (!cache.mask || cache.maskSubjectArea !== effectiveSubjectArea) {
           const p = await ensurePool();
           setProgress("STF computing Graph Cut mask...");
-          const graph = await p.graphCut(ratio.slice(), width, height, effectiveRatio);
+          const graph = await p.graphCut(ratio.slice(), width, height, effectiveSubjectArea);
           cache.mask = graph.mask;
           cache.maskInfo = graph.info;
-          cache.maskRatio = effectiveRatio;
+          cache.maskSubjectArea = effectiveSubjectArea;
         }
         gated = graphCutModule.applyStfGraphCutBoost(ratio, width, height,
           cache.mask, cache.maskInfo.workingWidth, cache.maskInfo.workingHeight, plan.areaExponent);
       }
       if (plan.sigmoid !== 0) {
         if (gated === ratio) gated = ratio.slice();
-        algorithm.applyStfSigmoidGateInPlace(gated, width, height, effectiveRatio, plan.sigmoid);
+        algorithm.applyStfSigmoidGateInPlace(gated, width, height, effectiveSubjectArea, plan.sigmoid);
       }
       base = gated;
       // Cache always prioritizes RatioAnalysis and the latest BaseGate.
@@ -3652,8 +3648,8 @@ async function mergeStfWithAdditionalBlur(
       }
     }
     infoTrace?.add("STF protection gate", performance.now() - gateStartedAt, "Merge");
-    // Gate (B) previews the expanded blur-protection mask unchanged.
-    // Gate (R) previews exactly the sigmoid-shaped, Gaussian-feathered
+    // Gate (Blur) previews the expanded blur-protection mask unchanged.
+    // Gate (Restore) previews exactly the sigmoid-shaped, Gaussian-feathered
     // replacement alpha used by all Restore variants. Neither needs the STF
     // source merge, virtual frames, or the tone/color reference image.
     if (plan.gateOnly) {
@@ -3673,7 +3669,7 @@ async function mergeStfWithAdditionalBlur(
       source = sourceOverride;
     }
     if (!source) {
-      setProgress("STF merging source for additional blur...");
+      setProgress("STF merging source for postprocess...");
       // Re-merging is much cheaper than Sobel analysis and avoids persisting
       // 240MB of linear RGB for 20MP images just to support option switching.
       source = await mergeLinearFromWorkerPool(sessionId, reader, alignmentPlan, matrices, mergePlan, width, height,
@@ -5673,13 +5669,13 @@ function setProcessing(processing) {
   panoramaFinish.disabled = processing;
   stfRadialAttenuation.disabled = processing;
   stfFrameGeneration.disabled = processing;
-  stfBlurStrength.disabled = processing;
-  stfBlurTune.disabled = processing;
-  stfBlurRatio.disabled = processing;
-  stfBlurAreaGuard.disabled = processing;
-  stfBlurSigmoid.disabled = processing;
+  stfPostprocessMode.disabled = processing;
+  stfPostprocessTune.disabled = processing;
+  stfSubjectArea.disabled = processing;
+  stfPostprocessAreaGuard.disabled = processing;
+  stfPostprocessSigmoid.disabled = processing;
   stfReferenceFrame.disabled = processing;
-  if (!processing) updateStfBlurOptionsVisibility();
+  if (!processing) updateStfPostprocessOptionsVisibility();
   outputFormat.disabled = processing;
   outputSize.disabled = processing || !currentStackResult;
   previewExposure.disabled = processing || !currentStackResult;

@@ -1,0 +1,68 @@
+/** STF postprocess modes include blur, Restore, and protection-gate previews. */
+export const STF_POSTPROCESS_MODE_VALUES = [
+  "none", "blur-weak", "blur-medium", "blur-strong", "restore",
+  "restore-blur-weak", "restore-blur-medium", "restore-blur-strong",
+  "gate-blur", "gate-restore",
+] as const;
+export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
+export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
+export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
+export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
+export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
+
+export type StfPostprocessOptions = {
+  mode: StfPostprocessMode;
+  subjectArea: number;
+  areaGuard: StfPostprocessAreaGuard;
+  sigmoid: number;
+};
+
+export type StfPostprocessPlan = StfPostprocessOptions & {
+  enabled: boolean;
+  blurEnabled: boolean;
+  gateOnly: boolean;
+  restoreGateOnly: boolean;
+  restoreEnabled: boolean;
+  blurStrengthMultiplier: 1 | 2 | 3 | null;
+  areaExponent: number | null;
+  effectiveSubjectArea: number | null;
+};
+
+export const DEFAULT_STF_POSTPROCESS_OPTIONS: StfPostprocessOptions = {
+  mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75,
+};
+
+export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPostprocessPlan {
+  if (!STF_POSTPROCESS_MODE_VALUES.includes(options.mode) ||
+      !STF_POSTPROCESS_AREA_GUARD_VALUES.includes(options.areaGuard) ||
+      !STF_SUBJECT_AREA_VALUES.some((value) => Math.abs(value - options.subjectArea) < 1e-9) ||
+      !STF_POSTPROCESS_SIGMOID_VALUES.includes(options.sigmoid)) {
+    throw new Error("STF Postprocess options are invalid.");
+  }
+  const restoreGateOnly = options.mode === "gate-restore";
+  const gateOnly = options.mode === "gate-blur" || restoreGateOnly;
+  const restoreEnabled = options.mode === "restore" || options.mode.startsWith("restore-blur-");
+  // Restore without a suffix replaces the protected region but does not blur.
+  // Gate (Blur) previews the expanded mask, Gate (Restore) the feathered alpha.
+  const blurEnabled = options.mode.startsWith("blur-") || options.mode.startsWith("restore-blur-") ||
+    options.mode === "gate-blur";
+  const enabled = blurEnabled || restoreEnabled || gateOnly;
+  const areaExponent = !enabled || options.areaGuard === "none" ? null
+    : options.areaGuard === "weak" ? 0.95 : options.areaGuard === "medium" ? 0.85 : 0.75;
+  const blurStrengthMultiplier = !blurEnabled || gateOnly ? null
+    : options.mode === "blur-weak" || options.mode === "restore-blur-weak" ? 1
+    : options.mode === "blur-medium" || options.mode === "restore-blur-medium" ? 2 : 3;
+  // Subject area only affects Graph Cut and sigmoid, not blur radius.
+  const effectiveSubjectArea = enabled && (areaExponent !== null || options.sigmoid !== 0)
+    ? options.subjectArea : null;
+  return { ...options, enabled, blurEnabled, gateOnly, restoreGateOnly, restoreEnabled,
+    blurStrengthMultiplier, areaExponent, effectiveSubjectArea };
+}
+
+/** Gate (Blur) uses medium-strength expansion without a Gaussian source blur. */
+export function resolveStfGateExpansionMultiplier(plan: StfPostprocessPlan): 1 | 2 | 3 {
+  if (!plan.enabled || plan.restoreGateOnly) throw new Error("STF gate expansion is disabled.");
+  if (plan.gateOnly) return 2;
+  if (plan.blurStrengthMultiplier === null) throw new Error("STF blur strength multiplier is missing.");
+  return plan.blurStrengthMultiplier;
+}
