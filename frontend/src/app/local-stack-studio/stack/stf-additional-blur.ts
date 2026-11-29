@@ -13,7 +13,7 @@ export const STF_COARSE_BRIGHTNESS_GAMMA = 1;
 export const STF_RELATIVE_BRIGHTNESS_P50_DIVISOR = 64;
 export const STF_SHARPNESS_RATIO_P50_DIVISOR = 64;
 export const STF_SHARPNESS_RATIO_FINE_EXPONENT = 1.3;
-export const STF_SHARPNESS_F_BIAS = 2;
+export const STF_SHARPNESS_F_BIAS_PER_STOP = 0.5;
 export const STF_SHARPNESS_DILATED_PERCENTILE = 0.8;
 const SHARPNESS_RGB_WEIGHTS = [0.3, 0.4, 0.3] as const;
 const LOG_FLOOR = 1e-12;
@@ -88,19 +88,46 @@ export function buildStfApertureGroups(fNumbers: ArrayLike<number>): {
   };
 }
 
-export function buildStfApertureGroupWeights(
+/** The F-bias exponent is specified for one EV of aperture spacing.
+ * For evenly spaced groups, rescaling it by the mean actual spacing keeps
+ * the weight ratio between neighboring real-image F groups unchanged. */
+export function deriveStfSharpnessFBiasExponent(
   groupFNumbers: ArrayLike<number>,
-  bias = STF_SHARPNESS_F_BIAS,
-): Float32Array {
-  if (!(Number.isFinite(bias) && bias >= 0)) throw new Error("STF aperture-group bias is invalid.");
-  if (groupFNumbers.length < 2) throw new Error("STF Additional blur requires at least two distinct F-numbers.");
+  biasPerStop = STF_SHARPNESS_F_BIAS_PER_STOP,
+): number {
+  if (!(Number.isFinite(biasPerStop) && biasPerStop >= 0)) {
+    throw new Error("STF aperture-group bias per stop is invalid.");
+  }
+  if (groupFNumbers.length < 2) {
+    throw new Error("STF Additional blur requires at least two distinct F-numbers.");
+  }
   let minimumFNumber = Number.POSITIVE_INFINITY;
+  let maximumFNumber = 0;
   for (let index = 0; index < groupFNumbers.length; index += 1) {
     const fNumber = Number(groupFNumbers[index]);
     if (!(Number.isFinite(fNumber) && fNumber > 0)) {
       throw new Error("STF aperture-group F-number is invalid.");
     }
     if (fNumber < minimumFNumber) minimumFNumber = fNumber;
+    if (fNumber > maximumFNumber) maximumFNumber = fNumber;
+  }
+  // Aperture EV = 2 * log2(F). Use distinct-F group count, not image count,
+  // so repeated exposures at the same aperture do not distort the interval.
+  const meanSpacingStops = 2 * Math.log2(maximumFNumber / minimumFNumber) / (groupFNumbers.length - 1);
+  if (!(Number.isFinite(meanSpacingStops) && meanSpacingStops > 0)) {
+    throw new Error("STF aperture-group stop spacing is invalid.");
+  }
+  return biasPerStop / meanSpacingStops;
+}
+
+export function buildStfApertureGroupWeights(
+  groupFNumbers: ArrayLike<number>,
+  biasPerStop = STF_SHARPNESS_F_BIAS_PER_STOP,
+): Float32Array {
+  const bias = deriveStfSharpnessFBiasExponent(groupFNumbers, biasPerStop);
+  let minimumFNumber = Number.POSITIVE_INFINITY;
+  for (let index = 0; index < groupFNumbers.length; index += 1) {
+    minimumFNumber = Math.min(minimumFNumber, Number(groupFNumbers[index]));
   }
   const output = new Float32Array(groupFNumbers.length);
   let total = 0;
@@ -246,13 +273,13 @@ export function buildStfRealGateCacheKey(parts: {
   matrices: readonly (ArrayLike<number> | null)[];
   gains: ArrayLike<number>; scaledLogs: ArrayLike<number>; fNumbers: ArrayLike<number>;
 }): string {
-  return JSON.stringify(["stf-real-gate-fixed-sobel-f-bias2-v8",
+  return JSON.stringify(["stf-real-gate-f-bias-per-stop-v9",
     STF_FINE_BRIGHTNESS_P50_DIVISOR,
     STF_COARSE_BRIGHTNESS_P50_DIVISOR,
     STF_SHARPNESS_RATIO_P50_DIVISOR,
     STF_FINE_BRIGHTNESS_GAMMA,
     STF_COARSE_BRIGHTNESS_GAMMA,
-    STF_SHARPNESS_F_BIAS,
+    STF_SHARPNESS_F_BIAS_PER_STOP,
     parts.sessionId, parts.width, parts.height,
     parts.alignmentPlan.normalizationMode, parts.alignmentPlan.targetWidth, parts.alignmentPlan.targetHeight,
     parts.matrices.map((matrix) => matrix === null ? null : Array.from(matrix)),

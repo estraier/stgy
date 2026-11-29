@@ -1,7 +1,7 @@
 import {
-  buildStfApertureGroups, buildStfApertureGroupWeights, sameStfFNumber,
+  buildStfApertureGroups, buildStfApertureGroupWeights, deriveStfSharpnessFBiasExponent, sameStfFNumber,
   STF_FINE_BRIGHTNESS_P50_DIVISOR, STF_COARSE_BRIGHTNESS_P50_DIVISOR,
-  STF_FINE_BRIGHTNESS_GAMMA, STF_COARSE_BRIGHTNESS_GAMMA, STF_SHARPNESS_F_BIAS,
+  STF_FINE_BRIGHTNESS_GAMMA, STF_COARSE_BRIGHTNESS_GAMMA, STF_SHARPNESS_F_BIAS_PER_STOP,
   deriveStfRelativeChannelFloorsFromSamples, deriveStfMedianSharpnessC,
   appendStfPerImageChannelSamplesFromPacked, deriveStfPerImageChannelFloorsFromSamples,
   deriveStfFixedScaleChannelFloorsFromSamples,
@@ -62,7 +62,7 @@ describe("STF production sharpness and protection gate", () => {
     expect(Array.from(groups.imageGroupIndexes)).toEqual([2, 0, 0, 1]);
     expect(Array.from(groups.groupImageCounts)).toEqual([2, 1, 1]);
     expect(Array.from(groups.groupFNumbers)).toEqual([2, 2.8, 4]);
-    expect(STF_SHARPNESS_F_BIAS).toBe(2);
+    expect(STF_SHARPNESS_F_BIAS_PER_STOP).toBe(0.5);
     const weights = Array.from(buildStfApertureGroupWeights(groups.groupFNumbers));
     expect(weights[0]).toBeGreaterThan(weights[1]);
     expect(weights[1]).toBeGreaterThan(weights[2]);
@@ -70,6 +70,35 @@ describe("STF production sharpness and protection gate", () => {
     expect(() => buildStfApertureGroups([2, 2])).toThrow();
     expect(() => buildStfApertureGroups([2, 0])).toThrow();
   });
+  test("F bias is calibrated per stop, not fixed per aperture interval", () => {
+    const F0 = 2;
+    const weightsBySpacing: number[][] = [];
+    for (const [spacing, expectedExponent] of [[1 / 3, 1.5], [1 / 2, 1], [2 / 3, 0.75], [1, 0.5]]) {
+      const fNumbers = Array.from({ length: 7 }, (_, i) => F0 * Math.pow(2, i * spacing / 2));
+      const apertureGroups = buildStfApertureGroups(fNumbers);
+      expect(deriveStfSharpnessFBiasExponent(apertureGroups.groupFNumbers)).toBeCloseTo(expectedExponent, 10);
+      const weights = Array.from(buildStfApertureGroupWeights(apertureGroups.groupFNumbers));
+      weightsBySpacing.push(weights);
+      expect(weights.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
+      for (let i = 1; i < weights.length; i += 1) {
+        expect(weights[i] / weights[i - 1]).toBeCloseTo(Math.pow(2, -0.25), 6);
+      }
+    }
+    for (const weights of weightsBySpacing.slice(1)) {
+      weights.forEach((weight, i) => expect(weight).toBeCloseTo(weightsBySpacing[0][i], 7));
+    }
+  });
+
+  test("F bias uses distinct-F groups and average stops for unequal spacing", () => {
+    const repeated = buildStfApertureGroups([2, 2, 2 * Math.pow(2, 1 / 6), 2 * Math.pow(2, 1 / 3)]);
+    expect(deriveStfSharpnessFBiasExponent(repeated.groupFNumbers)).toBeCloseTo(1.5, 10);
+    const unequal = buildStfApertureGroups([2, 2.8, 4, 2 * Math.pow(2, 1.5)]); // Mean spacing: 3 EV / 3 intervals = 1 EV
+    expect(deriveStfSharpnessFBiasExponent(unequal.groupFNumbers)).toBeCloseTo(0.5, 10);
+    expect(() => deriveStfSharpnessFBiasExponent([2, 2])).toThrow();
+    expect(() => deriveStfSharpnessFBiasExponent([2, 0])).toThrow();
+    expect(() => deriveStfSharpnessFBiasExponent([2, 4], -1)).toThrow();
+  });
+
   test("RGB brightness floors use independent channel P50 / 64, added to brightness", () => {
     const floors = deriveStfRelativeChannelFloorsFromSamples([[1, 2, 3], [4, 8, 12], [0.5, 1, 1.5]]);
     expect(floors[0]).toBeCloseTo(2 / 64);
