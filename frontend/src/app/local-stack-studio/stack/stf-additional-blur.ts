@@ -610,30 +610,57 @@ export function dilateStfSharpnessAbovePercentile(
     output ?? new Float32Array(pixels));
 }
 
+/** O(N) separable sliding maximum. Preserve the >= threshold seeds,
+ * replicated image borders, and the original source when no seed covers it.
+ * Indices, rather than values, are stored to avoid extra per-row buffers. */
 function dilateMaxSeparable(source: Float32Array, width: number, height: number, radius: number,
   threshold: number, output: Float32Array): Float32Array {
   const horizontal = new Float32Array(source.length);
-  for (let y = 0; y < height; y += 1) {
+  const queue = new Int32Array(Math.max(width, height));
+  for (let y = 0; y < height; y++) {
     const row = y * width;
-    for (let x = 0; x < width; x += 1) {
-      let maximum = 0;
-      const start = Math.max(0, x - radius);
-      const end = Math.min(width - 1, x + radius);
-      for (let xx = start; xx <= end; xx += 1) {
-        const value = source[row + xx] ?? 0;
-        if (value >= threshold) maximum = Math.max(maximum, value);
+    let head = 0, tail = 0, next = 0;
+    for (let x = 0; x < width; x++) {
+      const right = Math.min(width - 1, x + radius);
+      while (next <= right) {
+        const value = source[row + next];
+        if (value >= threshold) {
+          while (head < tail && source[row + queue[tail - 1]] <= value) tail--;
+          queue[tail++] = next;
+        }
+        next++;
       }
-      horizontal[row + x] = maximum;
+      const left = x - radius;
+      while (head < tail && queue[head] < left) head++;
+      horizontal[row + x] = head < tail ? source[row + queue[head]] : 0;
+      // Compact occasionally to keep the queue capacity at width.
+      if (head === tail) head = tail = 0;
+      else if (tail === queue.length && head > 0) {
+        queue.copyWithin(0, head, tail);
+        tail -= head; head = 0;
+      }
     }
   }
-  for (let x = 0; x < width; x += 1) {
-    for (let y = 0; y < height; y += 1) {
-      let maximum = 0;
-      const start = Math.max(0, y - radius);
-      const end = Math.min(height - 1, y + radius);
-      for (let yy = start; yy <= end; yy += 1) maximum = Math.max(maximum, horizontal[yy * width + x] ?? 0);
-      const index = y * width + x;
-      output[index] = Math.max(source[index] ?? 0, maximum);
+  for (let x = 0; x < width; x++) {
+    let head = 0, tail = 0, next = 0;
+    for (let y = 0; y < height; y++) {
+      const bottom = Math.min(height - 1, y + radius);
+      while (next <= bottom) {
+        const value = horizontal[next * width + x];
+        while (head < tail && horizontal[queue[tail - 1] * width + x] <= value) tail--;
+        queue[tail++] = next;
+        next++;
+      }
+      const top = y - radius;
+      while (head < tail && queue[head] < top) head++;
+      const pixel = y * width + x;
+      const maximum = head < tail ? horizontal[queue[head] * width + x] : 0;
+      output[pixel] = Math.max(source[pixel] ?? 0, maximum);
+      if (head === tail) head = tail = 0;
+      else if (tail === queue.length && head > 0) {
+        queue.copyWithin(0, head, tail);
+        tail -= head; head = 0;
+      }
     }
   }
   return output;
@@ -808,6 +835,20 @@ export function applyStfGateExpansion(gate: Float32Array, width: number, height:
   return output;
 }
 
+/** One scratch workspace per sequential Blur Worker. Resizing only when a
+ * larger stripe arrives avoids repeated large allocations and GC pressure. */
+export type StfGuardedGaussianBlurWorkspace = {
+  gate: Float32Array;
+  eligible: Float32Array;
+  horizontal: Float32Array;
+  kernel: Float32Array;
+  radius: number;
+};
+export function createStfGuardedGaussianBlurWorkspace(): StfGuardedGaussianBlurWorkspace {
+  return { gate: new Float32Array(0), eligible: new Float32Array(0),
+    horizontal: new Float32Array(0), kernel: new Float32Array(0), radius: -1 };
+}
+
 export function applyGuardedGaussianBlurRegion(
   sourceLinearRgb: Float32Array,
   width: number,
@@ -816,6 +857,7 @@ export function applyGuardedGaussianBlurRegion(
   radius: number,
   coreY: number,
   coreHeight: number,
+  workspace?: StfGuardedGaussianBlurWorkspace,
 ): Float32Array {
   const pixelCount = width * height;
   if (sourceLinearRgb.length !== pixelCount * 3 || gate.length !== pixelCount) {
@@ -830,22 +872,33 @@ export function applyGuardedGaussianBlurRegion(
     output.set(sourceLinearRgb.subarray(coreY * width * 3, (coreY + coreHeight) * width * 3));
     return output;
   }
-  const kernel = gaussianKernel(safeRadius);
-  const clampedGate = new Float32Array(pixelCount);
-  const eligible = new Float32Array(pixelCount);
+  const kernel = workspace && workspace.radius === safeRadius
+    ? workspace.kernel : gaussianKernel(safeRadius);
+  if (workspace && workspace.radius !== safeRadius) {
+    workspace.kernel = kernel;
+    workspace.radius = safeRadius;
+  }
+  if (workspace && workspace.gate.length < pixelCount) workspace.gate = new Float32Array(pixelCount);
+  if (workspace && workspace.eligible.length < pixelCount) workspace.eligible = new Float32Array(pixelCount);
+  const clampedGate = workspace ? workspace.gate : new Float32Array(pixelCount);
+  const eligible = workspace ? workspace.eligible : new Float32Array(pixelCount);
   for (let index = 0; index < pixelCount; index += 1) {
     const preserve = clampUnit(gate[index]);
     clampedGate[index] = preserve;
     eligible[index] = 1 - preserve;
   }
 
-  const horizontal = new Float32Array(pixelCount * 4);
+  if (workspace && workspace.horizontal.length < pixelCount * 4) {
+    workspace.horizontal = new Float32Array(pixelCount * 4);
+  }
+  const horizontal = workspace ? workspace.horizontal : new Float32Array(pixelCount * 4);
   for (let y = 0; y < height; y += 1) {
     const row = y * width;
     for (let x = 0; x < width; x += 1) {
       let sumGate = 0, sumR = 0, sumG = 0, sumB = 0;
+      const interior = x >= safeRadius && x + safeRadius < width;
       for (let offset = -safeRadius; offset <= safeRadius; offset += 1) {
-        const sampleX = Math.max(0, Math.min(width - 1, x + offset));
+        const sampleX = interior ? x + offset : Math.max(0, Math.min(width - 1, x + offset));
         const sample = row + sampleX;
         const weight = kernel[offset + safeRadius];
         const blurWeight = eligible[sample];
@@ -866,10 +919,11 @@ export function applyGuardedGaussianBlurRegion(
   const output = new Float32Array(width * coreHeight * 3);
   for (let localY = 0; localY < coreHeight; localY += 1) {
     const y = coreY + localY;
+    const interior = y >= safeRadius && y + safeRadius < height;
     for (let x = 0; x < width; x += 1) {
       let sumGate = 0, sumR = 0, sumG = 0, sumB = 0;
       for (let offset = -safeRadius; offset <= safeRadius; offset += 1) {
-        const sampleY = Math.max(0, Math.min(height - 1, y + offset));
+        const sampleY = interior ? y + offset : Math.max(0, Math.min(height - 1, y + offset));
         const source = (sampleY * width + x) * 4;
         const weight = kernel[offset + safeRadius];
         sumGate += horizontal[source] * weight;

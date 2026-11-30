@@ -30,16 +30,11 @@ import {
 import { cleanupLssTemporaryCacheOnNewSession, deleteLssSession } from "./cache-cleanup";
 import {
   createStackScratchSessionId as createMedianScratchSessionId,
-  createStackScratchSessionId as createStfAdditionalBlurScratchSessionId,
   deleteStackScratchBuffers as deleteScratchBuffers,
   deleteStackScratchSession as deleteMedianScratchSession,
-  deleteStackScratchSession as deleteStfAdditionalBlurScratchSession,
   getStackScratchBuffers as getScratchBuffers,
-  getStackScratchBuffers as getStfAdditionalBlurScratchBuffers,
   openStackScratchDb as openMedianScratchDb,
-  openStackScratchDb as openStfAdditionalBlurScratchDb,
   putStackScratchBuffers as putMedianScratchTiles,
-  putStackScratchBuffers as putStfAdditionalBlurScratchBuffers,
 } from "./scratch";
 import { isAlignmentImplementationError } from "../workers/alignment-error";
 import {
@@ -3196,7 +3191,6 @@ async function alignAndMergeFilesWithOpenCv(
       }
       return await mergeStfWithPostprocess(
         canonicalSession.id,
-        canonicalSession.createdAt,
         reader,
         alignmentPlan,
         matrices,
@@ -3376,14 +3370,6 @@ function canCacheStfBuffer(cache, buffer) {
   return cache && buffer && stfGateCacheBytes(cache) + buffer.byteLength <= STF_GATE_CACHE_MAX_BYTES;
 }
 
-function stfAdditionalBlurScratchKeys(sessionId, jobIndex) {
-  const prefix = `${sessionId}:${jobIndex}`;
-  return {
-    fineGroups: `${prefix}:fine-groups`,
-    coarseGroups: `${prefix}:coarse-groups`,
-  };
-}
-
 function finalizeStfBasicGate(values, width, height, outputColorSpace) {
   if (values.length !== width * height) throw new Error("STF gate dimensions are invalid.");
   const stored = new Uint16Array(values.length * 3);
@@ -3399,7 +3385,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 }
 
 async function mergeStfWithPostprocess(
-  sessionId, sessionCreatedAt, reader, alignmentPlan, matrices, inputInfos, mergePlan, width, height, outputColorSpace,
+  sessionId, reader, alignmentPlan, matrices, inputInfos, mergePlan, width, height, outputColorSpace,
   infoTrace: { previewMs: number; add: (label: string, durationMs: number, includedIn?: string) => void; warnings: string[] } | null = null,
   sourceOverride = null,
   sourceCacheKey = null,
@@ -3408,13 +3394,11 @@ async function mergeStfWithPostprocess(
   const plan = mergePlan.stfPostprocessPlan;
   if (!plan?.enabled) throw new Error("STF Postprocess was invoked while disabled.");
   const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
-  const [algorithm, poolModule, graphCutModule, stagingModule] = await Promise.all([
+  const [algorithm, poolModule, graphCutModule] = await Promise.all([
     import("./stf-additional-blur"),
     import("./stf-additional-blur-pool"),
     plan.areaExponent === null ? Promise.resolve(null) : import("./stf-graph-cut"),
-    import("./stf-derived-staging"),
   ]);
-  const apertureGroups = algorithm.buildStfApertureGroups(fNumbers);
   // Only real-image pixels and their tone matching determine the Sobel gate.
   // STF radial attenuation and generated frame count must not invalidate it.
   const gateKey = algorithm.buildStfRealGateCacheKey({
@@ -3439,19 +3423,8 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-binned-nosmoothing-production-v22-20261130");
+  workerUrl.searchParams.set("revision", "stf-sobel-worker-mean-v23-20261130");
   let pool = null;
-  // Avoid writing temporary Sobel arrays to IndexedDB when a bounded amount
-  // of RAM is enough; large images still spill to scratch storage as before.
-  const derivedStaging = new stagingModule.StfDerivedStripeStaging(
-    plan.gateOnly ? 96 * 1024 * 1024 : 64 * 1024 * 1024,
-  );
-  let scratchDbPromise = null;
-  let scratchSessionId = null;
-  const ensureScratchDb = () => {
-    if (!scratchDbPromise) scratchDbPromise = openStfAdditionalBlurScratchDb("STF Additional blur");
-    return scratchDbPromise;
-  };
   let source = null;
   let activeRatio = cache.ratio;
   const ensurePool = async () => {
@@ -3492,13 +3465,12 @@ async function mergeStfWithPostprocess(
       const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
       await p.configureRelativeChannelFloors(fineFloors, coarseFloors);
 
-      // Defer opening scratch storage until a stripe exceeds the RAM budget.
-      scratchSessionId = createStfAdditionalBlurScratchSessionId(sessionId, sessionCreatedAt);
       const groupCount = p.ready.groupCount;
-      const groupWeights = algorithm.buildStfApertureGroupWeights(apertureGroups.groupFNumbers);
       // Virtual frames, when present, are already included in sourceOverride.
       const includeSource = !sourceOverride && !plan.gateOnly;
       const sharpnessSamples: number[] = [];
+      const fineMap = new Float32Array(width * height);
+      const coarseMap = new Float32Array(width * height);
       const sampleParts = restoreReferenceCapture && !stfRestoreReferenceSamples.has(restoreReferenceCapture.key)
         ? new Array(jobs.length).fill(null) : null;
       if (includeSource) source = new Float32Array(width * height * 3);
@@ -3506,8 +3478,8 @@ async function mergeStfWithPostprocess(
       await p.runAnalysisJobs(jobs, includeSource, async (job, result, completed, total) => {
         const pixels = width * job.height;
         if (result.linear.length !== (includeSource ? pixels * 3 : 0) ||
-            result.fineGroups.length !== pixels * groupCount ||
-            result.coarseGroups.length !== pixels * groupCount || result.groupCount !== groupCount) {
+            result.fine.length !== pixels || result.coarse.length !== pixels ||
+            result.groupCount !== groupCount) {
           throw new Error("STF Additional blur Worker returned invalid analysis geometry.");
         }
         if (source) source.set(result.linear, job.y * width * 3);
@@ -3515,15 +3487,10 @@ async function mergeStfWithPostprocess(
           if (!result.referenceSample) throw new Error("STF Restore Sobel stripe has no reference sample.");
           sampleParts[job.index] = result.referenceSample;
         }
-        algorithm.appendPersistentCoarseSamplesFromStripe(sharpnessSamples, result.coarseGroups,
-          groupCount, width, job.y, job.height, sampleGrid, groupWeights);
-        if (!derivedStaging.put(job.index, result)) {
-          const db = await ensureScratchDb();
-          const keys = stfAdditionalBlurScratchKeys(scratchSessionId, job.index);
-          await putStfAdditionalBlurScratchBuffers(db, [
-            { key: keys.fineGroups, buffer: result.fineGroups.buffer },
-            { key: keys.coarseGroups, buffer: result.coarseGroups.buffer },
-          ], "STF Additional blur Sobel analysis");
+        fineMap.set(result.fine, job.y * width);
+        coarseMap.set(result.coarse, job.y * width);
+        for (let index = 0; index < result.coarseSamples.length; index++) {
+          sharpnessSamples.push(result.coarseSamples[index]);
         }
         setProgress(`STF analyzing Sobel sharpness ${completed}/${total}...`);
       });
@@ -3537,30 +3504,6 @@ async function mergeStfWithPostprocess(
       }
       const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
       const epsilon = algorithm.deriveStfRatioEpsilon(coarseP50);
-      const fineMap = new Float32Array(width * height);
-      const coarseMap = new Float32Array(width * height);
-      setProgress(`STF generating dilated sharpness ratio 0/${jobs.length}...`);
-      for (let completed = 0; completed < jobs.length; completed += 1) {
-        const job = jobs[completed];
-        const resident = derivedStaging.take(job.index);
-        let fineGroups: Float32Array;
-        let coarseGroups: Float32Array;
-        if (resident) {
-          fineGroups = resident.fineGroups;
-          coarseGroups = resident.coarseGroups;
-        } else {
-          const db = await ensureScratchDb();
-          const keys = stfAdditionalBlurScratchKeys(scratchSessionId, job.index);
-          const buffers = await getStfAdditionalBlurScratchBuffers(
-            db, [keys.fineGroups, keys.coarseGroups], `STF Additional blur stripe ${job.index + 1}`);
-          const [fineGroupsBuffer, coarseGroupsBuffer] = buffers;
-          fineGroups = new Float32Array(fineGroupsBuffer);
-          coarseGroups = new Float32Array(coarseGroupsBuffer);
-        }
-        fineMap.set(algorithm.buildStfFineGeometricMeanFromDerived(fineGroups, groupCount, groupWeights), job.y * width);
-        coarseMap.set(algorithm.buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights), job.y * width);
-        setProgress(`STF generating dilated sharpness ratio ${completed + 1}/${jobs.length}...`);
-      }
       const dilatedFine = algorithm.dilateStfSharpnessAbovePercentile(
         fineMap, width, height, algorithm.STF_SHARPNESS_DILATED_PERCENTILE,
         algorithm.resolveStfDilatedFineRadius(width, height), fineMap);
@@ -3734,23 +3677,77 @@ async function mergeStfWithPostprocess(
       return region;
     };
     if (!plan.blurEnabled) {
-      // Plain Restore only feathers its replacement alpha; do not apply
-      // Gaussian blur to the RGB source.
-      const restored = source.slice();
+      // Plain Restore needs no full-resolution Float32 copy of the STF source.
+      // Encode individual restored stripes directly to the final Uint16 buffer.
+      // The storage rolloff uses a global maximum and sparse P99.8, so collect
+      // those during the first pass; recalculate only if rolloff is needed.
       const restorationLabel = "STF Restore";
-      setProgress(`${restorationLabel} 0/${jobs.length}...`);
-      for (let completed = 0; completed < jobs.length; completed += 1) {
-        const job = jobs[completed];
+      const stored = new Uint16Array(source.length);
+      const sampleScale = Math.min(1, 256 / Math.max(width, height));
+      const sampleWidth = Math.max(1, Math.round(width * sampleScale));
+      const sampleHeight = Math.max(1, Math.round(height * sampleScale));
+      const maxima = new Float32Array(sampleWidth * sampleHeight);
+      let sampleRow = 0, actualMax = 0;
+      const renderRestoreStripe = async (job) => {
+        const start = job.y * width * 3;
+        const region = source.subarray(start, start + job.height * width * 3).slice();
         const reference = await reader.readLinearRegion(referenceIndex, 0, job.y, width, job.height);
         applyStfToneMatchInPlace(reference, gain, scaledLog, referenceLut);
         if (restorePlan) restore.applyStfRestoreInPlace(reference, restorePlan);
+        blendStfRestoreStripe(region, reference, restoreGate!, width, job.y);
+        return region;
+      };
+      setProgress(`${restorationLabel} 0/${jobs.length}...`);
+      for (let completed = 0; completed < jobs.length; completed += 1) {
+        const job = jobs[completed];
+        const region = await renderRestoreStripe(job);
         const start = job.y * width * 3;
-        blendStfRestoreStripe(
-          restored.subarray(start, start + job.height * width * 3), reference, restoreGate!, width, job.y);
+        for (let i = 0; i < region.length; i += 3) {
+          actualMax = Math.max(actualMax, region[i], region[i + 1], region[i + 2]);
+          stored[start + i] = Math.round(Math.sqrt(clamp01(region[i])) * RESULT_BUFFER_MAX_UINT16);
+          stored[start + i + 1] = Math.round(Math.sqrt(clamp01(region[i + 1])) * RESULT_BUFFER_MAX_UINT16);
+          stored[start + i + 2] = Math.round(Math.sqrt(clamp01(region[i + 2])) * RESULT_BUFFER_MAX_UINT16);
+        }
+        while (sampleRow < sampleHeight) {
+          const sourceY = Math.min(height - 1, Math.floor((sampleRow + 0.5) * height / sampleHeight));
+          if (sourceY >= job.y + job.height) break;
+          const row = (sourceY - job.y) * width * 3;
+          for (let x = 0; x < sampleWidth; x++) {
+            const sourceX = Math.min(width - 1, Math.floor((x + 0.5) * width / sampleWidth));
+            const index = row + sourceX * 3;
+            maxima[sampleRow * sampleWidth + x] = Math.max(region[index], region[index + 1], region[index + 2]);
+          }
+          sampleRow++;
+        }
         setProgress(`${restorationLabel} ${completed + 1}/${jobs.length}...`);
       }
+      if (sampleRow !== sampleHeight) throw new Error("STF Restore storage samples are incomplete.");
+      if (actualMax > 1) {
+        const p998 = percentileFromFloatArray(maxima, 0.998);
+        const rolloffBase = p998 > 1 ? p998 : actualMax;
+        const rolloff = rolloffParams(rolloffBase, EXPOSURE_ROLLOFF_A, ROLLOFF_SAVING_LIMIT_FACTOR, 1);
+        if (rolloff) {
+          const adjusted = [0, 0, 0];
+          setProgress(`${restorationLabel} applying final rolloff 0/${jobs.length}...`);
+          for (let completed = 0; completed < jobs.length; completed += 1) {
+            const job = jobs[completed];
+            const region = await renderRestoreStripe(job);
+            const start = job.y * width * 3;
+            for (let i = 0; i + 2 < region.length; i += 3) {
+              applyRolloffMaxChannelLinearRgbInto(region[i], region[i + 1], region[i + 2], rolloff, adjusted);
+              // applyFinalStorageRolloffInPlace stores adjusted values as Float32
+              // before encodeLinearToStoredGamma2 reads them; preserve that rounding.
+              region[i] = adjusted[0]; region[i + 1] = adjusted[1]; region[i + 2] = adjusted[2];
+              stored[start + i] = Math.round(Math.sqrt(clamp01(region[i])) * RESULT_BUFFER_MAX_UINT16);
+              stored[start + i + 1] = Math.round(Math.sqrt(clamp01(region[i + 1])) * RESULT_BUFFER_MAX_UINT16);
+              stored[start + i + 2] = Math.round(Math.sqrt(clamp01(region[i + 2])) * RESULT_BUFFER_MAX_UINT16);
+            }
+            setProgress(`${restorationLabel} applying final rolloff ${completed + 1}/${jobs.length}...`);
+          }
+        }
+      }
       infoTrace?.add(restorationLabel, performance.now() - blurStartedAt, "Merge");
-      return finalizeStoredResult(restored, width, height, outputColorSpace, true);
+      return finalizeStoredGamma2Result(stored, width, height, outputColorSpace);
     }
     const p = await ensurePool();
     const blurred = new Float32Array(source.length);
@@ -3773,15 +3770,6 @@ async function mergeStfWithPostprocess(
     return finalizeStoredResult(blurred, width, height, outputColorSpace, true);
   } finally {
     pool?.terminate();
-    derivedStaging.clear();
-    if (scratchDbPromise) {
-      try {
-        const db = await scratchDbPromise;
-        try { await deleteStfAdditionalBlurScratchSession(db, scratchSessionId); }
-        catch { /* Scratch cleanup is best-effort; the database is still closed. */ }
-        db.close();
-      } catch { /* Scratch storage was unavailable or already closed. */ }
-    }
   }
 }
 

@@ -15,8 +15,9 @@ import type { StfPerImageChannelFloors, StfSampleGrid } from "./stf-additional-b
 import type { StfRestoreSampleStripe } from "./stf-restore-sampling";
 
 export type StfAdditionalBlurAnalyzeResult = {
-  linear: Float32Array; fineGroups: Float32Array;
-  coarseGroups: Float32Array; groupCount: number; referenceSample?: StfRestoreSampleStripe;
+  linear: Float32Array; fine: Float32Array;
+  coarse: Float32Array; coarseSamples: Float64Array; groupCount: number;
+  referenceSample?: StfRestoreSampleStripe;
 };
 export type StfAdditionalBlurExpandGateRequest = {
   regionHeight: number; coreOffsetY: number; coreHeight: number; radius: number; gate: Float32Array;
@@ -63,8 +64,9 @@ export class StfAdditionalBlurWorkerClient {
     return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height, includeSource }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeStripeResponse;
       return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
-        fineGroups: new Float32Array(asBuffer(r.fineGroupsBuffer, "fine groups")),
-        coarseGroups: new Float32Array(asBuffer(r.coarseGroupsBuffer, "coarse groups")),
+        fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
+        coarse: new Float32Array(asBuffer(r.coarseBuffer, "coarse sharpness")),
+        coarseSamples: new Float64Array(asBuffer(r.coarseSamplesBuffer, "coarse P50 samples")),
         groupCount: Number(r.groupCount),
         ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
           firstSampleY: Number(r.restoreSampleY),

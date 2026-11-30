@@ -27,11 +27,13 @@ export function resolveStfAreaBinDimensions(
   };
 }
 
-/** Keep a conservative halo around the global 1MP bin grid,
- * covering complete source footprints and bilinear reconstruction at stripe edges. */
+/** The unsmoothed coarse Sobel needs one binned neighbor on each side;
+ * bilinear reconstruction needs two adjacent output bins. Three full bin
+ * heights plus two source pixels conservatively cover both footprints,
+ * including noninteger source-to-bin scales and image boundaries. */
 export function resolveStfAreaBinHalo(width: number, height: number, targetPixels: number): number {
   const dimensions = resolveStfAreaBinDimensions(width, height, targetPixels);
-  return Math.ceil(6 * height / dimensions.height) + 2;
+  return Math.ceil(3 * height / dimensions.height) + 2;
 }
 
 export type StfAreaBinnedRegion = {

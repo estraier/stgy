@@ -2,8 +2,10 @@
 import { applyStfToneMatchInPlace, buildStfToneMatchLut, type StfToneMatchLut } from "../stack/stf-tone-match";
 import {
   STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS, STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS,
-  applyGuardedGaussianBlurRegion, applyStfGateExpansion,
-  buildStfApertureGroups, buildStfRelativeFineSharpnessMapAtScaleInto,
+  applyGuardedGaussianBlurRegion, createStfGuardedGaussianBlurWorkspace, applyStfGateExpansion,
+  buildStfApertureGroups, buildStfApertureGroupWeights, buildStfSampleGrid,
+  buildStfFineGeometricMeanFromDerived, buildStfCoarseGeometricMeanFromDerived,
+  appendPersistentCoarseSamplesFromStripe, buildStfRelativeFineSharpnessMapAtScaleInto,
   type StfPerImageChannelFloors, validateStfPerImageChannelFloors,
   createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale,
 } from "../stack/stf-additional-blur";
@@ -32,6 +34,7 @@ let weights: Float32Array | null = null;
 let toneMatchLuts: Array<StfToneMatchLut | null> | null = null;
 let imageGroupIndexes: Int32Array | null = null;
 let groupImageCounts: Int32Array | null = null;
+let groupWeights: Float32Array | null = null;
 let fineScale = 1;
 let analysisHalo = 2;
 let fineAnalysisHalo = 2;
@@ -39,6 +42,7 @@ let areaBinGeometry: StfAreaBinGeometry | null = null;
 let fineChannelFloors: StfPerImageChannelFloors | null = null;
 let coarseChannelFloors: StfPerImageChannelFloors | null = null;
 let restoreReferenceIndex = -1;
+const guardedBlurWorkspace = createStfGuardedGaussianBlurWorkspace();
 
 workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerRequest>) => {
   const message = event.data;
@@ -72,6 +76,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       const groups = buildStfApertureGroups(fNumbers);
       imageGroupIndexes = groups.imageGroupIndexes;
       groupImageCounts = groups.groupImageCounts;
+      groupWeights = buildStfApertureGroupWeights(groups.groupFNumbers);
       fineScale = resolveStfSharpnessScale(reader.width, reader.height, STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS);
       fineAnalysisHalo = resolveStfSharpnessHalo(fineScale);
       areaBinGeometry = createStfAreaBinGeometry(reader.width, reader.height, STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS);
@@ -113,9 +118,10 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         ...(sampleBuffer ? { restoreSampleY: result.referenceSample!.firstSampleY,
           restoreSampleBuffer: sampleBuffer } : {}),
         linearBuffer: result.linear.buffer as ArrayBuffer,
-        fineGroupsBuffer: result.fineGroups.buffer as ArrayBuffer,
-        coarseGroupsBuffer: result.coarseGroups.buffer as ArrayBuffer,
-      }, [...[result.linear.buffer, result.fineGroups.buffer, result.coarseGroups.buffer],
+        fineBuffer: result.fine.buffer as ArrayBuffer,
+        coarseBuffer: result.coarse.buffer as ArrayBuffer,
+        coarseSamplesBuffer: result.coarseSamples.buffer as ArrayBuffer,
+      }, [...[result.linear.buffer, result.fine.buffer, result.coarse.buffer, result.coarseSamples.buffer],
         ...(sampleBuffer ? [sampleBuffer] : [])] as ArrayBuffer[]);
       return;
     }
@@ -170,7 +176,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         throw new Error("STF Guarded Gaussian Worker geometry is invalid.");
       }
       const output = applyGuardedGaussianBlurRegion(source, reader!.width, regionHeight,
-        gate, radius, coreOffsetY, coreHeight);
+        gate, radius, coreOffsetY, coreHeight, guardedBlurWorkspace);
       post({ type: "blur-stripe-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
         coreHeight, linearBuffer: output.buffer as ArrayBuffer }, [output.buffer as ArrayBuffer]);
       return;
@@ -216,8 +222,9 @@ async function sampleBrightnessStripe(
 
 async function analyzeStripe(y: number, height: number, includeSource: boolean): Promise<{
   linear: Float32Array;
-  fineGroups: Float32Array;
-  coarseGroups: Float32Array;
+  fine: Float32Array;
+  coarse: Float32Array;
+  coarseSamples: Float64Array;
   referenceSample: StfRestoreSampleStripe | null;
 }> {
   ensureInitialized();
@@ -304,7 +311,15 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean):
     }
   }
 
-  return { linear: linearAccumulator, fineGroups: packedFineGroups, coarseGroups, referenceSample };
+  // Preserve the original per-group Float32 averaging and the unswizzled
+  // Float64 P50 sampling values; only move the geometric mean into this Worker.
+  const fine = buildStfFineGeometricMeanFromDerived(packedFineGroups, groupCount, groupWeights!);
+  const coarse = buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights!);
+  const coarseSampleValues: number[] = [];
+  appendPersistentCoarseSamplesFromStripe(coarseSampleValues, coarseGroups, groupCount,
+    width, y, height, buildStfSampleGrid(width, reader!.height), groupWeights!);
+  return { linear: linearAccumulator, fine, coarse,
+    coarseSamples: Float64Array.from(coarseSampleValues), referenceSample };
 }
 
 

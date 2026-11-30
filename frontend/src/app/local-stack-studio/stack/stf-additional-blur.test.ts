@@ -11,6 +11,7 @@ import {
   normalizeStfLogRatioValue, buildStfLogRatioNormalizationPlan,
   buildStfSigmoidPlan, applyStfSigmoidGateInPlace,
   resolveStfAdditionalBlurRadius, applyStfGateExpansion, applyGuardedGaussianBlurRegion,
+  createStfGuardedGaussianBlurWorkspace,
   buildStfRelativeCoarseSharpnessMapInto, buildStfRelativeFineSharpnessMapAtScaleInto,
   createStfSharpnessScratch,
   STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
@@ -464,6 +465,24 @@ describe("STF production sharpness and protection gate", () => {
     const unprotected = applyGuardedGaussianBlurRegion(rgb, w, h, new Float32Array(w * h), 4, 0, h);
     expect(unprotected[(8 * w + 9) * 3]).toBeGreaterThan(0);
   });
+  test("reused Gaussian workspace preserves every Float32 result across stripe sizes and radii", () => {
+    const width = 73, height = 47;
+    const rgb = Float32Array.from({ length: width * height * 3 }, (_, i) =>
+      Math.fround(0.05 + ((i * 37) % 199) / 127));
+    const gate = Float32Array.from({ length: width * height }, (_, i) =>
+      Math.fround((i % 19) / 18));
+    const scratch = createStfGuardedGaussianBlurWorkspace();
+    for (const [rows, radius] of [[47, 5], [21, 5], [38, 3], [7, 9], [47, 5]] as const) {
+      const direct = applyGuardedGaussianBlurRegion(
+        rgb.subarray(0, rows * width * 3), width, rows,
+        gate.subarray(0, rows * width), radius, 0, rows);
+      const reused = applyGuardedGaussianBlurRegion(
+        rgb.subarray(0, rows * width * 3), width, rows,
+        gate.subarray(0, rows * width), radius, 0, rows, scratch);
+      expect(reused).toEqual(direct);
+    }
+  });
+
   test("stripe calculations agree with full image Gaussian", () => {
     const w = 13, h = 20, source = new Float32Array(w * h * 3);
     const gate = new Float32Array(w * h);
@@ -568,7 +587,7 @@ describe("STF Additional Blur memory optimizations", () => {
           else values[i] = i / 100;
         }
         for (const q of [0, 0.03, 0.5, 0.8, 0.97, 1, NaN]) {
-          for (const radius of [0, 1, 2, 4]) {
+          for (const radius of [0, 1, 2, 4, 16]) {
             const copy = values.slice();
             const expected = legacyDilate(values, width, height, q, radius);
             const actual = dilateStfSharpnessAbovePercentile(values, width, height, q, radius);

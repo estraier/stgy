@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-binned-nosmoothing-production-v22-20261130";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-worker-mean-v23-20261130";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -36,7 +36,7 @@ export type StfAdditionalBlurWorkerReadyResponse = {
 };
 export type StfAdditionalBlurWorkerAnalyzeStripeResponse = {
   type: "analyze-stripe-result"; requestId: number; y: number; height: number; groupCount: number;
-  linearBuffer: ArrayBuffer; fineGroupsBuffer: ArrayBuffer; coarseGroupsBuffer: ArrayBuffer;
+  linearBuffer: ArrayBuffer; fineBuffer: ArrayBuffer; coarseBuffer: ArrayBuffer; coarseSamplesBuffer: ArrayBuffer;
   restoreSampleY?: number; restoreSampleBuffer?: ArrayBuffer;
 };
 export type StfAdditionalBlurWorkerBrightnessSampleResponse = {
