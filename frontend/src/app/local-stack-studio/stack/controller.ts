@@ -539,11 +539,11 @@ function updateStfPostprocessOptionsVisibility() {
   const isStf = mergeMode.value === "stf";
   const postprocessActive = isStf && stfPostprocessMode.value !== "none";
   const shapingActive = postprocessActive;
-  const tuningVisible = postprocessActive && stfPostprocessTuneExpanded;
+  const tuningVisible = shapingActive && stfPostprocessTuneExpanded;
 
-  stfPostprocessPrimaryOptions.classList.toggle("hidden", !postprocessActive);
-  stfPostprocessPrimaryOptions.classList.toggle("flex", postprocessActive);
-  stfPostprocessTune.disabled = processingActive || !postprocessActive;
+  stfPostprocessPrimaryOptions.classList.toggle("hidden", !shapingActive);
+  stfPostprocessPrimaryOptions.classList.toggle("flex", shapingActive);
+  stfPostprocessTune.disabled = processingActive || !shapingActive;
   stfPostprocessTune.setAttribute("aria-expanded", String(tuningVisible));
   stfPostprocessTuneChevron.classList.toggle("rotate-180", tuningVisible);
   stfPostprocessTuningRow.classList.toggle("hidden", !tuningVisible);
@@ -900,7 +900,7 @@ listen(processButton, "click", async () => {
       // The aperture-dependent Additional Blur gate cannot be computed without
       // those values. Keep the real-only uniform merge and report the omission.
       const skippedGateFeatures = [
-        selectedPostprocessPlan.mode === "gate-blur" || selectedPostprocessPlan.mode === "gate-restore"
+        selectedPostprocessPlan.gateOnly
           ? "Gate preview" : null,
         selectedPostprocessPlan.blurEnabled && !selectedPostprocessPlan.gateOnly ? "Blur" : null,
         selectedPostprocessPlan.restoreEnabled ? "Restore" : null,
@@ -3439,7 +3439,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-postprocess-subject-area-v9-20261129");
+  workerUrl.searchParams.set("revision", "stf-binned-nosmoothing-production-v22-20261130");
   let pool = null;
   // Avoid writing temporary Sobel arrays to IndexedDB when a bounded amount
   // of RAM is enough; large images still spill to scratch storage as before.
@@ -3488,7 +3488,7 @@ async function mergeStfWithPostprocess(
         setProgress(`STF sampling RGB brightness ${completed}/${total}...`);
       });
       // Both fixed floors use the same RGB P50. Calculate it once instead of
-      // sorting the entire sample set twice after the tuning experiment.
+      // sorting the entire sample set twice.
       const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
       await p.configureRelativeChannelFloors(fineFloors, coarseFloors);
 

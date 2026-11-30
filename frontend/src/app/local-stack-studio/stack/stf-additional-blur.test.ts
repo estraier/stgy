@@ -11,8 +11,9 @@ import {
   normalizeStfLogRatioValue, buildStfLogRatioNormalizationPlan,
   buildStfSigmoidPlan, applyStfSigmoidGateInPlace,
   resolveStfAdditionalBlurRadius, applyStfGateExpansion, applyGuardedGaussianBlurRegion,
-  buildStfRelativeSharpnessMapAtScaleInto, buildStfRelativeFineSharpnessMapAtScaleInto,
+  buildStfRelativeCoarseSharpnessMapInto, buildStfRelativeFineSharpnessMapAtScaleInto,
   createStfSharpnessScratch,
+  STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
   buildStfFineGeometricMeanFromDerived, buildStfCoarseGeometricMeanFromDerived,
   dilateStfSharpnessAbovePercentile, resolveStfDilatedFineRadius,
 } from "./stf-additional-blur";
@@ -51,11 +52,26 @@ describe("STF production sharpness and protection gate", () => {
     }
     const floors: [number, number, number] = [0.02, 0.02, 0.02];
     const a = new Float32Array(w * h), b = new Float32Array(w * h);
-    buildStfRelativeSharpnessMapAtScaleInto(rgb, w, h, 1, a, createStfSharpnessScratch(w * h), floors);
+    buildStfRelativeCoarseSharpnessMapInto(rgb, w, h, a, floors);
     buildStfRelativeFineSharpnessMapAtScaleInto(rgb, w, h, 1, b,
       createStfSharpnessScratch(w * h), floors);
     expect(Array.from(a).some((v, i) => v !== b[i])).toBe(true);
   });
+  test("production denominator is fixed to 1MP with no Sobel pre-smoothing", () => {
+    expect(STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS).toBe(1_000_000);
+    expect(resolveStfDilatedFineRadius(5184, 3888)).toBe(3);
+    const width = 11, height = 9, samples = new Float32Array(width * height * 3);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const pixel = (y * width + x) * 3;
+      samples[pixel] = x * 0.04; samples[pixel + 1] = y * 0.05;
+      samples[pixel + 2] = x * y * 0.003;
+    }
+    const map = new Float32Array(width * height);
+    buildStfRelativeCoarseSharpnessMapInto(samples, width, height, map, [0.01, 0.01, 0.01]);
+    expect(Array.from(map).every((value) => Number.isFinite(value) && value >= 0)).toBe(true);
+    expect(map.some((value) => value > 0)).toBe(true);
+  });
+
   test("same F-number images share groups; invalid F numbers fail", () => {
     expect(sameStfFNumber(2, 2.0000001)).toBe(true);
     const groups = buildStfApertureGroups([4, 2, 2.0000001, 2.8]);
@@ -112,12 +128,12 @@ describe("STF production sharpness and protection gate", () => {
       input[pixel + 2] = 0.3;
     }
     const output = new Float32Array(w * h);
-    buildStfRelativeSharpnessMapAtScaleInto(input, w, h, 1, output, createStfSharpnessScratch(w * h), floors);
+    buildStfRelativeCoarseSharpnessMapInto(input, w, h, output, floors);
     expect(output[8 * w + 8]).toBeGreaterThan(0);
     expect(output[3 * w + 3]).toBeCloseTo(0, 5);
     // Raising red floor changes only red-relative Sobel, lowering its value.
     const less = new Float32Array(w * h);
-    buildStfRelativeSharpnessMapAtScaleInto(input, w, h, 1, less, createStfSharpnessScratch(w * h), [1, floors[1], floors[2]]);
+    buildStfRelativeCoarseSharpnessMapInto(input, w, h, less, [1, floors[1], floors[2]]);
     expect(less[8 * w + 8]).toBeLessThan(output[8 * w + 8]);
   });
   test("Gate RGB P50/64 uses the SAME real image/channel, not STF blend weights or other images", () => {
@@ -160,8 +176,8 @@ describe("STF production sharpness and protection gate", () => {
       linear[i + 2] = 0.3;
     }
     const a = new Float32Array(w * h), b = new Float32Array(w * h);
-    buildStfRelativeSharpnessMapAtScaleInto(linear, w, h, 1, a, createStfSharpnessScratch(w * h), floors[0]);
-    buildStfRelativeSharpnessMapAtScaleInto(linear, w, h, 1, b, createStfSharpnessScratch(w * h), floors[1]);
+    buildStfRelativeCoarseSharpnessMapInto(linear, w, h, a, floors[0]);
+    buildStfRelativeCoarseSharpnessMapInto(linear, w, h, b, floors[1]);
     expect(a[8 * w + 8]).toBeGreaterThan(b[8 * w + 8]);
   });
   test("separate Sobel brightness floors change only the selected scale", () => {
@@ -185,20 +201,17 @@ describe("STF production sharpness and protection gate", () => {
       input[i + 1] = 0.3;
       input[i + 2] = 0.3;
     }
-    const sobel = (scale: number, floors: [number, number, number]) => {
+    const sobel = (floors: [number, number, number]) => {
       const output = new Float32Array(w * h);
-      buildStfRelativeSharpnessMapAtScaleInto(input, w, h, scale, output,
-        createStfSharpnessScratch(w * h), floors);
+      buildStfRelativeCoarseSharpnessMapInto(input, w, h, output, floors);
       return output;
     };
-    const fineBase = sobel(1, baseline[0]);
-    const coarseBase = sobel(4, baseline[0]);
-    const fineChanged = sobel(1, fine[0]);
-    const coarseChanged = sobel(4, coarse[0]);
-    expect(fineChanged[16 * w + 16]).toBeLessThan(fineBase[16 * w + 16]);
-    expect(coarseChanged[16 * w + 16]).toBeGreaterThan(coarseBase[16 * w + 16]);
-    expect(sobel(1, baseline[0])).toEqual(fineBase);
-    expect(sobel(4, baseline[0])).toEqual(coarseBase);
+    const baselineResult = sobel(baseline[0]);
+    const fineFloorResult = sobel(fine[0]);
+    const coarseFloorResult = sobel(coarse[0]);
+    expect(fineFloorResult[16 * w + 16]).toBeLessThan(baselineResult[16 * w + 16]);
+    expect(coarseFloorResult[16 * w + 16]).toBeGreaterThan(baselineResult[16 * w + 16]);
+    expect(sobel(baseline[0])).toEqual(baselineResult);
   });
 
   test("real Gate cache key excludes W but invalidates alignment, tone, and aperture inputs", () => {
@@ -597,7 +610,7 @@ describe("STF official dilated fine sharpness", () => {
     expect(Array.from(buildStfCoarseGeometricMeanFromDerived(coarse, 2, weights))).toEqual([1, 2, 1, 1]);
     const dilated = dilateStfSharpnessAbovePercentile(fine, 2, 2, 0.8, 1);
     expect(Array.from(dilated)).toEqual([8, 8, 8, 8]);
-    expect(resolveStfDilatedFineRadius(5184, 3888)).toBe(5);
+    expect(resolveStfDilatedFineRadius(5184, 3888)).toBe(3);
     expect(resolveStfDilatedFineRadius(1, 1)).toBe(1);
   });
 });

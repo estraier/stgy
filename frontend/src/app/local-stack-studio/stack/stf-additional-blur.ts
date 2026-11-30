@@ -1,11 +1,12 @@
 import { applyUnitScaledSigmoid, createUnitScaledSigmoid } from "./scaled-sigmoid";
 
-// Official STF gate: P80-dilated 16MP Sobel^1.3 / (0.5MP Sobel + P50/64), P3/P97 normalized once.
+// Official STF gate: P80-dilated 16MP [1,2,1] Sobel^1.3 /
+// (1MP area-binned (no smoothing) Sobel + P50/64), P3/P97 normalized once.
 export const STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS = 16_000_000;
-export const STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS = 500_000;
+export const STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS = 1_000_000;
 export const STF_ADDITIONAL_BLUR_MAX_WORKERS = 4;
 export const STF_ADDITIONAL_BLUR_SAMPLE_LIMIT = 65_536;
-// Adopted fixed Sobel parameters after the tuning experiment.
+// Fixed STF RGB normalization and sharpness-ratio parameters.
 export const STF_FINE_BRIGHTNESS_P50_DIVISOR = 32;
 export const STF_COARSE_BRIGHTNESS_P50_DIVISOR = 128;
 export const STF_FINE_BRIGHTNESS_GAMMA = 0.9;
@@ -164,22 +165,38 @@ export function createStfSharpnessScratch(pixelCount: number): StfSharpnessScrat
   };
 }
 
-/** Legacy Sobel division used at the 0.5MP scale; no gamma branch per pixel. */
-export function buildStfRelativeSharpnessMapAtScaleInto(
-  linear: Float32Array, width: number, height: number, scale: number,
-  output: Float32Array, scratch: StfSharpnessScratch, floors: StfRelativeChannelFloors,
+/** Binned 1MP RGB has already been area-averaged. Apply the unit-step
+ * Sobel directly to each channel with no additional smoothing buffers. */
+export function buildStfRelativeCoarseSharpnessMapInto(
+  linear: Float32Array, width: number, height: number,
+  output: Float32Array, floors: StfRelativeChannelFloors,
 ): void {
   validateStfRelativeChannelFloors(floors);
-  buildStfSharpnessMapAtScaleInternal(linear, width, height, scale, output, scratch, floors, false);
+  const pixels = width * height;
+  if (linear.length !== pixels * 3 || output.length !== pixels) {
+    throw new Error("STF sharpness buffer geometry is invalid.");
+  }
+  const channelPixels = new Float32Array(pixels);
+  output.fill(0);
+  for (let channel = 0; channel < 3; channel++) {
+    for (let pixel = 0, i = channel; pixel < pixels; pixel++, i += 3) {
+      channelPixels[pixel] = linear[i];
+    }
+    accumulateSobelMagnitudeScaledInto(channelPixels, channelPixels, width, height, 1,
+      SHARPNESS_RGB_WEIGHTS[channel], output, floors[channel]);
+  }
+  for (let pixel = 0; pixel < pixels; pixel++) {
+    output[pixel] = Math.fround(Math.sqrt(Math.max(0, output[pixel])));
+  }
 }
 
-/** Adopted 16MP gamma=0.90 with a specialized hot loop. */
+/** Fixed 16MP [1,2,1] smoothing and gamma=0.90. */
 export function buildStfRelativeFineSharpnessMapAtScaleInto(
   linear: Float32Array, width: number, height: number, scale: number,
   output: Float32Array, scratch: StfSharpnessScratch, floors: StfRelativeChannelFloors,
 ): void {
   validateStfRelativeChannelFloors(floors);
-  buildStfSharpnessMapAtScaleInternal(linear, width, height, scale, output, scratch, floors, true);
+  buildStfFineSharpnessMapAtScaleInternal(linear, width, height, scale, output, scratch, floors);
 }
 
 export function deriveStfRelativeChannelFloorsFromSamples(
@@ -273,7 +290,9 @@ export function buildStfRealGateCacheKey(parts: {
   matrices: readonly (ArrayLike<number> | null)[];
   gains: ArrayLike<number>; scaledLogs: ArrayLike<number>; fNumbers: ArrayLike<number>;
 }): string {
-  return JSON.stringify(["stf-real-gate-f-bias-per-stop-v9",
+  return JSON.stringify(["stf-real-gate-area-binned-nosmooth-1mp-v11",
+    STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS,
+    STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
     STF_FINE_BRIGHTNESS_P50_DIVISOR,
     STF_COARSE_BRIGHTNESS_P50_DIVISOR,
     STF_SHARPNESS_RATIO_P50_DIVISOR,
@@ -286,10 +305,9 @@ export function buildStfRealGateCacheKey(parts: {
     Array.from(parts.gains), Array.from(parts.scaledLogs), Array.from(parts.fNumbers)]);
 }
 
-function buildStfSharpnessMapAtScaleInternal(
+function buildStfFineSharpnessMapAtScaleInternal(
   linear: Float32Array, width: number, height: number, scale: number,
   output: Float32Array, scratch: StfSharpnessScratch, floors: StfRelativeChannelFloors,
-  fineGamma: boolean,
 ): void {
   const pixels = width * height;
   if (linear.length !== pixels * 3 || output.length !== pixels ||
@@ -304,13 +322,8 @@ function buildStfSharpnessMapAtScaleInternal(
     binomialBlurVerticalScaledInto(scratch.b, width, height, scale, scratch.c);
     binomialBlurVerticalScaledInto(scratch.c, width, height, scale, scratch.a);
     binomialBlurHorizontalScaledInto(scratch.c, width, height, scale, scratch.b);
-    if (fineGamma) {
-      accumulateSobelMagnitudeScaledFineInto(scratch.a, scratch.b, width, height, scale,
-        SHARPNESS_RGB_WEIGHTS[channel], output, floors[channel]);
-    } else {
-      accumulateSobelMagnitudeScaledInto(scratch.a, scratch.b, width, height, scale,
-        SHARPNESS_RGB_WEIGHTS[channel], output, floors[channel]);
-    }
+    accumulateSobelMagnitudeScaledFineInto(scratch.a, scratch.b, width, height, scale,
+      SHARPNESS_RGB_WEIGHTS[channel], output, floors[channel]);
   }
   for (let pixel = 0; pixel < pixels; pixel++) output[pixel] = Math.fround(Math.sqrt(Math.max(0, output[pixel])));
 }
@@ -1018,6 +1031,7 @@ function binomialBlurHorizontalScaledInto(
   scale: number,
   output: Float32Array,
 ): void {
+  const normalization = 0.25;
   const wholeStep = Math.floor(scale);
   const fractionalStep = scale - wholeStep;
   for (let y = 0; y < height; y += 1) {
@@ -1026,7 +1040,7 @@ function binomialBlurHorizontalScaledInto(
       const left = sampleHorizontalScaled(source, row, width, x, -1, wholeStep, fractionalStep);
       const center = source[row + x] ?? 0;
       const right = sampleHorizontalScaled(source, row, width, x, 1, wholeStep, fractionalStep);
-      output[row + x] = (left + center * 2 + right) * 0.25;
+      output[row + x] = (left + center * 2 + right) * normalization;
     }
   }
 }
@@ -1038,6 +1052,7 @@ function binomialBlurVerticalScaledInto(
   scale: number,
   output: Float32Array,
 ): void {
+  const normalization = 0.25;
   const wholeStep = Math.floor(scale);
   const fractionalStep = scale - wholeStep;
   for (let y = 0; y < height; y += 1) {
@@ -1045,7 +1060,7 @@ function binomialBlurVerticalScaledInto(
       const top = sampleVerticalScaled(source, x, width, height, y, -1, wholeStep, fractionalStep);
       const center = source[y * width + x] ?? 0;
       const bottom = sampleVerticalScaled(source, x, width, height, y, 1, wholeStep, fractionalStep);
-      output[y * width + x] = (top + center * 2 + bottom) * 0.25;
+      output[y * width + x] = (top + center * 2 + bottom) * normalization;
     }
   }
 }

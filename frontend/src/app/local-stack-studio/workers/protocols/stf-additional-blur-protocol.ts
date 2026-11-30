@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-postprocess-subject-area-v9-20261129";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-binned-nosmoothing-production-v22-20261130";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";

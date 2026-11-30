@@ -356,8 +356,8 @@ export default function PageBody() {
                     <option value="restore-blur-weak">Restore+B(w)</option>
                     <option value="restore-blur-medium">Restore+B(m)</option>
                     <option value="restore-blur-strong">Restore+B(s)</option>
-                    <option value="gate-blur">Gate (Blur)</option>
-                    <option value="gate-restore">Gate (Restore)</option>
+                    <option value="gate-blur">Gate (blur)</option>
+                    <option value="gate-restore">Gate (restore)</option>
                   </select>
                 </label>
                 <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">

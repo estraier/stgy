@@ -3,11 +3,15 @@ import { applyStfToneMatchInPlace, buildStfToneMatchLut, type StfToneMatchLut } 
 import {
   STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS, STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS,
   applyGuardedGaussianBlurRegion, applyStfGateExpansion,
-  buildStfApertureGroups, buildStfRelativeSharpnessMapAtScaleInto, buildStfRelativeFineSharpnessMapAtScaleInto,
+  buildStfApertureGroups, buildStfRelativeFineSharpnessMapAtScaleInto,
   type StfPerImageChannelFloors, validateStfPerImageChannelFloors,
   createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale,
 } from "../stack/stf-additional-blur";
 import { WorkerCanonicalReader } from "../stack/worker-canonical-reader";
+import {
+  buildStfAreaBinnedCoarseSharpnessInto, createStfAreaBinGeometry, resolveStfAreaBinHalo,
+  type StfAreaBinGeometry,
+} from "../stack/stf-coarse-binning";
 import { sampleStfRestoreStripe, type StfRestoreSampleStripe } from "../stack/stf-restore-sampling";
 import { interpolateStfVolumeUnitRatioInPlace } from "../stack/stf-volume-closing";
 import { buildStfGraphCutMask } from "../stack/stf-graph-cut";
@@ -29,8 +33,9 @@ let toneMatchLuts: Array<StfToneMatchLut | null> | null = null;
 let imageGroupIndexes: Int32Array | null = null;
 let groupImageCounts: Int32Array | null = null;
 let fineScale = 1;
-let coarseScale = 1;
 let analysisHalo = 2;
+let fineAnalysisHalo = 2;
+let areaBinGeometry: StfAreaBinGeometry | null = null;
 let fineChannelFloors: StfPerImageChannelFloors | null = null;
 let coarseChannelFloors: StfPerImageChannelFloors | null = null;
 let restoreReferenceIndex = -1;
@@ -68,8 +73,10 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       imageGroupIndexes = groups.imageGroupIndexes;
       groupImageCounts = groups.groupImageCounts;
       fineScale = resolveStfSharpnessScale(reader.width, reader.height, STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS);
-      coarseScale = resolveStfSharpnessScale(reader.width, reader.height, STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS);
-      analysisHalo = resolveStfSharpnessHalo(Math.max(fineScale, coarseScale));
+      fineAnalysisHalo = resolveStfSharpnessHalo(fineScale);
+      areaBinGeometry = createStfAreaBinGeometry(reader.width, reader.height, STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS);
+      analysisHalo = Math.max(fineAnalysisHalo,
+        resolveStfAreaBinHalo(reader.width, reader.height, STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS));
       post({ type: "ready", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
         imageCount: reader.imageCount, width: reader.width, height: reader.height,
         analysisHalo, groupCount: groupImageCounts.length });
@@ -219,16 +226,22 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean):
   const regionEnd = Math.min(reader!.height, y + height + analysisHalo);
   const regionHeight = regionEnd - regionY;
   const coreOffsetY = y - regionY;
+  const fineRegionY = Math.max(0, y - fineAnalysisHalo);
+  const fineRegionEnd = Math.min(reader!.height, y + height + fineAnalysisHalo);
+  const fineRegionHeight = fineRegionEnd - fineRegionY;
+  const fineOffsetInRead = (fineRegionY - regionY) * width * 3;
+  const fineCoreOffsetY = y - fineRegionY;
   const corePixels = width * height;
-  const regionPixels = width * regionHeight;
+  const finePixels = width * fineRegionHeight;
   const groupCount = groupImageCounts!.length;
 
   const linearAccumulator = new Float32Array(includeSource ? corePixels * 3 : 0);
   const fineGroups = Array.from({ length: groupCount }, () => new Float32Array(corePixels));
   const coarseGroups = new Float32Array(corePixels * groupCount);
-  const fineMap = new Float32Array(regionPixels);
-  const coarseMap = new Float32Array(regionPixels);
-  const scratch = createStfSharpnessScratch(regionPixels);
+  // The full RGB read is shared. The 16MP Sobel only needs its own small
+  // halo; the binned 1MP Sobel keeps the larger source halo independently.
+  const fineMap = new Float32Array(finePixels);
+  const fineScratch = createStfSharpnessScratch(finePixels);
   let referenceSample: StfRestoreSampleStripe | null = null;
 
   for (let imageIndex = 0; imageIndex < reader!.imageCount; imageIndex += 1) {
@@ -256,20 +269,24 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean):
       }
     }
 
-    buildStfRelativeFineSharpnessMapAtScaleInto(linear, width, regionHeight, fineScale, fineMap, scratch,
-      fineChannelFloors![imageIndex]);
-    buildStfRelativeSharpnessMapAtScaleInto(linear, width, regionHeight, coarseScale, coarseMap, scratch, coarseChannelFloors![imageIndex]);
+    const fineLinear = linear.subarray(fineOffsetInRead, fineOffsetInRead + finePixels * 3);
+    buildStfRelativeFineSharpnessMapAtScaleInto(fineLinear, width, fineRegionHeight, fineScale, fineMap,
+      fineScratch, fineChannelFloors![imageIndex]);
     const group = imageGroupIndexes![imageIndex];
     const fineTarget = fineGroups[group];
     const coarseBase = group * corePixels;
+    // Integrate all contributing source pixels into the 1MP grid, then run
+    // unsmoothed Sobel and directly accumulate the resampled coarse map.
+    buildStfAreaBinnedCoarseSharpnessInto(linear, width, reader!.height, regionY,
+      STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
+      coarseGroups.subarray(coarseBase, coarseBase + corePixels),
+      coarseChannelFloors![imageIndex], areaBinGeometry!, y, true);
     for (let localY = 0; localY < height; localY += 1) {
-      const sourceStart = (coreOffsetY + localY) * width;
+      const fineStart = (fineCoreOffsetY + localY) * width;
       const targetStart = localY * width;
       for (let x = 0; x < width; x += 1) {
-        const sourcePixel = sourceStart + x;
         const targetPixel = targetStart + x;
-        fineTarget[targetPixel] += fineMap[sourcePixel];
-        coarseGroups[coarseBase + targetPixel] += coarseMap[sourcePixel];
+        fineTarget[targetPixel] += fineMap[fineStart + x];
       }
     }
   }

@@ -9,7 +9,6 @@ export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => 
 export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
 export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
 export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
-
 export type StfPostprocessOptions = {
   mode: StfPostprocessMode;
   subjectArea: number;
@@ -43,7 +42,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
   const gateOnly = options.mode === "gate-blur" || restoreGateOnly;
   const restoreEnabled = options.mode === "restore" || options.mode.startsWith("restore-blur-");
   // Restore without a suffix replaces the protected region but does not blur.
-  // Gate (Blur) previews the expanded mask, Gate (Restore) the feathered alpha.
+  // Gate (blur) previews the expanded mask, Gate (restore) the feathered alpha.
   const blurEnabled = options.mode.startsWith("blur-") || options.mode.startsWith("restore-blur-") ||
     options.mode === "gate-blur";
   const enabled = blurEnabled || restoreEnabled || gateOnly;
@@ -59,9 +58,11 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
     blurStrengthMultiplier, areaExponent, effectiveSubjectArea };
 }
 
-/** Gate (Blur) uses medium-strength expansion without a Gaussian source blur. */
+/** Gate (blur) uses medium-strength expansion without a Gaussian source blur. */
 export function resolveStfGateExpansionMultiplier(plan: StfPostprocessPlan): 1 | 2 | 3 {
-  if (!plan.enabled || plan.restoreGateOnly) throw new Error("STF gate expansion is disabled.");
+  if (!plan.enabled || plan.restoreGateOnly) {
+    throw new Error("STF gate expansion is disabled.");
+  }
   if (plan.gateOnly) return 2;
   if (plan.blurStrengthMultiplier === null) throw new Error("STF blur strength multiplier is missing.");
   return plan.blurStrengthMultiplier;

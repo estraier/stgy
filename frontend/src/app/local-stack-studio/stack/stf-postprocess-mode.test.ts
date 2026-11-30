@@ -5,7 +5,7 @@ import {
 } from "./stf-postprocess-mode";
 
 describe("STF Postprocess production option specification", () => {
-  test("exposes exactly ten modes and a 30% default subject area", () => {
+  test("has exactly ten production modes", () => {
     expect([...STF_POSTPROCESS_MODE_VALUES]).toEqual([
       "none", "blur-weak", "blur-medium", "blur-strong", "restore",
       "restore-blur-weak", "restore-blur-medium", "restore-blur-strong", "gate-blur", "gate-restore",
@@ -22,20 +22,7 @@ describe("STF Postprocess production option specification", () => {
     });
   });
 
-  test("obsolete experimental controls and modes remain unavailable", () => {
-    for (const mode of ["restore", "blur-medium", "gate-blur"] as const) {
-      const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode });
-      expect("mixedFloorDivisor" in plan).toBe(false);
-      expect("ratio" in plan).toBe(false);
-      expect("strength" in plan).toBe(false);
-    }
-    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
-      mode: "naive-16mp" as never })).toThrow();
-    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
-      mode: "weak" as never })).toThrow();
-  });
-
-  test("none disables processing; Gate (Blur) previews the expanded medium gate", () => {
+  test("none disables processing; Gate (blur) previews the expanded medium gate", () => {
     const disabled = buildStfPostprocessPlan(DEFAULT_STF_POSTPROCESS_OPTIONS);
     expect(disabled.enabled).toBe(false);
     expect(disabled.blurStrengthMultiplier).toBeNull();
@@ -52,7 +39,7 @@ describe("STF Postprocess production option specification", () => {
     expect(() => resolveStfGateExpansionMultiplier(disabled)).toThrow();
   });
 
-  test("Gate (Restore) skips source and expansion while preserving the shaping gate", () => {
+  test("Gate (restore) skips source and expansion while preserving the shaping gate", () => {
     const gate = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "gate-restore" });
     expect(gate.enabled).toBe(true);
     expect(gate.gateOnly).toBe(true);

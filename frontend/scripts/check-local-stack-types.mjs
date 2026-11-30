@@ -19,6 +19,7 @@ const strictFiles = [
   "src/app/local-stack-studio/workers/focus.worker.ts",
   "src/app/local-stack-studio/stack/worker-clients.ts",
   "src/app/local-stack-studio/stack/stf-additional-blur.ts",
+  "src/app/local-stack-studio/stack/stf-coarse-binning.ts",
   "src/app/local-stack-studio/stack/stf-postprocess-mode.ts",
   "src/app/local-stack-studio/stack/stf-volume-closing.ts",
   "src/app/local-stack-studio/stack/stf-graph-cut.ts",
