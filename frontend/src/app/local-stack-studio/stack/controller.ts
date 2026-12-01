@@ -411,6 +411,8 @@ let currentZoomViewUrl = null;
 let currentStackResultRevision = 0;
 let fullSizeRenderCache = null;
 let fullSizeRenderPending = null;
+let editRequestGeneration = 0;
+let downloadRequestGeneration = 0;
 let fullSizeSharedSourceCache = null;
 let fullSizeSharedClaheMapCache = new WeakMap();
 let previewClaheMapCache = null;
@@ -1056,6 +1058,10 @@ outputSize.disabled = true;
 
 function onInputFileSelection() {
   resetStfManualGateEditor();
+  // A new selection is a new owner, even if the filenames are identical.
+  // Do not leave the old preview, full-resolution buffers, zoom JPEG, or
+  // encoded-output metadata alive until the next Process click.
+  clearResult();
   const previousCanonicalSession = currentCanonicalSession;
   currentCanonicalSession = null;
   resetStfGateCache();
@@ -1482,6 +1488,11 @@ listen(processButton, "click", async () => {
 
 listen(editButton, "click", async () => {
   if (!currentStackResult) return;
+  const requestGeneration = ++editRequestGeneration;
+  const sourceResult = currentStackResult;
+  const sourceRevision = currentStackResultRevision;
+  const isCurrentEdit = () => requestGeneration === editRequestGeneration &&
+    currentStackResult === sourceResult && currentStackResultRevision === sourceRevision;
   clearError();
   if (!options.onEditRequest) {
     showError(new Error("The image editor is not available."));
@@ -1493,7 +1504,9 @@ listen(editButton, "click", async () => {
 
   try {
     await waitForBusyPaint();
+    if (!isCurrentEdit()) return;
     const cache = await ensureFullSizeRenderCache();
+    if (!isCurrentEdit()) return;
     const decodedImage = {
       colorSpace: "prophoto",
       transfer: "gamma20",
@@ -1513,7 +1526,8 @@ listen(editButton, "click", async () => {
       decodedImage,
       outputColorProfile: currentPreviewColorSpace === "display-p3" ? "display-p3" : "srgb",
       onApply: (editedImage) => {
-        if (finished) return;
+        // A late editor response must never resurrect another selection's result.
+        if (finished || !isCurrentEdit()) return;
         finished = true;
         try {
           if (
@@ -1548,31 +1562,38 @@ listen(editButton, "click", async () => {
         } catch (error) {
           showError(error);
         } finally {
-          editButton.disabled = !currentStackResult;
+          if (requestGeneration === editRequestGeneration) editButton.disabled = !currentStackResult;
         }
       },
       onCancel: () => {
-        if (finished) return;
+        if (finished || !isCurrentEdit()) return;
         finished = true;
         editButton.disabled = !currentStackResult;
       },
       onError: (message) => {
-        if (finished) return;
+        if (finished || !isCurrentEdit()) return;
         finished = true;
         editButton.disabled = !currentStackResult;
         showError(new Error(message));
       },
     });
-    setEditButtonBusy(false);
+    if (requestGeneration === editRequestGeneration) setEditButtonBusy(false);
   } catch (error) {
-    setEditButtonBusy(false);
-    editButton.disabled = !currentStackResult;
-    showError(error);
+    if (requestGeneration === editRequestGeneration && isCurrentEdit()) {
+      setEditButtonBusy(false);
+      editButton.disabled = !currentStackResult;
+      showError(error);
+    }
   }
 });
 
 listen(downloadButton, "click", async () => {
   if (!currentStackResult) return;
+  const requestGeneration = ++downloadRequestGeneration;
+  const sourceResult = currentStackResult;
+  const sourceRevision = currentStackResultRevision;
+  const isCurrentDownload = () => requestGeneration === downloadRequestGeneration &&
+    currentStackResult === sourceResult && currentStackResultRevision === sourceRevision;
   clearError();
   const previousText = downloadButtonLabel.textContent;
   downloadButton.disabled = true;
@@ -1591,8 +1612,10 @@ listen(downloadButton, "click", async () => {
 
   try {
     await waitForBusyPaint();
+    if (!isCurrentDownload()) return;
     const format = outputFormat.value;
     const cache = await ensureFullSizeRenderCache();
+    if (!isCurrentDownload()) return;
     const outputDimensions = getSelectedOutputDimensions(
       currentStackResult.width,
       currentStackResult.height,
@@ -1617,7 +1640,7 @@ listen(downloadButton, "click", async () => {
           cache.jpegBlob = jpegBlob;
         }
       }
-      downloadBlob(jpegBlob, buildOutputFileName(currentInputFiles, "jpeg"));
+      downloadBlob(jpegBlob, buildOutputFileName(currentInputFiles, "jpeg"), requestGeneration, sourceRevision);
       return;
     }
 
@@ -1632,7 +1655,7 @@ listen(downloadButton, "click", async () => {
         preferDeflate: true,
         metadata: currentOutputMetadata,
       });
-      downloadBlob(encoded.blob, buildOutputFileName(currentInputFiles, "tiff8"));
+      downloadBlob(encoded.blob, buildOutputFileName(currentInputFiles, "tiff8"), requestGeneration, sourceRevision);
       return;
     }
 
@@ -1652,6 +1675,7 @@ listen(downloadButton, "click", async () => {
         linearForTiff = decodeStoredGamma2ToLinear(sharpenedStored);
         downloadButtonLabel.textContent = "Encoding TIFF-16...";
         await waitForBusyPaint();
+        if (!isCurrentDownload()) return;
       }
       const encoded = await encodeFromLinearProPhoto({
         data: linearForTiff,
@@ -1662,7 +1686,7 @@ listen(downloadButton, "click", async () => {
         preferDeflate: true,
         metadata: currentOutputMetadata,
       });
-      downloadBlob(encoded.blob, buildOutputFileName(currentInputFiles, "tiff16"));
+      downloadBlob(encoded.blob, buildOutputFileName(currentInputFiles, "tiff16"), requestGeneration, sourceRevision);
       return;
     }
 
@@ -1684,15 +1708,17 @@ listen(downloadButton, "click", async () => {
       if (format === "jpeg" || format === "webp") {
         downloadButtonLabel.textContent = `Encoding ${format === "webp" ? "WebP" : "JPEG"}...`;
         await waitForBusyPaint();
+        if (!isCurrentDownload()) return;
         const blob = await canvasToImageBlob(canvas, format);
         const { attachWhitelistedMetadata } = await loadExifMetadataModule();
         const metadataBlob = await attachWhitelistedMetadata(blob, currentOutputMetadata);
-        downloadBlob(metadataBlob, buildOutputFileName(currentInputFiles, format));
+        downloadBlob(metadataBlob, buildOutputFileName(currentInputFiles, format), requestGeneration, sourceRevision);
         return;
       }
 
       downloadButtonLabel.textContent = "Encoding TIFF-8...";
       await waitForBusyPaint();
+      if (!isCurrentDownload()) return;
       const resizedLinear = canvasToLinearProPhoto(canvas, currentPreviewColorSpace);
       const encoded = await encodeFromLinearProPhoto({
         data: resizedLinear,
@@ -1703,28 +1729,31 @@ listen(downloadButton, "click", async () => {
         preferDeflate: true,
         metadata: currentOutputMetadata,
       });
-      downloadBlob(encoded.blob, buildOutputFileName(currentInputFiles, "tiff8"));
+      downloadBlob(encoded.blob, buildOutputFileName(currentInputFiles, "tiff8"), requestGeneration, sourceRevision);
       return;
     }
 
     throw new Error(`Unsupported output format: ${format}`);
   } catch (error) {
-    showError(error);
+    if (isCurrentDownload()) showError(error);
   } finally {
-    setDownloadButtonBusy(false);
-    downloadButton.disabled = false;
-    editButton.disabled = !currentStackResult;
-    outputFormat.disabled = false;
-    outputSize.disabled = !currentStackResult;
-    previewExposure.disabled = false;
-    previewShadow.disabled = false;
-    previewHighlight.disabled = false;
-    previewLogarithm.disabled = false;
-    previewSigmoid.disabled = false;
-    previewClahe.disabled = false;
-    previewVibrance.disabled = false;
-    previewSaturation.disabled = false;
-    downloadButtonLabel.textContent = previousText;
+    // The input selection/next Process owns the controls after invalidation.
+    if (isCurrentDownload()) {
+      setDownloadButtonBusy(false);
+      downloadButton.disabled = false;
+      editButton.disabled = !currentStackResult;
+      outputFormat.disabled = false;
+      outputSize.disabled = !currentStackResult;
+      previewExposure.disabled = false;
+      previewShadow.disabled = false;
+      previewHighlight.disabled = false;
+      previewLogarithm.disabled = false;
+      previewSigmoid.disabled = false;
+      previewClahe.disabled = false;
+      previewVibrance.disabled = false;
+      previewSaturation.disabled = false;
+      downloadButtonLabel.textContent = previousText;
+    }
   }
 });
 
@@ -1803,8 +1832,11 @@ function resetToneControl(name) {
 function schedulePreviewRender() {
   if (previewRenderScheduled) return;
   previewRenderScheduled = true;
+  const resultRevision = currentStackResultRevision;
   window.requestAnimationFrame(() => {
     previewRenderScheduled = false;
+    // A queued callback from the old selection must not repaint the new one.
+    if (resultRevision !== currentStackResultRevision) return;
     try {
       renderPreviewForCurrentTone();
     } catch (error) {
@@ -2168,8 +2200,9 @@ async function ensureFullSizeRenderCache() {
 
   const stackResult = currentStackResult;
   const resultRevision = currentStackResultRevision;
-  const promise = buildFullSizeRenderCache(stackResult, key, resultRevision);
-  fullSizeRenderPending = { key, promise };
+  const abortController = new AbortController();
+  const promise = buildFullSizeRenderCache(stackResult, key, resultRevision, abortController.signal);
+  fullSizeRenderPending = { key, promise, abortController };
   try {
     const cache = await promise;
     if (
@@ -2194,7 +2227,7 @@ async function ensureFullSizeRenderCache() {
   }
 }
 
-async function buildFullSizeRenderCache(stackResult, key, resultRevision) {
+async function buildFullSizeRenderCache(stackResult, key, resultRevision, signal) {
   const claheMap = getCurrentClaheMap();
   const finalRolloff = getCurrentFinalRolloff();
   const outputColorProfile = currentPreviewColorSpace;
@@ -2225,9 +2258,14 @@ async function buildFullSizeRenderCache(stackResult, key, resultRevision) {
         stackResult,
         resultRevision,
         options,
+        signal,
       );
-    } catch {}
+    } catch (error) {
+      // A cancelled old render must not fall back to a costly synchronous pass.
+      if (signal.aborted) throw error;
+    }
   }
+  if (signal.aborted) throw new Error("Full-size render invalidated.");
 
   if (!adjustedLinear) {
     const sourceLinear = decodeStoredGamma2ToLinear(stackResult.gamma2ProPhotoRgb16);
@@ -2258,7 +2296,7 @@ async function buildFullSizeRenderCache(stackResult, key, resultRevision) {
   };
 }
 
-async function renderFullSizeStackInWorkers(stackResult, resultRevision, options) {
+async function renderFullSizeStackInWorkers(stackResult, resultRevision, options, signal) {
   const width = stackResult.width;
   const height = stackResult.height;
   const sourceBuffer = getFullSizeSharedSourceBuffer(stackResult, resultRevision);
@@ -2295,7 +2333,7 @@ async function renderFullSizeStackInWorkers(stackResult, resultRevision, options
         rowStart,
         rowEnd,
         options: workerOptions,
-      });
+      }, signal);
     }));
     return new Float32Array(outputBuffer);
   } finally {
@@ -2303,19 +2341,31 @@ async function renderFullSizeStackInWorkers(stackResult, resultRevision, options
   }
 }
 
-function requestFullSizeRenderWorker(worker, message) {
+function requestFullSizeRenderWorker(worker, message, signal) {
   return new Promise((resolve, reject) => {
     const requestId = message.requestId;
+    const onAbort = () => {
+      cleanup();
+      reject(new Error("Full-size render invalidated."));
+    };
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
     worker.onmessage = (event) => {
       const response = event.data || {};
       if (response.requestId !== requestId) return;
       if (response.type === "error") {
+        cleanup();
         reject(new Error(response.message || "LSS full-size render worker failed."));
         return;
       }
-      if (response.type === "render-rows-complete") resolve(response);
+      if (response.type === "render-rows-complete") {
+        cleanup();
+        resolve(response);
+      }
     };
     worker.onerror = (event) => {
+      cleanup();
       reject(new Error(event.message || "LSS full-size render worker failed."));
     };
     worker.postMessage(message);
@@ -2357,6 +2407,9 @@ function getFullSizeSharedClaheMap(claheMap) {
 }
 
 function clearFullSizeRenderCache() {
+  // Cancel old Worker render requests, not just their cache slot. Otherwise
+  // they retain full-resolution source/output buffers until finishing.
+  fullSizeRenderPending?.abortController?.abort();
   fullSizeRenderCache = null;
   fullSizeRenderPending = null;
   fullSizeSharedSourceCache = null;
@@ -2465,21 +2518,29 @@ async function openZoomModalForPoint(normalizedX, normalizedY) {
     }
     currentZoomViewUrl = URL.createObjectURL(blob);
     await loadZoomImage(currentZoomViewUrl);
+    if (requestId !== zoomRenderRequestId) return;
     zoomLoading.classList.add("hidden");
     zoomScrollContainer.classList.remove("hidden");
     centerZoomOnPoint(normalizedX, normalizedY);
   } catch (error) {
-    if (requestId === zoomRenderRequestId) {
-      closeZoomModal();
-    }
+    if (requestId !== zoomRenderRequestId) return;
+    closeZoomModal();
     throw error;
   }
 }
 
+let cancelPendingZoomImageLoad = null;
 function loadZoomImage(url) {
   return new Promise((resolve, reject) => {
-    zoomImage.onload = () => resolve();
-    zoomImage.onerror = () => reject(new Error("Failed to render the full-size preview image."));
+    const finish = (callback) => {
+      cancelPendingZoomImageLoad = null;
+      zoomImage.onload = null;
+      zoomImage.onerror = null;
+      callback();
+    };
+    cancelPendingZoomImageLoad = () => finish(resolve);
+    zoomImage.onload = () => finish(resolve);
+    zoomImage.onerror = () => finish(() => reject(new Error("Failed to render the full-size preview image.")));
     zoomImage.src = url;
   });
 }
@@ -2542,6 +2603,7 @@ function closeZoomModal() {
 }
 
 function clearZoomView() {
+  cancelPendingZoomImageLoad?.();
   zoomImage.onload = null;
   zoomImage.onerror = null;
   zoomImage.removeAttribute("src");
@@ -2551,7 +2613,10 @@ function clearZoomView() {
   }
 }
 
-function downloadBlob(blob, fileName) {
+function downloadBlob(blob, fileName, requestGeneration = null, sourceRevision = null) {
+  // An asynchronous encoder can finish after the user selects another input.
+  if (requestGeneration !== null && requestGeneration !== downloadRequestGeneration) return;
+  if (sourceRevision !== null && sourceRevision !== currentStackResultRevision) return;
   if (currentInfoReport && currentStackResult) {
     const dimensions = getSelectedOutputDimensions(currentStackResult.width, currentStackResult.height);
     lastEncodedOutput = {
@@ -6273,6 +6338,7 @@ function setProcessing(processing) {
   stfReferenceFrame.disabled = processing;
   if (!processing) updateStfPostprocessOptionsVisibility();
   outputFormat.disabled = processing;
+  downloadButton.disabled = processing || !currentStackResult;
   outputSize.disabled = processing || !currentStackResult;
   previewExposure.disabled = processing || !currentStackResult;
   previewShadow.disabled = processing || !currentStackResult;
@@ -6294,6 +6360,13 @@ function setProgress(message) {
 }
 
 function clearResult() {
+  // Discard callbacks from an old Edit/Download while leaving the newly
+  // selected files and their Canonical session preparation untouched.
+  editRequestGeneration += 1;
+  downloadRequestGeneration += 1;
+  setEditButtonBusy(false);
+  setDownloadButtonBusy(false);
+  downloadButtonLabel.textContent = "Download";
   currentInfoReport = null;
   lastEncodedOutput = null;
   options.onInfoClear?.();
@@ -6334,6 +6407,7 @@ function clearResult() {
   previewVibrance.disabled = true;
   previewSaturation.disabled = true;
   editButton.disabled = true;
+  downloadButton.disabled = true;
   closeZoomModal();
   setResultPanelVisible(false);
 }
