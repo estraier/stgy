@@ -1,3 +1,8 @@
+import {
+  STF_SMART_BRUSH_VERSION, STF_SMART_TILE_SIZE,
+  STF_SMART_MAX_BYTES_PER_SESSION, type StfSmartCoverage,
+} from "./stf-smart-brush";
+
 /** User-authored, session-scoped protection strokes in output-image coordinates. */
 export type StfManualTool = "plus" | "minus" | "erase";
 export type StfManualPoint = Readonly<{ x: number; y: number }>;
@@ -5,7 +10,7 @@ export type StfManualStroke = Readonly<{
   tool: StfManualTool;
   radius: number; // fraction of full image diagonal
   points: readonly StfManualPoint[];
-}>;
+}> & ({ readonly kind?: "normal" } | { readonly kind: "smart"; readonly smart: StfSmartCoverage });
 
 export const STF_MANUAL_BRUSH_RADII = [0.001, 0.002, 0.005, 0.01, 0.02, 0.04, 0.08] as const;
 export const STF_MANUAL_DEFAULT_BRUSH_RADIUS = 0.02;
@@ -13,6 +18,7 @@ export const STF_MANUAL_DEFAULT_BRUSH_RADIUS = 0.02;
 export function validateStfManualStrokes(strokes: readonly StfManualStroke[]): void {
   if (!Array.isArray(strokes) || strokes.length > 10000) throw new Error("STF Manual gate strokes are invalid.");
   let pointCount = 0;
+  let smartBytes = 0;
   for (const stroke of strokes) {
     if (!stroke || !["plus", "minus", "erase"].includes(stroke.tool) ||
         !Number.isFinite(stroke.radius) || stroke.radius <= 0 || stroke.radius > 0.1 ||
@@ -26,6 +32,26 @@ export function validateStfManualStrokes(strokes: readonly StfManualStroke[]): v
           point.x < 0 || point.x > 1 || point.y < 0 || point.y > 1) {
         throw new Error("STF Manual gate point is outside the image.");
       }
+    }
+    if (stroke.kind === "smart") {
+      const { smart } = stroke;
+      if (stroke.tool === "erase" || !smart || smart.smartVersion !== STF_SMART_BRUSH_VERSION ||
+          !smart.referenceIdentity || !Number.isInteger(smart.width) || !Number.isInteger(smart.height) ||
+          smart.width < 1 || smart.height < 1 || smart.width * smart.height > 2_000_000 ||
+          !Array.isArray(smart.tiles)) throw new Error("Invalid STF Smart brush stroke.");
+      const used = new Set<string>();
+      for (const tile of smart.tiles) {
+        if (!Number.isInteger(tile.x) || !Number.isInteger(tile.y) || tile.x < 0 || tile.y < 0 ||
+            tile.x >= Math.ceil(smart.width / STF_SMART_TILE_SIZE) ||
+            tile.y >= Math.ceil(smart.height / STF_SMART_TILE_SIZE) ||
+            !(tile.coverage instanceof Uint8Array) || tile.coverage.length !== STF_SMART_TILE_SIZE ** 2 ||
+            used.has(`${tile.x}:${tile.y}`)) throw new Error("Invalid STF Smart brush coverage tile.");
+        used.add(`${tile.x}:${tile.y}`);
+        smartBytes += tile.coverage.byteLength;
+        if (smartBytes > STF_SMART_MAX_BYTES_PER_SESSION) throw new Error("STF Smart brush session memory limit exceeded.");
+      }
+    } else if (stroke.kind !== undefined && stroke.kind !== "normal") {
+      throw new Error("Invalid STF Manual gate stroke kind.");
     }
   }
 }
@@ -50,6 +76,10 @@ export function rasterizeStfManualGateStripe(
   output.fill(0.5);
   const diagonal = Math.hypot(width, fullHeight);
   for (const stroke of strokes) {
+    if (stroke.kind === "smart") {
+      rasterizeSmartStripe(stroke, output, width, fullHeight, yStart, stripeHeight);
+      continue;
+    }
     const radius = stroke.radius * diagonal;
     const ink = stroke.tool === "plus" ? 1 : stroke.tool === "minus" ? 0 : 0.5;
     // Use pixel-center coordinates for both source points and output pixels.
@@ -80,6 +110,54 @@ export function rasterizeStfManualGateStripe(
     }
   }
   return output;
+}
+
+/** Smart coverage is fixed at aligned preview resolution. Resample the same
+ * selected pixels at output pixel centers; never re-evaluate color here. */
+function rasterizeSmartStripe(
+  stroke: Extract<StfManualStroke, { kind: "smart" }>, output: Float32Array,
+  width: number, fullHeight: number, yStart: number, stripeHeight: number,
+): void {
+  const smart = stroke.smart;
+  const sourceTiles = new Map<number, Uint8Array>();
+  const stride = Math.ceil(smart.width / STF_SMART_TILE_SIZE);
+  let minTx = Infinity, maxTx = -Infinity, minTy = Infinity, maxTy = -Infinity;
+  for (const tile of smart.tiles) {
+    sourceTiles.set(tile.y * stride + tile.x, tile.coverage);
+    minTx = Math.min(minTx, tile.x); maxTx = Math.max(maxTx, tile.x);
+    minTy = Math.min(minTy, tile.y); maxTy = Math.max(maxTy, tile.y);
+  }
+  if (maxTx < minTx) return;
+  const left = Math.max(0, Math.floor(((minTx * 32 - 1) * width / smart.width) - 1));
+  const right = Math.min(width - 1, Math.ceil((((maxTx + 1) * 32 + 1) * width / smart.width) + 1));
+  const top = Math.max(yStart, Math.floor(((minTy * 32 - 1) * fullHeight / smart.height) - 1));
+  const bottom = Math.min(yStart + stripeHeight - 1,
+    Math.ceil((((maxTy + 1) * 32 + 1) * fullHeight / smart.height) + 1));
+  if (bottom < top || right < left) return;
+  const coverageAt = (x: number, y: number): number => {
+    if (x < 0 || x >= smart.width || y < 0 || y >= smart.height) return 0;
+    const tile = sourceTiles.get((y >> 5) * stride + (x >> 5));
+    return tile ? tile[(y & 31) * 32 + (x & 31)] / 255 : 0;
+  };
+  const ink = stroke.tool === "plus" ? 1 : 0;
+  for (let y = top; y <= bottom; y++) {
+    const sy = (y + 0.5) * smart.height / fullHeight - 0.5;
+    const iy = Math.floor(sy), fy = sy - iy;
+    for (let x = left; x <= right; x++) {
+      const sx = (x + 0.5) * smart.width / width - 0.5;
+      const ix = Math.floor(sx), fx = sx - ix;
+      const a = coverageAt(ix, iy) * (1 - fx) + coverageAt(ix + 1, iy) * fx;
+      const b = coverageAt(ix, iy + 1) * (1 - fx) + coverageAt(ix + 1, iy + 1) * fx;
+      const weight = a * (1 - fy) + b * fy;
+      if (weight > 0) {
+        const index = (y - yStart) * width + x;
+        // Smart's color confidence is an opacity over the *existing* mask.
+        // Replacing the pixel with neutral + ink*weight would erase a fully
+        // painted Normal stroke whenever Smart's confidence is weak.
+        output[index] = Math.fround(output[index] + (ink - output[index]) * weight);
+      }
+    }
+  }
 }
 
 /** Gaussian mask with replicated boundaries; compute in stripes to limit transient memory. */

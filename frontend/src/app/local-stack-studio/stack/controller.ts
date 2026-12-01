@@ -270,7 +270,7 @@ let manualGatePreparedSessionId: string | null = null;
 let manualGatePreparingGeneration = 0;
 const stfManualEditor = new StfManualGateEditor(
   stfManualOverlay, getElement("stf-manual-undo"), getElement("stf-manual-redo"),
-  getElement("stf-manual-clear"), getElement("stf-manual-radius-button"), getElement("stf-manual-radius"),
+  getElement("stf-manual-clear"), getElement("stf-manual-radius"), getElement("stf-manual-smart"),
   { plus: getElement("stf-manual-plus"), minus: getElement("stf-manual-minus"),
     erase: getElement("stf-manual-erase") },
   () => {
@@ -285,6 +285,10 @@ const stfManualEditor = new StfManualGateEditor(
       }
     }
   },
+  (message) => {
+    stfManualStatus.textContent = message;
+    stfManualStatus.classList.remove("hidden");
+  },
 );
 function resetStfManualGateEditor() {
   manualGatePreparingGeneration++;
@@ -294,6 +298,8 @@ function resetStfManualGateEditor() {
   manualGatePreparedSessionId = null;
   stfManualGate.value = "off";
   stfManualEditor.reset();
+  getElement("stf-manual-smart").checked = false;
+  getElement("stf-manual-smart").setAttribute("aria-checked", "false");
   stfManualBackground.width = stfManualBackground.height = 0;
   stfManualOverlay.width = stfManualOverlay.height = 0;
   stfManualCanvasContainer.classList.add("hidden");
@@ -645,11 +651,40 @@ function showStfManualPreviewImage(width, height, paint) {
   stfManualEditor.redraw();
 }
 
+function stfSmartAlignedGeometryIdentity(sessionId, createdAt, dataRevision, alignmentKey, width, height) {
+  return `${sessionId}:${JSON.stringify([
+    createdAt, dataRevision, alignmentKey, width, height, "smart-aligned-geometry-v1",
+  ])}`;
+}
+
 function showAlignedStfManualPreview(preview) {
   showStfManualPreviewImage(preview.width, preview.height, (ctx) => {
     ctx.putImageData(createColorManagedImageData(
       preview.rgba, preview.width, preview.height, preview.colorSpace), 0, 0);
   });
+  // Smart decisions use the exact color-managed pixels shown to the user.
+  // The quick, unaligned reference is deliberately never accepted.
+  const context = stfManualBackground.getContext("2d", { colorSpace: "srgb" });
+  if (!context || !manualGateAlignmentKey || !manualGatePreparedSessionId) return;
+  const identity = `${manualGatePreparedSessionId}:${JSON.stringify([
+    currentCanonicalSession?.createdAt, currentCanonicalSession?.dataRevision,
+    manualGateAlignmentKey, preview.width, preview.height, preview.colorSpace,
+    preview.referenceIndex, preview.gain, preview.scaledLog,
+    selectedStfReferenceRank(), "smart-reference-v1",
+  ])}`;
+  // A committed Smart stroke is a mask in aligned output coordinates. Its
+  // color sampling reference may change with Postprocess/Restore settings,
+  // but that does not change the already selected pixels. Only invalidate it
+  // when the Canonical session, alignment or preview geometry actually changes.
+  const geometryIdentity = stfSmartAlignedGeometryIdentity(
+    manualGatePreparedSessionId, currentCanonicalSession?.createdAt,
+    currentCanonicalSession?.dataRevision, manualGateAlignmentKey, preview.width, preview.height);
+  const discarded = stfManualEditor.setAlignedReference(
+    context.getImageData(0, 0, preview.width, preview.height), identity, geometryIdentity);
+  if (discarded) {
+    stfManualStatus.textContent = `${discarded} Smart brush stroke(s) discarded because the reference changed. Repaint them.`;
+    stfManualStatus.classList.remove("hidden");
+  }
 }
 
 /**
@@ -734,6 +769,7 @@ async function showQuickStfManualPreview(file, generation) {
 async function prepareStfManualEditorBackground() {
   const generation = ++manualGatePreparingGeneration;
   manualGateBackgroundPreparing = true;
+  stfManualEditor.clearAlignedReference();
   manualGateAlignmentKey = null;
   manualGatePreparedSessionId = null;
   manualGatePendingAlignedPreview = null;
@@ -759,7 +795,7 @@ async function prepareStfManualEditorBackground() {
       // Switching Edit -> Gamma/Dominant must not cancel the alignment
       // preparation: those modes still need the resulting alignment key.
       if (!isStfManualSessionCurrent(generation)) return;
-      if (quickReferenceFile && stfManualGate.value === "edit") {
+      if (quickReferenceFile && stfManualGate.value === "edit" && !stfManualEditor.isSet) {
         await showQuickStfManualPreview(quickReferenceFile, generation);
       }
     } catch {
@@ -781,7 +817,8 @@ async function prepareStfManualEditorBackground() {
     // If header-only EXIF was unavailable (or differs from full metadata),
     // display the actual reference before the expensive Canonical/alignment
     // work starts. The aligned version will replace its background later.
-    if (files[index] !== quickReferenceFile && isStfManualPreviewCurrent(generation)) {
+    if (files[index] !== quickReferenceFile && isStfManualPreviewCurrent(generation) &&
+        !stfManualEditor.isSet) {
       await showQuickStfManualPreview(files[index], generation);
     }
     if (!isStfManualSessionCurrent(generation)) return;
@@ -992,7 +1029,10 @@ listen(mergeMode, "change", () => {
   }
   updateMergeOptionsVisibility();
 });
+let previousStfManualRestoreReferenceMode = isStfRestoreModeSelected();
 listen(stfPostprocessMode, "change", () => {
+  const restoreReferenceChanged = previousStfManualRestoreReferenceMode !== isStfRestoreModeSelected();
+  previousStfManualRestoreReferenceMode = isStfRestoreModeSelected();
   if (stfPostprocessMode.value === "none") {
     manualGatePreparingGeneration++;
     manualGateBackgroundPreparing = false;
@@ -1000,7 +1040,11 @@ listen(stfPostprocessMode, "change", () => {
     if (!processingActive) processButton.disabled = false;
   }
   updateStfPostprocessOptionsVisibility();
-  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none") {
+  // Ordinary Postprocess changes only affect downstream processing. Do not
+  // rebuild the aligned editor background (or discard its strokes) for them.
+  // Only a change of the actual Restore display reference needs new colors.
+  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" &&
+      (restoreReferenceChanged || (!manualGateAlignmentKey && !manualGateBackgroundPreparing))) {
     void prepareStfManualEditorBackground();
   }
 });
@@ -1027,7 +1071,12 @@ listen(stfManualGate, "change", () => {
   }
 });
 listen(stfReferenceFrame, "change", () => {
-  if (stfManualGate.value === "edit") void prepareStfManualEditorBackground();
+  // The reference photograph supplies the colors for FUTURE strokes. Existing
+  // Smart strokes already contain their committed coverage in the unchanged
+  // aligned output coordinates, and must not be discarded here.
+  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none") {
+    void prepareStfManualEditorBackground();
+  }
 });
 listen(alignmentMode, "change", () => {
   // Reject an old transform even when the user has already left Edit for
@@ -1379,6 +1428,14 @@ listen(processButton, "click", async () => {
     }
     if (effectiveMergeMode === "stf" && effectivePostprocessPlan.enabled &&
         effectivePostprocessPlan.manualGateProcessMode !== "off") {
+      const expectedSmartGeometry = manualGateAlignmentKey &&
+        manualGatePreparedSessionId === currentCanonicalSession.id &&
+        stfManualOverlay.width > 0 && stfManualOverlay.height > 0
+        ? stfSmartAlignedGeometryIdentity(currentCanonicalSession.id,
+            currentCanonicalSession.createdAt, currentCanonicalSession.dataRevision,
+            manualGateAlignmentKey, stfManualOverlay.width, stfManualOverlay.height)
+        : null;
+      stfManualEditor.assertSmartReference(currentCanonicalSession.id, expectedSmartGeometry);
       mergePlan.stfManualGate = { strokes: stfManualEditor.getStrokes(),
         version: manualGateVersion, alignmentKey: manualGateAlignmentKey,
         sessionId: manualGatePreparedSessionId };
@@ -3567,6 +3624,8 @@ async function alignAndMergeFilesWithOpenCv(
       }
       return { width: previewWidth, height: previewHeight, rgba,
         colorSpace: outputColorSpace,
+        referenceIndex: editorReferenceIndex,
+        gain: mergePlan.gains[editorReferenceIndex], scaledLog: mergePlan.scaledLogs[editorReferenceIndex],
         alignmentKey: buildStfAlignmentCacheKey({ sessionId: canonicalSession.id,
           dataRevision: canonicalSession.dataRevision, width, height, alignmentPlan, matrices }) };
     }

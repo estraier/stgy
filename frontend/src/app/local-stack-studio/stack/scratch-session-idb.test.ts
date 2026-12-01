@@ -73,12 +73,33 @@ function withScratchIndexedDb() {
                 else for (const entry of [...store.keys()]) if (inRange(entry, key)) store.delete(entry);
               });
             },
+            // A key-only cursor has no value and rejects delete() with
+            // InvalidStateError. The old fake allowed it, masking the bug.
             openKeyCursor(range?: { lower: string; upper: string }) {
               if (name === "tiles") keyCursorCount++;
               const keys = [...store.keys()].filter((key) => inRange(key, range));
               let index = 0;
               const req = { result: null as null | {
-                primaryKey: string; value?: unknown; delete: () => void; continue: () => void;
+                primaryKey: string; delete: () => never; continue: () => void;
+              },
+                onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+              const next = () => schedule(() => {
+                const key = keys[index++];
+                req.result = key === undefined ? null : {
+                  primaryKey: key,
+                  delete: () => { throw new DOMException("The cursor is a key cursor", "InvalidStateError"); },
+                  continue: next,
+                };
+                req.onsuccess?.();
+              });
+              next();
+              return req;
+            },
+            openCursor(range?: { lower: string; upper: string }) {
+              const keys = [...store.keys()].filter((key) => inRange(key, range));
+              let index = 0;
+              const req = { result: null as null | {
+                primaryKey: string; value: unknown; delete: () => void; continue: () => void;
               }, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
               const next = () => schedule(() => {
                 const key = keys[index++];
@@ -91,9 +112,6 @@ function withScratchIndexedDb() {
               });
               next();
               return req;
-            },
-            openCursor(range?: { lower: string; upper: string }) {
-              return this.openKeyCursor(range);
             },
           };
         },

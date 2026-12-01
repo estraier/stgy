@@ -513,13 +513,18 @@ export default function PageBody() {
                 <button id="stf-manual-plus" type="button" title="Protect (+)" aria-label="Protect (+)" className="rounded border border-red-300 bg-red-50 px-3 py-1 text-red-700">＋</button>
                 <button id="stf-manual-minus" type="button" title="Unprotect (-)" aria-label="Unprotect (-)" className="rounded border border-blue-300 bg-blue-50 px-3 py-1 text-blue-700">－</button>
                 <button id="stf-manual-erase" type="button" title="Erase strokes" aria-label="Erase strokes" className="inline-flex items-center justify-center rounded border border-gray-300 px-2 py-1 text-gray-800"><Eraser size={20} strokeWidth={2} aria-hidden="true" /></button>
-                <button id="stf-manual-radius-button" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm">Radius 2%</button>
-                <select id="stf-manual-radius" aria-label="Brush radius" defaultValue="0.02" className="hidden rounded border border-gray-300 bg-white px-2 py-1 text-sm">
-                  <option value="0.001">0.1%</option><option value="0.002">0.2%</option>
-                  <option value="0.005">0.5%</option><option value="0.01">1%</option>
-                  <option value="0.02">2%</option><option value="0.04">4%</option>
-                  <option value="0.08">8%</option>
+                <select id="stf-manual-radius" aria-label="Brush radius" defaultValue="0.02" className="rounded border border-gray-300 bg-white px-2 py-1 text-sm">
+                  <option value="0.001">R 0.1%</option><option value="0.002">R 0.2%</option>
+                  <option value="0.005">R 0.5%</option><option value="0.01">R 1%</option>
+                  <option value="0.02">R 2%</option><option value="0.04">R 4%</option>
+                  <option value="0.08">R 8%</option>
                 </select>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded px-1 py-1 text-sm text-gray-800" title="Color-aware Smart brush for the red/blue pens">
+                  <input id="stf-manual-smart" type="checkbox" role="switch" aria-label="Smart brush" aria-checked="false" defaultChecked={false}
+                    className="peer sr-only" />
+                  <span aria-hidden="true" className="relative h-5 w-9 rounded-full bg-gray-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-blue-600 peer-disabled:opacity-40 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow after:transition-transform after:content-[''] peer-checked:after:translate-x-4" />
+                  Smart
+                </label>
                 <button id="stf-manual-undo" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm disabled:opacity-40">Undo</button>
                 <button id="stf-manual-redo" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm disabled:opacity-40">Redo</button>
                 <button id="stf-manual-clear" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm disabled:opacity-40">Clear all</button>

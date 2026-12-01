@@ -60,13 +60,16 @@ export async function deleteStackScratchCanonicalSession(sessionId: string): Pro
       const tx = db.transaction([STACK_SCRATCH_STORE, REMOVED_SESSION_STORE], "readwrite");
       tx.objectStore(REMOVED_SESSION_STORE).put({ sessionId, deletedAt: Date.now() });
       let removed = 0;
-      const request = tx.objectStore(STACK_SCRATCH_STORE).openKeyCursor(
+      const tiles = tx.objectStore(STACK_SCRATCH_STORE);
+      const request = tiles.openKeyCursor(
         IDBKeyRange.bound(TIMED_SCRATCH_PREFIX, `${TIMED_SCRATCH_PREFIX}\uffff`));
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return;
         if (stackScratchKeyBelongsToCanonicalSession(cursor.primaryKey, sessionId)) {
-          cursor.delete();
+          // IDBKeyCursor rejects delete() with InvalidStateError; remove by key using
+          // the store in the same readwrite transaction, without loading tiles.
+          tiles.delete(cursor.primaryKey);
           removed++;
         }
         cursor.continue();

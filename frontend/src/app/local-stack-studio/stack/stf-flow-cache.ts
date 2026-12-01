@@ -319,7 +319,9 @@ async function removeStfFlowRecords(predicate: (entry: FlowMetadata) => boolean)
             const pair = pairKeys.result;
             if (!pair) return;
             if (!retainedKeys.has(pair.primaryKey)) {
-              pair.delete();
+              // A key-only cursor rejects delete(); keep the
+              // large Flow arrays unread and delete via the same object store.
+              flows.delete(pair.primaryKey);
               removed++;
             }
             pair.continue();

@@ -73,7 +73,7 @@ function useMemoryIndexedDb(legacyVersion: 0 | 1 | 2 = 0, rejectDurabilityOption
               (id >= range.lower && id <= range.upper));
             let i = 0;
             const request = { result: null as null | {
-              primaryKey: string; value?: unknown; continue: () => void; delete: () => void;
+              primaryKey: string; value?: unknown; continue: () => void; delete?: () => void;
             }, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
             const next = () => schedule(() => {
               const key = keys[i++];
@@ -81,7 +81,11 @@ function useMemoryIndexedDb(legacyVersion: 0 | 1 | 2 = 0, rejectDurabilityOption
                 primaryKey: key,
                 ...(keysOnly ? {} : { value: cloneStoredValue(store.get(key)) }),
                 continue: () => next(),
-                delete: () => schedule(() => store.delete(key)),
+                // Key cursors throw InvalidStateError on delete(), unlike
+                // value cursors. This models the actual browser failure.
+                delete: keysOnly
+                  ? () => { throw new DOMException("The cursor is a key cursor", "InvalidStateError"); }
+                  : () => schedule(() => store.delete(key)),
               };
               request.onsuccess?.();
             });
