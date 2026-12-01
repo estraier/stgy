@@ -3,12 +3,25 @@ import {
   CANONICAL_NEGATIVE_EXCURSION_TOLERANCE,
   CANONICAL_UPPER_ROUNDING_TOLERANCE,
   CanonicalChunkCache,
+  canonicalFilesSignature,
   normalizeCanonicalLinearSample,
   readCanonicalLinearRows,
   readCanonicalLinearRowsLowMemory,
   type CanonicalReadableSession,
   type CanonicalImageRecord,
 } from "./canonical-source";
+
+test("Canonical signature keeps the same File but separates different bytes with identical metadata", () => {
+  const first = new File(["AAAA"], "same.tif", { type: "image/tiff", lastModified: 100 });
+  const other = new File(["BBBB"], "same.tif", { type: "image/tiff", lastModified: 100 });
+  expect(canonicalFilesSignature([first])).toBe(canonicalFilesSignature([first]));
+  expect(canonicalFilesSignature([other])).not.toBe(canonicalFilesSignature([first]));
+  const info = { width: 100, height: 100, isRaw: true, exposureScalar: 0.5 };
+  const keyed = canonicalFilesSignature([first], [info]);
+  expect(canonicalFilesSignature([first], [info])).toBe(keyed);
+  expect(canonicalFilesSignature([first], [{ ...info, exposureScalar: 0.6 }])).not.toBe(keyed);
+  expect(canonicalFilesSignature([first], [{ ...info, width: 101 }])).not.toBe(keyed);
+});
 
 describe("CanonicalChunkCache", () => {
   test("evicts least recently used chunks to stay within its byte limit", () => {

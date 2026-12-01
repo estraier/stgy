@@ -176,7 +176,9 @@ function storeFlow(
     // a late Worker cannot recreate an already deleted session's Flow.
     const check = tx.objectStore(REMOVED_SESSION_STORE).get(record.sessionId);
     check.onsuccess = () => {
-      if (check.result) {
+      // Recheck expiry inside the transaction. A Worker may have passed the
+      // initial age check before a concurrent new-session sweep began.
+      if (record.createdAt <= Date.now() - SESSION_RETENTION_MS || check.result) {
         if (diagnostics) diagnostics.status = "session-deleted";
         return;
       }
@@ -303,16 +305,43 @@ async function removeStfFlowRecords(predicate: (entry: FlowMetadata) => boolean)
         cursor.continue();
       };
       let removed = 0;
+      // Metadata is small; scanning Flow VALUES would clone tens of megabytes
+      // per pair. Instead collect surviving metadata keys and compare them to
+      // the pair store's key-only cursor. Orphaned pairs have no trustworthy
+      // creation timestamp, so discard them regardless of age.
+      const retainedKeys = new Set<IDBValidKey>();
       const request = metadata.openCursor();
       request.onsuccess = () => {
         const cursor = request.result;
-        if (!cursor) return;
+        if (!cursor) {
+          const pairKeys = flows.openKeyCursor();
+          pairKeys.onsuccess = () => {
+            const pair = pairKeys.result;
+            if (!pair) return;
+            if (!retainedKeys.has(pair.primaryKey)) {
+              pair.delete();
+              removed++;
+            }
+            pair.continue();
+          };
+          pairKeys.onerror = () => reject(pairKeys.error);
+          return;
+        }
         const entry = cursor.value as FlowMetadata;
-        if (predicate(entry)) {
-          flows.delete(entry.key);
-          deleted.put({ sessionId: entry.sessionId, deletedAt: Date.now() });
+        const owned = typeof entry.sessionId === "string" && entry.sessionId &&
+          entry.key === cursor.primaryKey &&
+          entry.key.startsWith(`[${JSON.stringify(entry.sessionId)},`);
+        const expired = predicate(entry);
+        if (expired || !owned) {
+          // Keep the removal serialized with late writes and session deletion.
+          // A malformed metadata record must not tombstone a different owner.
+          if (owned && expired && Number.isSafeInteger(entry.createdAt)) {
+            deleted.put({ sessionId: entry.sessionId, deletedAt: Date.now() });
+          }
           cursor.delete();
-          removed++;
+          // The pair will be removed by openKeyCursor below.
+        } else {
+          retainedKeys.add(cursor.primaryKey);
         }
         cursor.continue();
       };

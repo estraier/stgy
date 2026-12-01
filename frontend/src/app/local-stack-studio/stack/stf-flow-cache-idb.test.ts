@@ -29,7 +29,8 @@ function useMemoryIndexedDb(legacyVersion: 0 | 1 | 2 = 0, rejectDurabilityOption
     tables.set("metadata", new Map([["old-content-address", { key: "old-content-address" }]]));
   }
   let upgraded = false;
-  const stats = { getAllCalls: 0, cursorCalls: 0, commits: 0,
+  const stats = { getAllCalls: 0, cursorCalls: 0, pairValueCursorCalls: 0, pairKeyCursorCalls: 0,
+    commits: 0,
     transactionDurabilities: [] as string[] };
   const database = {
     get objectStoreNames() { return { contains: (name: string) => tables.has(name) }; },
@@ -62,6 +63,31 @@ function useMemoryIndexedDb(legacyVersion: 0 | 1 | 2 = 0, rejectDurabilityOption
               }
             });
           };
+          const makeCursor = (range?: { lower: string; upper: string }, keysOnly = false) => {
+            stats.cursorCalls++;
+            if (name === "pairs") {
+              if (keysOnly) stats.pairKeyCursorCalls++;
+              else stats.pairValueCursorCalls++;
+            }
+            const keys = [...store.keys()].filter((id) => !range ||
+              (id >= range.lower && id <= range.upper));
+            let i = 0;
+            const request = { result: null as null | {
+              primaryKey: string; value?: unknown; continue: () => void; delete: () => void;
+            }, onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
+            const next = () => schedule(() => {
+              const key = keys[i++];
+              request.result = key === undefined ? null : {
+                primaryKey: key,
+                ...(keysOnly ? {} : { value: cloneStoredValue(store.get(key)) }),
+                continue: () => next(),
+                delete: () => schedule(() => store.delete(key)),
+              };
+              request.onsuccess?.();
+            });
+            next();
+            return request;
+          };
           return {
             getAll() {
               stats.getAllCalls++;
@@ -91,22 +117,10 @@ function useMemoryIndexedDb(legacyVersion: 0 | 1 | 2 = 0, rejectDurabilityOption
               });
             },
             openCursor(range?: { lower: string; upper: string }) {
-              stats.cursorCalls++;
-              const keys = [...store.keys()].filter((id) => !range ||
-                (id >= range.lower && id <= range.upper));
-              let i = 0;
-              const request = { result: null as null | { value: unknown; continue: () => void; delete: () => void },
-                onsuccess: null as null | (() => void), onerror: null as null | (() => void) };
-              const next = () => schedule(() => {
-                const key = keys[i++];
-                request.result = key === undefined ? null : {
-                  value: cloneStoredValue(store.get(key)), continue: () => next(),
-                  delete: () => schedule(() => store.delete(key)),
-                };
-                request.onsuccess?.();
-              });
-              next();
-              return request;
+              return makeCursor(range, false);
+            },
+            openKeyCursor(range?: { lower: string; upper: string }) {
+              return makeCursor(range, true);
             },
           };
         },
@@ -196,6 +210,47 @@ test("session deletion also removes a Flow record without metadata", async () =>
     expect(await deleteStfFlowSession("orphan")).toBe(0);
     expect(fake.tables.get("pairs")?.size).toBe(0);
   } finally { fake.restore(); }
+});
+
+test("expiration sweeps orphan Flow pairs without reading large vector values", async () => {
+  const fake = useMemoryIndexedDb();
+  try {
+    const now = Date.now();
+    const vectors = new Float32Array(8);
+    const orphan = stfFlowSessionKey("orphan", 0, 1, "align", 2, 2)!;
+    const live = stfFlowSessionKey("live", 0, 1, "align", 2, 2)!;
+    expect(await writeStfCachedFlow("orphan", orphan, now - 1000, 2, 2, vectors, vectors)).toBe(true);
+    expect(await writeStfCachedFlow("live", live, now, 2, 2, vectors, vectors)).toBe(true);
+    fake.tables.get("metadata")!.delete(orphan); // interrupted/corrupt metadata
+    expect(await purgeExpiredStfFlowSessions(now - 500)).toBe(1);
+    expect(fake.tables.get("pairs")?.has(orphan)).toBe(false);
+    expect(await readStfCachedFlow("live", live, 2, 2)).not.toBeNull();
+    expect(fake.stats.getAllCalls).toBe(0);
+    expect(fake.stats.pairValueCursorCalls).toBe(0);
+    expect(fake.stats.pairKeyCursorCalls).toBe(1);
+  } finally { fake.restore(); }
+});
+
+test("Flow write rechecks session age after asynchronous IndexedDB open", async () => {
+  const fake = useMemoryIndexedDb();
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    const createdAt = now - 1_800_000 + 1;
+    const key = stfFlowSessionKey("just-expired", 0, 1, "align", 2, 2)!;
+    const flow = new Float32Array(8);
+    const diagnostics: StfFlowCacheWriteDiagnostics = {};
+    const pending = writeStfCachedFlow("just-expired", key, createdAt, 2, 2,
+      flow, flow, diagnostics);
+    now += 2; // Expired after the initial check, before transaction admission.
+    expect(await pending).toBe(false);
+    expect(diagnostics.status).toBe("session-deleted");
+    expect(fake.tables.get("pairs")?.size).toBe(0);
+  } finally {
+    Date.now = originalNow;
+    fake.restore();
+  }
 });
 
 test("late Flow writes cannot resurrect a deleted session", async () => {

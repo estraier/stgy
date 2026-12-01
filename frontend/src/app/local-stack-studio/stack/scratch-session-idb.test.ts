@@ -2,6 +2,10 @@ import {
   createStackScratchSessionId, deleteStackScratchCanonicalSession, getStackScratchBuffers,
   openStackScratchDb, purgeExpiredStackScratchSessions, putStackScratchBuffer,
 } from "./scratch";
+import {
+  evictStfRawRatioSession, expireStfRawRatioPending, persistStfRawRatio,
+  restoreStfRawRatio, stfRawRatioStorageKey, validateStfRawRatio,
+} from "./stf-raw-ratio-cache";
 
 /** Realistic key-only cursor and key-range IndexedDB stub. It never loads any
  * scratch buffer when sweeping sessions, and preserves records of other tabs. */
@@ -139,6 +143,25 @@ test("scratch is owned by Canonical session and immediate deletion does not touc
   } finally { fake.restore(); }
 });
 
+test("scratch writes started before expiry cannot repopulate a swept session", async () => {
+  const fake = withScratchIndexedDb();
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    const key = `${createStackScratchSessionId("old-owner", now - 1_800_000 + 1)}:f`;
+    const db = await openStackScratchDb();
+    const pending = putStackScratchBuffer(db, key, new ArrayBuffer(4));
+    now += 2;
+    await expect(pending).rejects.toThrow();
+    expect(fake.records.size).toBe(0);
+    db.close();
+  } finally {
+    Date.now = originalNow;
+    fake.restore();
+  }
+});
+
 test("global expiry removes scratch by parent session creation time, not scratch job time", async () => {
   const fake = withScratchIndexedDb();
   try {
@@ -154,4 +177,68 @@ test("global expiry removes scratch by parent session creation time, not scratch
     expect(fake.bufferReadCount).toBe(0);
     db.close();
   } finally { fake.restore(); }
+});
+
+
+test("STF raw Sobel ratio survives Process cycles in session-owned IndexedDB", async () => {
+  const fake = withScratchIndexedDb();
+  try {
+    const sessionCreatedAt = Date.now();
+    const identity = { sessionId: "stf-input-a", sessionCreatedAt,
+      analysisKey: "align-and-tone-v1", width: 2, height: 2 };
+    const otherKey = { ...identity, analysisKey: "alignment-changed" };
+    expect(stfRawRatioStorageKey(identity)).not.toBe(stfRawRatioStorageKey(otherKey));
+    expect(await restoreStfRawRatio(identity)).toBeNull();
+    const values = new Float32Array([0, 0.25, 0.5, 1]);
+    const pending = persistStfRawRatio(identity, values);
+    // A second Process waits for the in-flight IndexedDB transaction instead
+    // of launching another expensive Sobel pass.
+    expect(await restoreStfRawRatio(identity)).toEqual(values);
+    // The in-flight write provides the validated buffer; no redundant tiles
+    // read is needed (the first read above intentionally misses the cache).
+    expect(fake.bufferReadCount).toBe(1);
+    expect(await pending).toBe(true);
+    expect(fake.records.size).toBe(1);
+    // After the pending entry is released, a new Process must still be able
+    // to reopen the committed cache through IndexedDB.
+    expect(await restoreStfRawRatio(identity)).toEqual(values);
+    expect(await restoreStfRawRatio(otherKey)).toBeNull();
+    expect(await deleteStackScratchCanonicalSession(identity.sessionId)).toBe(1);
+    const readsBeforeDeletedLookup = fake.bufferReadCount;
+    expect(await restoreStfRawRatio(identity)).toBeNull();
+    expect(fake.bufferReadCount).toBe(readsBeforeDeletedLookup); // no large read for deleted owner
+    expect(await persistStfRawRatio(identity, values)).toBe(false); // tombstone
+  } finally { fake.restore(); }
+});
+
+test("in-flight Sobel buffers are dropped on session deletion without affecting another session", async () => {
+  const fake = withScratchIndexedDb();
+  try {
+    const sessionCreatedAt = Date.now();
+    const a = { sessionId: "evicted-a", sessionCreatedAt, analysisKey: "same", width: 2, height: 2 };
+    const b = { ...a, sessionId: "untouched-b" };
+    const values = new Float32Array([0, 0.25, 0.5, 1]);
+    const first = persistStfRawRatio(a, values);
+    const second = persistStfRawRatio(b, values);
+    evictStfRawRatioSession(a.sessionId); // Invoked synchronously by deleteLssSession
+    expect(await restoreStfRawRatio(a)).toBeNull();
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    await deleteStackScratchCanonicalSession(a.sessionId);
+    expect(await restoreStfRawRatio(a)).toBeNull();
+    expect(await persistStfRawRatio(a, values)).toBe(false);
+    expect(await restoreStfRawRatio(b)).toEqual(values);
+    expireStfRawRatioPending(sessionCreatedAt - 1);
+    expect(await restoreStfRawRatio(b)).toEqual(values);
+  } finally { fake.restore(); }
+});
+
+test("STF raw Sobel ratio rejects malformed and unnormalized buffers", async () => {
+  const identity = { sessionId: "stf-a", sessionCreatedAt: Date.now(),
+    analysisKey: "same-alignment", width: 2, height: 2 };
+  expect(validateStfRawRatio(new Float32Array([0, 0.25, 0.5, 1]), 2, 2)).toBe(true);
+  expect(validateStfRawRatio(new Float32Array([0, NaN, 0.5, 1]), 2, 2)).toBe(false);
+  expect(validateStfRawRatio(new Float32Array([0, -1, 0.5, 1]), 2, 2)).toBe(false);
+  expect(validateStfRawRatio(new Float32Array([0, 0.25, 0.5]), 2, 2)).toBe(false);
+  expect(await persistStfRawRatio(identity, new Float32Array([0, 0.25, 1.2, 1]))).toBe(false);
 });

@@ -284,8 +284,35 @@ function createSessionId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-export function canonicalFilesSignature(files: readonly File[]): string {
-  return files.map((file, index) => `${index}:${file.name}\u0000${file.size}\u0000${file.lastModified}\u0000${file.type}`).join("\u0001");
+// A File is immutable. Object identity distinguishes a newly selected file
+// whose name, size and timestamps happen to collide with a previous input,
+// without reading the file just to decide whether to reuse Canonical pixels.
+const canonicalFileIds = new WeakMap<File, number>();
+let nextCanonicalFileId = 0;
+
+const CANONICAL_INPUT_PIPELINE_VERSION = "canonical-rgb16-lensfun-v1";
+
+export function canonicalFilesSignature(
+  files: readonly File[], inputInfos: readonly CanonicalInputInfo[] = [],
+): string {
+  if (inputInfos.length && inputInfos.length !== files.length) {
+    throw new Error("Canonical input metadata count does not match input files.");
+  }
+  return files.map((file, index) => {
+    let objectId = canonicalFileIds.get(file);
+    if (objectId === undefined) {
+      objectId = ++nextCanonicalFileId;
+      canonicalFileIds.set(file, objectId);
+    }
+    const info = inputInfos[index];
+    // Image dimensions and RAW input metadata affect Canonical pixels and/or
+    // their downstream consumers. Do not reuse a session if these change.
+    const metadata = info ? [info.width, info.height, Boolean(info.isRaw),
+      info.sourceColorSpace ?? null, info.fNumber ?? null, info.exposureTime ?? null,
+      info.iso ?? null, info.exposureScalar ?? null] : null;
+    return JSON.stringify([CANONICAL_INPUT_PIPELINE_VERSION, index, objectId,
+      file.name, file.size, file.lastModified, file.type, metadata]);
+  }).join("\u0001");
 }
 
 export function openCanonicalSourceDb(): Promise<IDBDatabase> {
@@ -367,7 +394,7 @@ function quotaError(error: unknown): Error {
 
 export async function createCanonicalSession(
   files: readonly File[],
-  _inputInfos: readonly CanonicalInputInfo[],
+  inputInfos: readonly CanonicalInputInfo[],
   options?: { dataRevision: number },
 ): Promise<PreparedCanonicalSession> {
   const db = await openCanonicalSourceDb();
@@ -380,7 +407,7 @@ export async function createCanonicalSession(
     sessionId: id, formatVersion: 1, createdAt, dataRevision, lastAccessAt: createdAt, imageCount: files.length, complete: false,
   };
   await idbPut(db, SESSION_STORE, record);
-  return { id, createdAt, dataRevision, filesSignature: canonicalFilesSignature(files), db, images: [], chunkCache: new CanonicalChunkCache(CANONICAL_MAIN_CACHE_BYTES) };
+  return { id, createdAt, dataRevision, filesSignature: canonicalFilesSignature(files, inputInfos), db, images: [], chunkCache: new CanonicalChunkCache(CANONICAL_MAIN_CACHE_BYTES) };
 }
 
 export async function writeCanonicalLinearImage(

@@ -28,6 +28,7 @@ import {
   clampStackScaledLog,
 } from "./postprocess";
 import { cleanupLssTemporaryCacheOnNewSession, deleteLssSession } from "./cache-cleanup";
+import { persistStfRawRatio, restoreStfRawRatio } from "./stf-raw-ratio-cache";
 import {
   createStackScratchSessionId as createMedianScratchSessionId,
   deleteStackScratchBuffers as deleteScratchBuffers,
@@ -53,7 +54,8 @@ import {
 import { startProgressiveAlignmentFrames } from "./alignment-frame-worker-pool";
 import { runMedianPool } from "./median-pool";
 import {
-  alignmentFrameCacheBytes, alignmentFrameCacheKey, getCachedAlignmentFrame, putCachedAlignmentFrame,
+  alignmentFrameCacheBytes, alignmentFrameCacheKey, alignmentTransformCacheKey,
+  getCachedAlignmentFrame, putCachedAlignmentFrame,
 } from "./alignment-frame-cache";
 import { MEDIAN_TILE_SIZE } from "./median";
 import { runFocusFeaturePool } from "./focus-pool";
@@ -3145,6 +3147,24 @@ async function alignAndMergeFilesWithOpenCv(
     : 0;
   const matrices = new Array(files.length).fill(null);
   const alignmentFrames = new Array(files.length).fill(null);
+  // Resolve the proven feature-match transform cache BEFORE preparing expensive
+  // grayscale proxies. Manual gate Edit/Process cycles do not need proxies
+  // when the same Canonical session's transforms are already available.
+  const transformCache = needsAlignment
+    ? (canonicalSession.alignmentTransformCache || (canonicalSession.alignmentTransformCache = new Map()))
+    : null;
+  const modeCacheKey = isEcc
+    ? "feature-match-ecc-only-16mp6dof-fastcriteria-v1"
+    : "feature-match-orb-1mp8mp-v1";
+  const transformKey = needsAlignment
+    ? alignmentTransformCacheKey(modeCacheKey, alignmentPlan.normalizationMode,
+      alignmentPlan.targetWidth, alignmentPlan.targetHeight, alignmentReferenceIndex,
+      inputInfos.map((info) => info.exposureScalar))
+    : null;
+  const cachedMatrices = transformKey ? transformCache.get(transformKey) : null;
+  const hasCachedTransforms = Boolean(cachedMatrices && cachedMatrices.length === files.length);
+  if (needsAlignment && infoTrace) infoTrace.transformCacheReused = hasCachedTransforms;
+  const skipStfAlignmentProxies = mergePlan.mode === "stf" && hasCachedTransforms;
   let prepareProgressiveFine = null;
   let coarseReadyByIndex = null;
   let fineReadyByIndex = null;
@@ -3169,8 +3189,8 @@ async function alignAndMergeFilesWithOpenCv(
       }
     }
 
-    // Phase C: prepare all alignment frames before any merge starts.
-    if (needsAlignment) {
+    // Phase C: cached STF transforms do not need their grayscale proxies.
+    if (needsAlignment && !skipStfAlignmentProxies) {
       setProgress("Preparing alignment frames from canonical inputs...");
       const frameCache = canonicalSession.alignmentFrameCache || (canonicalSession.alignmentFrameCache = new Map());
       // Start two actual CPU workers. They read canonical chunks directly from
@@ -3185,7 +3205,11 @@ async function alignAndMergeFilesWithOpenCv(
           alignmentPlan.targetWidth, alignmentPlan.targetHeight, index, true);
         const base = getCachedAlignmentFrame(frameCache, baseKey);
         const refinement = getCachedAlignmentFrame(frameCache, fineKey);
-        alignmentFrames[index] = base ? { ...base, refinement } : { refinement };
+        // Gray8 pixels are exposure-independent, but the alignment pool uses
+        // current EXIF exposureScalar. Never reuse stale cached frame metadata.
+        alignmentFrames[index] = base
+          ? { ...base, exposureScalar: inputInfos[index].exposureScalar, refinement }
+          : { refinement };
         if (base) {
           resolvers[index]();
         } else missing.push({ index, targetWidth: alignmentPlan.targetWidth,
@@ -3260,16 +3284,8 @@ async function alignAndMergeFilesWithOpenCv(
     if (needsAlignment) {
       const alignmentAlgorithm = alignmentAlgorithmFromMode(alignmentPlan.effectiveMode);
       if (!alignmentAlgorithm) throw new Error(`Unsupported feature matching mode: ${alignmentPlan.effectiveMode}`);
-      const transformCache = canonicalSession.alignmentTransformCache || (canonicalSession.alignmentTransformCache = new Map());
-      // Keep the proven pure-16MP ECC cache identity. Never reuse the
-      // retired 1MP/8MP ECC or ECC+ORB transforms.
-      const modeCacheKey = isEcc
-        ? "feature-match-ecc-only-16mp6dof-fastcriteria-v1"
-        : "feature-match-orb-1mp8mp-v1";
-      const transformKey = `${modeCacheKey}:${alignmentPlan.normalizationMode}:${alignmentPlan.targetWidth}x${alignmentPlan.targetHeight}:ref=${alignmentReferenceIndex}`;
-      const cachedMatrices = transformCache.get(transformKey);
-      if (infoTrace) infoTrace.transformCacheReused = Boolean(cachedMatrices && cachedMatrices.length === files.length);
-      if (cachedMatrices && cachedMatrices.length === files.length) {
+      // The cache was checked before Phase C; STF cache hits skip Phase C.
+      if (hasCachedTransforms) {
         for (let index = 0; index < files.length; index += 1) matrices[index] = new Float64Array(cachedMatrices[index]);
       } else {
         const referenceFrame = alignmentFrames[alignmentReferenceIndex];
@@ -3678,6 +3694,7 @@ async function alignAndMergeFilesWithOpenCv(
       }
       return await mergeStfWithPostprocess(
         canonicalSession.id,
+        canonicalSession.createdAt,
         reader,
         alignmentPlan,
         matrices,
@@ -3858,6 +3875,25 @@ function canCacheStfBuffer(cache, buffer) {
   return cache && buffer && stfGateCacheBytes(cache) + buffer.byteLength <= STF_GATE_CACHE_MAX_BYTES;
 }
 
+// Sobel is the most expensive gate stage. Admit its normalized, unclosed map
+// ahead of all derived masks/gates, which can always be regenerated from it.
+// In particular, manual edits and Subject area changes must not evict Sobel.
+function retainStfRawRatio(cache, values) {
+  if (!cache || !values || values.byteLength > STF_GATE_CACHE_MAX_BYTES) return false;
+  if (cache.rawRatio === values) return true;
+  if (!canCacheStfBuffer(cache, values)) {
+    cache.source = null; cache.sourceWeightsKey = null;
+    cache.expanded = null; cache.expandedKey = null;
+    cache.base = null; cache.baseKey = null;
+    cache.mask = null; cache.maskKey = null; cache.maskInfo = null;
+    cache.manualMask = null; cache.manualMaskKey = null;
+    cache.ratio = null;
+  }
+  if (!canCacheStfBuffer(cache, values)) return false;
+  cache.rawRatio = values;
+  return true;
+}
+
 function finalizeStfBasicGate(values, width, height, outputColorSpace) {
   if (values.length !== width * height) throw new Error("STF gate dimensions are invalid.");
   const stored = new Uint16Array(values.length * 3);
@@ -3873,7 +3909,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 }
 
 async function mergeStfWithPostprocess(
-  sessionId, reader, alignmentPlan, matrices, inputInfos, mergePlan, width, height, outputColorSpace,
+  sessionId, sessionCreatedAt, reader, alignmentPlan, matrices, inputInfos, mergePlan, width, height, outputColorSpace,
   infoTrace: { previewMs: number; add: (label: string, durationMs: number, includedIn?: string) => void; warnings: string[] } | null = null,
   sourceOverride = null,
   sourceCacheKey = null,
@@ -3908,6 +3944,7 @@ async function mergeStfWithPostprocess(
       expanded: null, expandedKey: null };
   }
   const cache = stfGateCache;
+  const rawRatioIdentity = { sessionId, sessionCreatedAt, analysisKey: gateKey, width, height };
   const manualDependencyKey = manualInfo ? JSON.stringify([
     manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version, width, height,
   ]) : null;
@@ -3946,6 +3983,18 @@ async function mergeStfWithPostprocess(
   let source = null;
   let activeRatio = cache.ratio;
   let rawRatio = cache.rawRatio;
+  if (manualMode !== "dominant" && !rawRatio &&
+      (manualMode === "gamma" || manualMode === "gamma2" || !activeRatio)) {
+    // Independent of Subject area, sigmoid and manual strokes. A disk hit
+    // skips RGB sampling, all Sobel workers and the ratio normalization.
+    rawRatio = await restoreStfRawRatio(rawRatioIdentity);
+    if (rawRatio) {
+      retainStfRawRatio(cache, rawRatio);
+      console.debug("STF Sobel rawRatio cache: IndexedDB HIT");
+    }
+  } else if (rawRatio && manualMode !== "dominant") {
+    console.debug("STF Sobel rawRatio cache: memory HIT");
+  }
   const ensurePool = async () => {
     if (pool) return pool;
     pool = await poolModule.StfAdditionalBlurWorkerPool.create({
@@ -4039,16 +4088,22 @@ async function mergeStfWithPostprocess(
       algorithm.buildStfDilatedLogRatioInto(dilatedFine, coarseMap, epsilon, coarseMap);
       algorithm.normalizeStfLogRatioBufferInPlace(coarseMap);
       const gateBuffer = coarseMap;
+      // Always keep the pre-Volume-Closing ratio. This is also required for
+      // a later Edit -> Gamma run after the user's first Process was Off.
+      rawRatio = gateBuffer;
+      retainStfRawRatio(cache, rawRatio);
+      // Save to the canonical-session-owned IndexedDB scratch store without
+      // blocking Process. Reads await an unfinished write for this exact key.
+      void persistStfRawRatio(rawRatioIdentity, rawRatio).then((saved) => {
+        if (!saved) console.debug("STF Sobel rawRatio cache: IndexedDB unavailable or quota exceeded");
+      });
+      console.debug("STF Sobel rawRatio cache: MISS (computed; IndexedDB write requested)");
       if (manualMode === "off") {
-        // Preserve the original Off path: Volume Closing takes ownership of
-        // the existing ratio buffer, without an additional full-map copy.
         setProgress("STF applying Volume Closing 2...");
-        const closed = await p.volumeClose(gateBuffer, width, height);
+        // Worker transfer may detach its input; never transfer rawRatio itself.
+        const closed = await p.volumeClose(rawRatio.slice(), width, height);
         activeRatio = closed.values;
         if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
-      } else {
-        rawRatio = gateBuffer;
-        if (canCacheStfBuffer(cache, rawRatio)) cache.rawRatio = rawRatio;
       }
       if (source && cache.ratio && canCacheStfBuffer(cache, source)) {
         cache.source = source;
@@ -4177,7 +4232,7 @@ async function mergeStfWithPostprocess(
     const scaledLog = restoring ? mergePlan.scaledLogs[referenceIndex] : 0;
     const referenceLut = restoring ? buildStfToneMatchLut(gain, scaledLog) : null;
     // All Restore variants match the tone-normalized selected real frame to the
-    // COMPLETE STF merge using the approved 20% reference / 80% STF targets.
+    // COMPLETE STF merge using the approved 10% reference / 90% STF targets.
     // The reference RGB sample is normally captured in the same pass as the
     // real-frame merge or Sobel analysis. If the STF source is cached but this
     // reference has not been sampled, only that aligned frame is read once.
@@ -5928,7 +5983,7 @@ function iccBytesToSearchText(bytes) {
 }
 
 async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false, priorityImageIndex = -1) {
-  const signature = canonicalFilesSignature(files);
+  const signature = canonicalFilesSignature(files, inputInfos);
   if (
     existingSession &&
     existingSession.filesSignature === signature &&

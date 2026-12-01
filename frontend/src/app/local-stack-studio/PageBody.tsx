@@ -339,7 +339,8 @@ export default function PageBody() {
                     <option value="extrapolation-4">Extrapolation 4</option>
                     <option value="extrapolation-5">Extrapolation 5</option>
                     <option value="extrapolation-6">Extrapolation 6</option>
-
+                    <option value="extrapolation-9">Extrapolation 9</option>
+                    <option value="extrapolation-12">Extrapolation 12</option>
                   </select>
                 </label>
                 <label id="stf-postprocess-mode-option" className="hidden flex-col items-start gap-1.5">

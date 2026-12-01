@@ -22,6 +22,19 @@ export function alignmentFrameCacheKey(
   return coarseMaxArea === 1_000_000 ? base : `${base}:coarse-${coarseMaxArea}px`;
 }
 
+/** Alignment transforms are session-local, but unlike grayscale proxies they
+ * also depend on per-image exposure metadata supplied to ECC/ORB. Including
+ * it here preserves proxy reuse without reusing stale transform matrices. */
+export function alignmentTransformCacheKey(
+  algorithmVersion: string, normalizationMode: string,
+  targetWidth: number, targetHeight: number, referenceIndex: number,
+  exposureScalars: readonly (number | null | undefined)[],
+): string {
+  return JSON.stringify([algorithmVersion, normalizationMode, targetWidth,
+    targetHeight, referenceIndex,
+    exposureScalars.map((value) => value != null && Number.isFinite(value) ? value : null)]);
+}
+
 export function getCachedAlignmentFrame<Frame extends AlignmentCachedPixels>(
   cache: Map<string, Frame>,
   key: string,

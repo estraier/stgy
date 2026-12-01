@@ -141,6 +141,30 @@ export function openStackScratchDb(purpose = "Local Stack Studio"): Promise<IDBD
   });
 }
 
+/** Cheap deletion check for callers reusing an in-flight scratch write.
+ * The tombstone shares the write transaction's store, so successful writes
+ * and deletion checks are ordered without loading a large image buffer. */
+export function isStackScratchCanonicalSessionDeleted(
+  db: IDBDatabase,
+  sessionId: string,
+): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    let transaction: IDBTransaction;
+    try {
+      transaction = db.transaction(REMOVED_SESSION_STORE, "readonly");
+      const request = transaction.objectStore(REMOVED_SESSION_STORE).get(sessionId);
+      let deleted = false;
+      request.onsuccess = () => { deleted = Boolean(request.result); };
+      request.onerror = () => reject(request.error || new Error("Could not check scratch session deletion."));
+      transaction.oncomplete = () => resolve(deleted);
+      transaction.onerror = () => reject(transaction.error || new Error("Could not check scratch session deletion."));
+      transaction.onabort = () => reject(transaction.error || new Error("Scratch session deletion check was aborted."));
+    } catch (error) {
+      reject(error);
+    }
+  });
+}
+
 export function stackRgbTileKey(
   sessionId: string,
   imageIndex: number,
@@ -175,7 +199,9 @@ export function putStackScratchBuffers(
       transaction = db.transaction([STACK_SCRATCH_STORE, REMOVED_SESSION_STORE], "readwrite");
       const check = transaction.objectStore(REMOVED_SESSION_STORE).get(owner.sessionId);
       check.onsuccess = () => {
-        if (check.result) {
+        // An IndexedDB open or transaction can straddle the creation-time
+        // expiration cutoff. Do not recreate tiles after the expiry sweep.
+        if (owner.createdAt <= Date.now() - SCRATCH_SESSION_RETENTION_MS || check.result) {
           transaction.abort();
           return;
         }
@@ -236,6 +262,39 @@ export function getStackScratchBuffers(
     };
     transaction.onerror = () => reject(transaction.error || new Error(`Could not read ${label}.`));
     transaction.onabort = () => reject(transaction.error || new Error(`${label} read was aborted.`));
+  });
+}
+
+/** Read a cache entry only while its Canonical owner is live.
+ * The tombstone check and buffer read share one readonly transaction: a
+ * concurrent session deletion cannot interleave between them. Deleted owners
+ * never materialize a large tile buffer from IndexedDB. */
+export function getStackScratchBufferForCanonicalSession(
+  db: IDBDatabase, sessionId: string, key: string,
+): Promise<ArrayBuffer | null> {
+  if (!sessionId || !stackScratchKeyBelongsToCanonicalSession(key, sessionId)) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve, reject) => {
+    try {
+      const tx = db.transaction([STACK_SCRATCH_STORE, REMOVED_SESSION_STORE], "readonly");
+      let buffer: unknown;
+      let deleted = false;
+      const check = tx.objectStore(REMOVED_SESSION_STORE).get(sessionId);
+      check.onsuccess = () => {
+        deleted = Boolean(check.result);
+        if (deleted) return;
+        const request = tx.objectStore(STACK_SCRATCH_STORE).get(key);
+        request.onsuccess = () => { buffer = request.result; };
+        request.onerror = () => reject(request.error);
+      };
+      check.onerror = () => reject(check.error);
+      tx.oncomplete = () => resolve(!deleted && buffer instanceof ArrayBuffer ? buffer : null);
+      tx.onerror = () => reject(tx.error || new Error("Could not read Canonical scratch cache."));
+      tx.onabort = () => reject(tx.error || new Error("Canonical scratch cache read was aborted."));
+    } catch (error) {
+      reject(error);
+    }
   });
 }
 

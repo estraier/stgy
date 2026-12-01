@@ -1,6 +1,7 @@
 import {
   alignmentFrameCacheBytes,
   alignmentFrameCacheKey,
+  alignmentTransformCacheKey,
   getCachedAlignmentFrame,
   putCachedAlignmentFrame,
 } from "./alignment-frame-cache";
@@ -22,6 +23,20 @@ describe("alignment frame cache", () => {
     expect(eccCoarse).toBe(`${base}:coarse-16000000px`);
     expect(orbFine).toBe(`${base}:refinement-8mp`);
     expect(new Set([orbCoarse, eccCoarse, orbFine]).size).toBe(3);
+  });
+
+  it("reuses alignment pixels independently of exposure but invalidates transform matrices", () => {
+    const key = alignmentTransformCacheKey("orb-v1", "feature-match", 5000, 4000, 0, [1, 2]);
+    expect(alignmentTransformCacheKey("orb-v1", "feature-match", 5000, 4000, 0, [1, 2]))
+      .toBe(key);
+    expect(alignmentTransformCacheKey("orb-v1", "feature-match", 5000, 4000, 0, [1, 3]))
+      .not.toBe(key);
+    expect(alignmentTransformCacheKey("orb-v1", "feature-match", 5000, 4000, 1, [1, 2]))
+      .not.toBe(key);
+    expect(alignmentTransformCacheKey("ecc-v1", "feature-match", 5000, 4000, 0, [1, 2]))
+      .not.toBe(key);
+    expect(alignmentFrameCacheKey("feature-match", 5000, 4000, 2))
+      .toBe(alignmentFrameCacheKey("feature-match", 5000, 4000, 2));
   });
 
   it("retains two resolutions for the same image without copying the bytes", () => {

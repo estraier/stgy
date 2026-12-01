@@ -1,6 +1,7 @@
 import { deleteCanonicalSession, purgeExpiredCanonicalSessions, type PreparedCanonicalSession } from "./canonical-source";
 import { deleteStackScratchCanonicalSession, purgeExpiredStackScratchSessions } from "./scratch";
 import { deleteStfFlowSession, purgeExpiredStfFlowSessions } from "./stf-flow-cache";
+import { evictStfRawRatioSession, expireStfRawRatioPending } from "./stf-raw-ratio-cache";
 
 // Strict creation-time expiry. An active tab is deliberately NOT exempt.
 export const LSS_CACHE_RETENTION_MS = 1_800_000;
@@ -20,6 +21,7 @@ async function completeAllCleanup(tasks: readonly Promise<unknown>[]): Promise<u
 export async function deleteLssSession(session: PreparedCanonicalSession | string): Promise<void> {
   const sessionId = typeof session === "string" ? session : session.id;
   if (!sessionId) return;
+  evictStfRawRatioSession(sessionId);
   await completeAllCleanup([
     deleteCanonicalSession(session),
     deleteStackScratchCanonicalSession(sessionId),
@@ -33,6 +35,7 @@ export function cleanupLssTemporaryCacheOnNewSession(): Promise<void> {
   if (cleanupInProgress) return cleanupInProgress;
   const cleanup = (async () => {
     const cutoffAt = Date.now() - LSS_CACHE_RETENTION_MS;
+    expireStfRawRatioPending(cutoffAt);
     // Do not skip Flow/Scratch if a different store fails its sweep.
     await completeAllCleanup([
       purgeExpiredCanonicalSessions(cutoffAt),
