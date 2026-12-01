@@ -465,6 +465,7 @@ export default function PageBody() {
                         <option value="edit">Edit</option>
                         <option value="gamma">Gamma 1</option>
                         <option value="gamma2">Gamma 2</option>
+                        <option value="gamma3">Gamma 3</option>
                         <option value="dominant">Dominant</option>
                       </select>
                     </label>

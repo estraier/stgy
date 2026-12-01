@@ -146,16 +146,20 @@ export function buildStfManualGateMask(
   return result;
 }
 
-/** Gamma 1: M=1 => S^0.5, M=.5 => S, M=0 => S^2. Gamma 2 doubles the exponent strength. */
-export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Array, strength: 1 | 2 = 1): void {
-  if (strength !== 1 && strength !== 2) throw new Error("STF Manual gamma strength is invalid.");
+/** Log-interpolated gamma by manual-mask coverage (M=red 1, neutral .5, blue 0).
+ * Gamma 1: exponents 1/2 to 2; Gamma 2: 1/4 to 4; Gamma 3: 1/6 to 6.
+ * All modes preserve the original ratio at M=.5. */
+export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Array, strength: 1 | 2 | 3 = 1): void {
+  if (strength !== 1 && strength !== 2 && strength !== 3) throw new Error("STF Manual gamma strength is invalid.");
   if (ratio.length !== mask.length) throw new Error("STF Manual gamma geometry is invalid.");
   for (let index = 0; index < ratio.length; index++) {
     const s = ratio[index], m = mask[index];
     if (!Number.isFinite(s) || s < 0 || s > 1 || !Number.isFinite(m) || m < 0 || m > 1) {
       throw new Error("STF Manual gamma requires finite unit inputs.");
     }
-    ratio[index] = Math.fround(s ** 2 ** (strength * (1 - 2 * m)));
+    // Keep Gamma 1/2's original power-of-two arithmetic bit-exact.
+    const exponent = strength === 3 ? 6 ** (1 - 2 * m) : 2 ** (strength * (1 - 2 * m));
+    ratio[index] = Math.fround(s ** exponent);
   }
 }
 

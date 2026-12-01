@@ -9,7 +9,7 @@ export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => 
 export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
 export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
 export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
-export const STF_MANUAL_GATE_MODES = ["off", "edit", "gamma", "gamma2", "dominant"] as const;
+export const STF_MANUAL_GATE_MODES = ["off", "edit", "gamma", "gamma2", "gamma3", "dominant"] as const;
 export type StfManualGateMode = (typeof STF_MANUAL_GATE_MODES)[number];
 
 export type StfPostprocessOptions = {
@@ -22,7 +22,7 @@ export type StfPostprocessOptions = {
 
 export type StfPostprocessPlan = StfPostprocessOptions & {
   manualGate: StfManualGateMode;
-  manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2";
+  manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2" | "gamma3";
   enabled: boolean;
   blurEnabled: boolean;
   gateOnly: boolean;

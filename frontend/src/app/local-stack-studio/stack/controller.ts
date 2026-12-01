@@ -4051,7 +4051,7 @@ async function mergeStfWithPostprocess(
   let activeRatio = cache.ratio;
   let rawRatio = cache.rawRatio;
   if (manualMode !== "dominant" && !rawRatio &&
-      (manualMode === "gamma" || manualMode === "gamma2" || !activeRatio)) {
+      (manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3" || !activeRatio)) {
     // Independent of Subject area, sigmoid and manual strokes. A disk hit
     // skips RGB sampling, all Sobel workers and the ratio normalization.
     rawRatio = await restoreStfRawRatio(rawRatioIdentity);
@@ -4113,7 +4113,7 @@ async function mergeStfWithPostprocess(
     } else if (manualMode === "off" && !activeRatio && rawRatio) {
       activeRatio = await closeUnmodifiedRawRatio(rawRatio, true);
       if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
-    } else if (((manualMode === "gamma" || manualMode === "gamma2") && !rawRatio) ||
+    } else if (((manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3") && !rawRatio) ||
         (manualMode === "off" && !activeRatio)) {
       const p = await ensurePool();
       const sampleGrid = algorithm.buildStfSampleGrid(width, height);
@@ -4202,10 +4202,10 @@ async function mergeStfWithPostprocess(
       }
     }
 
-    if (manualMode === "gamma" || manualMode === "gamma2") {
+    if (manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3") {
       if (!rawRatio) throw new Error("STF unclosed ratio is missing for Manual gamma.");
       const adjusted = rawRatio.slice();
-      applyStfManualGammaInPlace(adjusted, manualMask, manualMode === "gamma2" ? 2 : 1);
+      applyStfManualGammaInPlace(adjusted, manualMask, manualMode === "gamma3" ? 3 : manualMode === "gamma2" ? 2 : 1);
       const p = await ensurePool();
       setProgress("STF applying Volume Closing to Manual gamma...");
       activeRatio = (await p.volumeClose(adjusted, width, height, false)).values;

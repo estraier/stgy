@@ -137,8 +137,8 @@ describe("STF Postprocess production option specification", () => {
 });
 
 describe("STF Manual gate selection", () => {
-  test("selector order is Off, Edit, Gamma 1, Gamma 2, Dominant", () => {
-    expect([...STF_MANUAL_GATE_MODES]).toEqual(["off", "edit", "gamma", "gamma2", "dominant"]);
+  test("selector order is Off, Edit, Gamma 1, Gamma 2, Gamma 3, Dominant", () => {
+    expect([...STF_MANUAL_GATE_MODES]).toEqual(["off", "edit", "gamma", "gamma2", "gamma3", "dominant"]);
   });
   test("Off preserves legacy plan; Edit is computed as Gamma", () => {
     const legacy = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "blur-medium" });
@@ -164,6 +164,11 @@ describe("STF Manual gate selection", () => {
       mode: "gate-restore", manualGate: "gamma2" });
     expect(gamma2.areaExponent).toBe(gamma.areaExponent);
     expect(gamma2.manualGateProcessMode).toBe("gamma2");
+    const gamma3 = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+      mode: "gate-restore", manualGate: "gamma3" });
+    expect(gamma3.areaExponent).toBe(gamma.areaExponent);
+    expect(gamma3.manualGateProcessMode).toBe("gamma3");
+    expect(gamma3.enabled).toBe(true);
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
       manualGate: "unrecognized" as never })).toThrow();
   });

@@ -72,7 +72,30 @@ describe("STF Manual gate", () => {
     const intermediateRatio = new Float32Array([0.25, 0.25]);
     applyStfManualGammaInPlace(intermediateRatio, intermediateMask, 2);
     expect(Array.from(intermediateRatio)).toEqual([0.5, 0.0625]);
-    expect(() => applyStfManualGammaInPlace(new Float32Array([0.5]), new Float32Array([0.5]), 3 as never)).toThrow();
+    const stronger = new Float32Array([0.25, 0.25, 0.25, 0, 1]);
+    applyStfManualGammaInPlace(stronger, manual, 3);
+    expect(Array.from(stronger)).toEqual([
+      Math.fround(0.25 ** (1 / 6)), 0.25, Math.fround(0.25 ** 6), 0, 1,
+    ]);
+    const feathered = new Float32Array([0.25, 0.25, 0.25]);
+    applyStfManualGammaInPlace(feathered, new Float32Array([0.75, 0.5, 0.25]), 3);
+    expect(Array.from(feathered)).toEqual([
+      Math.fround(0.25 ** (1 / Math.sqrt(6))), 0.25,
+      Math.fround(0.25 ** Math.sqrt(6)),
+    ]);
+    expect(() => applyStfManualGammaInPlace(new Float32Array([0.5]), new Float32Array([0.5]), 4 as never)).toThrow();
+  });
+
+  test("Gamma 1/2 retain their original arithmetic at feathered mask values", () => {
+    const masks = new Float32Array([0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]);
+    for (const strength of [1, 2] as const) {
+      const raw = Float32Array.from(masks, (_, i) => (i + 1) / 11);
+      const actual = raw.slice();
+      applyStfManualGammaInPlace(actual, masks, strength);
+      const expected = Float32Array.from(raw,
+        (value, i) => Math.fround(value ** 2 ** (strength * (1 - 2 * masks[i]))));
+      expect(actual).toEqual(expected);
+    }
   });
 
   test("invalid coordinates and strokes are rejected", () => {
