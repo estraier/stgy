@@ -1,0 +1,82 @@
+import {
+  rasterizeStfManualGateStripe, buildStfManualGateMask, resolveStfManualGateRadius,
+  applyStfManualGammaInPlace, isStfManualMaskSpecified,
+  validateStfManualStrokes, STF_MANUAL_BRUSH_RADII, STF_MANUAL_DEFAULT_BRUSH_RADIUS, type StfManualStroke,
+} from "./stf-manual-gate";
+
+const dab = (tool: StfManualStroke["tool"], x: number, y: number, radius = 0.02): StfManualStroke =>
+  ({ tool, radius, points: [{ x, y }] });
+
+describe("STF Manual gate", () => {
+  test("brush radius defaults to 2% and supports 8%", () => {
+    expect(STF_MANUAL_DEFAULT_BRUSH_RADIUS).toBe(0.02);
+    expect([...STF_MANUAL_BRUSH_RADII]).toEqual([0.001, 0.002, 0.005, 0.01, 0.02, 0.04, 0.08]);
+    expect(() => validateStfManualStrokes([dab("plus", 0.5, 0.5, 0.08)])).not.toThrow();
+  });
+  test("empty raster is neutral, empty brush is not configured", () => {
+    const mask = rasterizeStfManualGateStripe([], 120, 70, 0, 70);
+    expect(mask.every((v) => v === 0.5)).toBe(true);
+    expect(isStfManualMaskSpecified(mask)).toBe(false);
+    expect(() => buildStfManualGateMask([], 120, 70)).toThrow();
+  });
+
+  test("red, blue and erase follow last-write-wins with fractional pixel coverage", () => {
+    const strokes = [dab("plus", 0.25, 0.5), dab("minus", 0.75, 0.5)];
+    const values = rasterizeStfManualGateStripe(strokes, 100, 100, 0, 100);
+    expect(values[50 * 100 + 25]).toBe(1);
+    expect(values[50 * 100 + 75]).toBe(0);
+    expect(values[50 * 100 + 50]).toBe(0.5);
+    const overdrawn = rasterizeStfManualGateStripe([...strokes, dab("erase", 0.25, 0.5)], 100, 100, 0, 100);
+    expect(overdrawn[50 * 100 + 25]).toBe(0.5);
+    expect(overdrawn[50 * 100 + 75]).toBe(0);
+  });
+
+  test("a continuous stroke does not skip pixels between endpoints", () => {
+    const stroke: StfManualStroke = { tool: "plus", radius: 0.01,
+      points: [{ x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 }] };
+    const mask = rasterizeStfManualGateStripe([stroke], 200, 100, 0, 100);
+    for (let x = 30; x < 175; x++) expect(mask[50 * 200 + x]).toBe(1);
+  });
+
+  test("stripe rendering matches the full image at its actual coordinates", () => {
+    const strokes = [dab("plus", 0.3, 0.25, 0.05), dab("minus", 0.6, 0.6, 0.07)];
+    const full = rasterizeStfManualGateStripe(strokes, 103, 79, 0, 79);
+    for (const [start, length] of [[0, 9], [9, 27], [36, 43]] as const) {
+      expect(rasterizeStfManualGateStripe(strokes, 103, 79, start, length)).toEqual(
+        full.slice(start * 103, (start + length) * 103));
+    }
+    const a = buildStfManualGateMask(strokes, 103, 79, 8);
+    const b = buildStfManualGateMask(strokes, 103, 79, 79);
+    expect(a).toEqual(b);
+  });
+
+  test("manual feather radius and constant background", () => {
+    expect(resolveStfManualGateRadius(3000, 4000)).toBe(25);
+    expect(resolveStfManualGateRadius(600, 800)).toBe(5);
+    const strokes = [dab("plus", 0.1, 0.1), dab("erase", 0.1, 0.1)];
+    const mask = buildStfManualGateMask(strokes, 101, 91, 15);
+    expect(Array.from(mask).every((v) => Math.abs(v - 0.5) <= 1e-6)).toBe(true);
+    expect(isStfManualMaskSpecified(mask)).toBe(false);
+  });
+
+  test("Gamma exponent endpoints and neutrality", () => {
+    const ratio = new Float32Array([0.25, 0.25, 0.25, 0, 1]);
+    const manual = new Float32Array([1, 0.5, 0, 1, 0]);
+    applyStfManualGammaInPlace(ratio, manual);
+    expect(Array.from(ratio)).toEqual([0.5, 0.25, 0.0625, 0, 1]);
+    expect(() => applyStfManualGammaInPlace(new Float32Array([NaN]), new Float32Array([0.5]))).toThrow();
+    const doubled = new Float32Array([0.25, 0.25, 0.25, 0, 1]);
+    applyStfManualGammaInPlace(doubled, manual, 2);
+    expect(Array.from(doubled)).toEqual([Math.SQRT1_2, 0.25, 0.00390625, 0, 1].map(Math.fround));
+    const intermediateMask = new Float32Array([0.75, 0.25]);
+    const intermediateRatio = new Float32Array([0.25, 0.25]);
+    applyStfManualGammaInPlace(intermediateRatio, intermediateMask, 2);
+    expect(Array.from(intermediateRatio)).toEqual([0.5, 0.0625]);
+    expect(() => applyStfManualGammaInPlace(new Float32Array([0.5]), new Float32Array([0.5]), 3 as never)).toThrow();
+  });
+
+  test("invalid coordinates and strokes are rejected", () => {
+    expect(() => validateStfManualStrokes([dab("plus", 1.1, 0.5)])).toThrow();
+    expect(() => validateStfManualStrokes([dab("plus", 0.5, 0.5, -0.1)])).toThrow();
+  });
+});

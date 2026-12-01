@@ -9,7 +9,11 @@ export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => 
 export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
 export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
 export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
+export const STF_MANUAL_GATE_MODES = ["off", "edit", "gamma", "gamma2", "dominant"] as const;
+export type StfManualGateMode = (typeof STF_MANUAL_GATE_MODES)[number];
+
 export type StfPostprocessOptions = {
+  manualGate?: StfManualGateMode;
   mode: StfPostprocessMode;
   subjectArea: number;
   areaGuard: StfPostprocessAreaGuard;
@@ -17,6 +21,8 @@ export type StfPostprocessOptions = {
 };
 
 export type StfPostprocessPlan = StfPostprocessOptions & {
+  manualGate: StfManualGateMode;
+  manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2";
   enabled: boolean;
   blurEnabled: boolean;
   gateOnly: boolean;
@@ -34,10 +40,13 @@ export const DEFAULT_STF_POSTPROCESS_OPTIONS: StfPostprocessOptions = {
 export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPostprocessPlan {
   if (!STF_POSTPROCESS_MODE_VALUES.includes(options.mode) ||
       !STF_POSTPROCESS_AREA_GUARD_VALUES.includes(options.areaGuard) ||
+      (options.manualGate !== undefined && !STF_MANUAL_GATE_MODES.includes(options.manualGate)) ||
       !STF_SUBJECT_AREA_VALUES.some((value) => Math.abs(value - options.subjectArea) < 1e-9) ||
       !STF_POSTPROCESS_SIGMOID_VALUES.includes(options.sigmoid)) {
     throw new Error("STF Postprocess options are invalid.");
   }
+  const manualGate = options.manualGate ?? "off";
+  const manualGateProcessMode = manualGate === "edit" ? "gamma" : manualGate;
   const restoreGateOnly = options.mode === "gate-restore";
   const gateOnly = options.mode === "gate-blur" || restoreGateOnly;
   const restoreEnabled = options.mode === "restore" || options.mode.startsWith("restore-blur-");
@@ -46,7 +55,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
   const blurEnabled = options.mode.startsWith("blur-") || options.mode.startsWith("restore-blur-") ||
     options.mode === "gate-blur";
   const enabled = blurEnabled || restoreEnabled || gateOnly;
-  const areaExponent = !enabled || options.areaGuard === "none" ? null
+  const areaExponent = !enabled || manualGateProcessMode === "dominant" || options.areaGuard === "none" ? null
     : options.areaGuard === "weak" ? 0.95 : options.areaGuard === "medium" ? 0.85 : 0.75;
   const blurStrengthMultiplier = !blurEnabled || gateOnly ? null
     : options.mode === "blur-weak" || options.mode === "restore-blur-weak" ? 1
@@ -54,7 +63,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
   // Subject area only affects Graph Cut and sigmoid, not blur radius.
   const effectiveSubjectArea = enabled && (areaExponent !== null || options.sigmoid !== 0)
     ? options.subjectArea : null;
-  return { ...options, enabled, blurEnabled, gateOnly, restoreGateOnly, restoreEnabled,
+  return { ...options, manualGate, manualGateProcessMode, enabled, blurEnabled, gateOnly, restoreGateOnly, restoreEnabled,
     blurStrengthMultiplier, areaExponent, effectiveSubjectArea };
 }
 

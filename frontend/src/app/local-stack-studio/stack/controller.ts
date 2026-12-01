@@ -99,9 +99,11 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
-import { chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
+import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
+import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
+import { StfManualGateEditor } from "./stf-manual-gate-editor";
+import { buildStfManualGateMask, isStfManualMaskSpecified, applyStfManualGammaInPlace } from "./stf-manual-gate";
 import { StfRestoreAreaSampleAccumulator, sampleStfRestoreImage, sampleStfRestoreStripe } from "./stf-restore-sampling";
 import {
   DEFAULT_PANORAMA_DOWNSCALE_MEGAPIXELS,
@@ -237,6 +239,13 @@ const stfPostprocessAreaGuardOption = getElement("stf-postprocess-area-guard-opt
 const stfPostprocessAreaGuard = getElement("stf-postprocess-area-guard");
 const stfPostprocessSigmoidOption = getElement("stf-postprocess-sigmoid-option");
 const stfPostprocessSigmoid = getElement("stf-postprocess-sigmoid");
+const stfManualGateOption = getElement("stf-manual-gate-option");
+const stfManualGate = getElement("stf-manual-gate");
+const stfManualEditorPanel = getElement("stf-manual-editor");
+const stfManualStatus = getElement("stf-manual-status");
+const stfManualCanvasContainer = getElement("stf-manual-canvas-container");
+const stfManualBackground = getElement("stf-manual-background");
+const stfManualOverlay = getElement("stf-manual-overlay");
 const stfReferenceFrameOption = getElement("stf-reference-frame-option");
 const stfReferenceFrame = getElement("stf-reference-frame");
 const alignmentMode = getElement("alignment-mode");
@@ -246,7 +255,59 @@ const progressMessage = getElement("progress-message");
 const errorPanel = getElement("error-panel");
 const resultPanel = getElement("result-panel");
 const usagePanel = getElement("usage-panel");
+let processClickedThisSession = false;
 const previewImage = getElement("preview-image");
+let manualGateVersion = 0;
+// Keep the aligned preview until an in-progress stroke finishes. Canvas
+// resizing during pointer capture would otherwise interrupt the stroke.
+let manualGatePendingAlignedPreview = null;
+let manualGateBackgroundPreparing = false;
+let manualGateAlignmentKey: string | null = null;
+let manualGatePreparedSessionId: string | null = null;
+let manualGatePreparingGeneration = 0;
+const stfManualEditor = new StfManualGateEditor(
+  stfManualOverlay, getElement("stf-manual-undo"), getElement("stf-manual-redo"),
+  getElement("stf-manual-clear"), getElement("stf-manual-radius-button"), getElement("stf-manual-radius"),
+  { plus: getElement("stf-manual-plus"), minus: getElement("stf-manual-minus"),
+    erase: getElement("stf-manual-erase") },
+  () => {
+    manualGateVersion++;
+    // A completed stroke (including a click) is the first safe point to
+    // replace the temporary background with its aligned counterpart.
+    if (!stfManualEditor.isPainting && manualGatePendingAlignedPreview) {
+      const pending = manualGatePendingAlignedPreview;
+      manualGatePendingAlignedPreview = null;
+      if (pending.generation === manualGatePreparingGeneration) {
+        showAlignedStfManualPreview(pending.preview);
+      }
+    }
+  },
+);
+function resetStfManualGateEditor() {
+  manualGatePreparingGeneration++;
+  manualGateBackgroundPreparing = false;
+  manualGatePendingAlignedPreview = null;
+  manualGateAlignmentKey = null;
+  manualGatePreparedSessionId = null;
+  stfManualGate.value = "off";
+  stfManualEditor.reset();
+  stfManualBackground.width = stfManualBackground.height = 0;
+  stfManualOverlay.width = stfManualOverlay.height = 0;
+  stfManualCanvasContainer.classList.add("hidden");
+}
+function updateUsagePanelVisibility() {
+  usagePanel.classList.toggle("hidden", processClickedThisSession ||
+    !stfManualEditorPanel.classList.contains("hidden") ||
+    !resultPanel.classList.contains("hidden"));
+}
+function showStfManualEditor(show: boolean) {
+  stfManualEditorPanel.classList.toggle("hidden", !show);
+  if (show) resultPanel.classList.add("hidden");
+  else if (currentStackResult) resultPanel.classList.remove("hidden");
+  updateUsagePanelVisibility();
+  stfManualEditor.setEnabled(show && !processingActive && stfManualOverlay.width > 0);
+}
+
 const previewExposure = getElement("preview-exposure");
 const previewExposureValue = getElement("preview-exposure-value");
 const previewShadow = getElement("preview-shadow");
@@ -393,6 +454,7 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
+      settings.push({ label: "Manual gate", value: stfManualGate.selectedOptions[0]?.textContent || stfManualGate.value });
       if (isStfRestoreModeSelected() && inputFiles.files?.length > 1) {
         settings.push({ label: "Reference frame", value: stfReferenceFrame.selectedOptions[0]?.textContent || stfReferenceFrame.value });
       }
@@ -477,6 +539,293 @@ function updateAlignmentAvailability() {
   alignmentMode.disabled = processingActive;
 }
 
+/**
+ * Load a temporary, non-aligned reference without building the Canonical
+ * cache or waiting for ORB/ECC. The fully aligned preview replaces it later.
+ * Native image decoding preserves normal embedded color-profile handling.
+ */
+async function loadStfManualQuickBitmap(file) {
+  if (isRawImageFile(file.name, file.type)) {
+    let raw = null;
+    let failure = null;
+    try {
+      raw = await createLibRawInstance();
+      failure = createLibRawWorkerFailure(raw);
+      await Promise.race([raw.open(await readRawInputBytes(file), RAW_DECODE_SETTINGS), failure.promise]);
+      if (!raw.thumbnailData) throw new Error("This RAW input has no embedded preview decoder.");
+      const thumbnail = await Promise.race([raw.thumbnailData(), failure.promise]);
+      if (!thumbnail?.data?.length || !(thumbnail.width > 0) || !(thumbnail.height > 0)) {
+        throw new Error("This RAW input has no embedded preview.");
+      }
+      if (thumbnail.format === "jpeg") {
+        // Do not transfer or detach the LibRaw-owned buffer.
+        const bytes = Uint8Array.from(thumbnail.data);
+        return await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }),
+          { colorSpaceConversion: "default", imageOrientation: "from-image" });
+      }
+      if (thumbnail.format !== "bitmap") throw new Error("Unsupported RAW preview format.");
+      const width = thumbnail.width, height = thumbnail.height;
+      const pixelCount = width * height;
+      const channels = thumbnail.data.length >= pixelCount * 4 ? 4 : 3;
+      if (thumbnail.data.length < pixelCount * channels) throw new Error("Invalid RAW preview bitmap.");
+      const rgba = new Uint8ClampedArray(pixelCount * 4);
+      for (let i = 0; i < pixelCount; i++) {
+        const src = i * channels, dst = i * 4;
+        rgba[dst] = thumbnail.data[src];
+        rgba[dst + 1] = thumbnail.data[src + 1];
+        rgba[dst + 2] = thumbnail.data[src + 2];
+        rgba[dst + 3] = channels === 4 ? thumbnail.data[src + 3] : 255;
+      }
+      return await createImageBitmap(new ImageData(rgba, width, height));
+    } finally {
+      failure?.cleanup();
+      if (raw?.dispose) raw.dispose();
+      else raw?.worker?.terminate();
+    }
+  }
+
+  try {
+    return await createImageBitmap(file,
+      { colorSpaceConversion: "default", imageOrientation: "from-image" });
+  } catch (nativeError) {
+    if (!/\.tiff?$/i.test(file.name)) throw nativeError;
+    // Chrome does not natively support TIFF. Prefer an embedded reduced IFD,
+    // but decode the primary IFD when no reduced preview is available.
+    const bytes = await file.arrayBuffer();
+    const ifds = UTIF.decode(bytes);
+    if (!ifds.length) throw new Error("TIFF input has no image data.");
+    const getDimension = (ifd, tag) => Number(ifd[`t${tag}`]?.[0] ?? 0);
+    const thumbnails = ifds.filter((ifd) => {
+      const width = getDimension(ifd, 256), height = getDimension(ifd, 257);
+      return width >= 256 && height >= 256 && width * height <= 2_000_000;
+    });
+    const ifd = thumbnails.sort((a, b) =>
+      getDimension(b, 256) * getDimension(b, 257) -
+      getDimension(a, 256) * getDimension(a, 257))[0] || ifds[0];
+    UTIF.decodeImage(bytes, ifd);
+    const width = ifd.width, height = ifd.height;
+    if (!(width > 0 && height > 0)) throw new Error("Invalid TIFF preview dimensions.");
+    const rgba = UTIF.toRGBA8(ifd);
+    const data = new ImageData(new Uint8ClampedArray(rgba), width, height);
+    const scale = Math.min(1, 1200 / Math.max(width, height));
+    return await createImageBitmap(data, {
+      resizeWidth: Math.max(1, Math.round(width * scale)),
+      resizeHeight: Math.max(1, Math.round(height * scale)), resizeQuality: "high",
+    });
+  }
+}
+
+function isStfManualSessionCurrent(generation) {
+  return generation === manualGatePreparingGeneration && mergeMode.value === "stf" &&
+    stfPostprocessMode.value !== "none" && stfManualGate.value !== "off";
+}
+
+function isStfManualPreviewCurrent(generation) {
+  return isStfManualSessionCurrent(generation) && stfManualGate.value === "edit";
+}
+
+function showStfManualPreviewImage(width, height, paint) {
+  // Stroke coordinates are normalized to the image, not measured in canvas
+  // pixels. A size change therefore preserves all committed strokes and the
+  // Undo/Redo stacks; redraw reconstructs the overlay at the new resolution.
+  stfManualBackground.width = stfManualOverlay.width = width;
+  stfManualBackground.height = stfManualOverlay.height = height;
+  const ctx = stfManualBackground.getContext("2d", { colorSpace: "srgb" });
+  if (!ctx) throw new Error("Manual gate preview canvas is unavailable.");
+  paint(ctx);
+  stfManualCanvasContainer.classList.remove("hidden");
+  stfManualStatus.textContent = "";
+  stfManualStatus.classList.add("hidden");
+  stfManualEditor.setEnabled(true);
+  stfManualEditor.redraw();
+}
+
+function showAlignedStfManualPreview(preview) {
+  showStfManualPreviewImage(preview.width, preview.height, (ctx) => {
+    ctx.putImageData(createColorManagedImageData(
+      preview.rgba, preview.width, preview.height, preview.colorSpace), 0, 0);
+  });
+}
+
+/**
+ * Read only the header of each input to locate the SAME STF reference frame
+ * that will be selected after full metadata/deduplication. This intentionally
+ * runs before LibRaw development, Canonical generation and ECC/ORB; otherwise
+ * the user sees a filename-middle frame which later changes to another photo.
+ * If an aperture cannot be identified reliably, defer to full metadata rather
+ * than presenting a potentially incorrect placeholder photograph.
+ */
+async function chooseQuickStfManualReferenceFile(selectedFiles) {
+  if (selectedFiles.length === 1) return selectedFiles[0];
+  // Load the metadata reader and small source headers concurrently.
+  const [metadata, headers] = await Promise.all([
+    loadExifMetadataModule(),
+    Promise.all(selectedFiles.map((file) => file.slice(0, 2 * 1024 * 1024).arrayBuffer())),
+  ]);
+  const infos = selectedFiles.map((file, i) => {
+    // JPEG/TIFF EXIF is normally close to the start of the file. Avoid loading
+    // full-resolution TIFF and RAW pixel data merely to select the thumbnail.
+    const head = headers[i];
+    const embedded = metadata.extractWhitelistedMetadataFromBuffer(head);
+    let fNumber = positiveNumberOrNull(embedded?.fNumber);
+    if (!fNumber && /\.jpe?g$/i.test(file.name)) {
+      fNumber = positiveNumberOrNull(parseJpegExif(head).fNumber);
+    }
+    if (!fNumber && /\.tiff?$/i.test(file.name)) {
+      try {
+        const firstIfd = UTIF.decode(head)?.[0];
+        fNumber = positiveNumberOrNull(getFirstNumericTagValue(firstIfd, [33437]));
+      } catch {
+        // An IFD outside the header is not an error; use full metadata later.
+      }
+    }
+    return { fNumber };
+  });
+  if (infos.some((info) => !info.fNumber)) return null;
+  const filtered = selectUniqueStfInputs(selectedFiles, infos);
+  const infoByFile = new Map(filtered.files.map((file, i) => [file, filtered.inputInfos[i]]));
+  const files = naturalSortFiles(filtered.files);
+  const sortedInfos = files.map((file) => infoByFile.get(file));
+  const index = chooseStfManualPreviewReferenceIndex(sortedInfos);
+  return files[index];
+}
+
+/** Match the actual aligned preview's aperture-based reference selection. */
+function chooseStfManualPreviewReferenceIndex(inputInfos) {
+  const fNumbers = inputInfos.map((info) => Number(info.fNumber));
+  if (!fNumbers.every((f) => Number.isFinite(f) && f > 0)) {
+    return Math.floor(inputInfos.length / 2);
+  }
+  if (isStfRestoreModeSelected()) {
+    const rank = selectedStfReferenceRank();
+    // updateStfReferenceFrameOptions resets out-of-range selections to Auto.
+    return chooseStfRestoreReferenceIndex(fNumbers,
+      rank !== null && rank > inputInfos.length ? null : rank);
+  }
+  return chooseStfRestoreIndex(fNumbers);
+}
+
+/** Show an unaligned input immediately; only the background is later replaced. */
+async function showQuickStfManualPreview(file, generation) {
+  let bitmap = null;
+  try {
+    bitmap = await loadStfManualQuickBitmap(file);
+    if (!isStfManualPreviewCurrent(generation) || manualGateAlignmentKey) return;
+    const scale = Math.min(1, 1200 / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    showStfManualPreviewImage(width, height, (ctx) => {
+      ctx.drawImage(bitmap, 0, 0, width, height);
+    });
+  } catch {
+    // Unavailable thumbnails are not fatal. The aligned Canonical preview
+    // remains the fallback; no new decoding failures affect Process.
+  } finally {
+    bitmap?.close?.();
+  }
+}
+
+/** Prepare a reference-only aligned preview without merging STF or Flow. */
+async function prepareStfManualEditorBackground() {
+  const generation = ++manualGatePreparingGeneration;
+  manualGateBackgroundPreparing = true;
+  manualGateAlignmentKey = null;
+  manualGatePreparedSessionId = null;
+  manualGatePendingAlignedPreview = null;
+  processButton.disabled = true;
+  stfManualCanvasContainer.classList.add("hidden");
+  stfManualEditor.setEnabled(false);
+  stfManualStatus.classList.remove("hidden");
+  const selectedFiles = Array.from(inputFiles.files || []);
+  if (!selectedFiles.length) {
+    stfManualStatus.textContent = "Choose input files before editing the manual gate.";
+    manualGateBackgroundPreparing = false;
+    if (!processingActive) processButton.disabled = false;
+    return;
+  }
+  stfManualStatus.textContent = "Preparing aligned reference image...";
+  try {
+    // Show the correct Restore reference before processing the other images.
+    // Reading tiny metadata headers and decoding this one preview have priority
+    // over full metadata, RAW development, Canonical input and alignment.
+    let quickReferenceFile = null;
+    try {
+      quickReferenceFile = await chooseQuickStfManualReferenceFile(selectedFiles);
+      // Switching Edit -> Gamma/Dominant must not cancel the alignment
+      // preparation: those modes still need the resulting alignment key.
+      if (!isStfManualSessionCurrent(generation)) return;
+      if (quickReferenceFile && stfManualGate.value === "edit") {
+        await showQuickStfManualPreview(quickReferenceFile, generation);
+      }
+    } catch {
+      // Unsupported/missing header EXIF: resolve the reference from complete
+      // metadata below rather than showing the wrong input file.
+    }
+    if (!isStfManualSessionCurrent(generation)) return;
+    let files = naturalSortFiles(selectedFiles);
+    const inputInfosAll = await readInputInfos(selectedFiles, quickReferenceFile);
+    const filtered = selectedFiles.length > 1 ? selectUniqueStfInputs(selectedFiles, inputInfosAll,
+      { allowMissingFNumbers: selectedStfFrameGeneration() === "off" }) :
+      { files: selectedFiles, inputInfos: inputInfosAll };
+    const infoByFile = new Map(filtered.files.map((file, index) => [file, filtered.inputInfos[index]]));
+    files = naturalSortFiles(filtered.files);
+    const inputInfos = files.map((file) => infoByFile.get(file));
+    if (generation !== manualGatePreparingGeneration) return;
+    updateStfReferenceFrameOptions(files.length);
+    const index = chooseStfManualPreviewReferenceIndex(inputInfos);
+    // If header-only EXIF was unavailable (or differs from full metadata),
+    // display the actual reference before the expensive Canonical/alignment
+    // work starts. The aligned version will replace its background later.
+    if (files[index] !== quickReferenceFile && isStfManualPreviewCurrent(generation)) {
+      await showQuickStfManualPreview(files[index], generation);
+    }
+    if (!isStfManualSessionCurrent(generation)) return;
+    if (!currentCanonicalSession) {
+      await finishPendingOldSessionDeletion();
+      await cleanupLssTemporaryCacheOnNewSession();
+    }
+    const session = await ensureCanonicalSession(files, inputInfos, currentCanonicalSession,
+      files.length > 1, index);
+    if (generation !== manualGatePreparingGeneration) {
+      if (session !== currentCanonicalSession) queueOldSessionDeletion(session);
+      return;
+    }
+    if (currentCanonicalSession !== session) {
+      resetStfGateCache(); resetStfProcessCaches();
+      currentCanonicalSession = session;
+    }
+    const plan = buildMergePlan(files, inputInfos, "stf", session.images,
+      selectedStfPostprocessPlan(), null, selectedFocusSoftness(),
+      selectedPanoramaMaxOutputMegapixels(), selectedPanoramaFinishMode(),
+      DEFAULT_PANORAMA_ALIGNMENT_DIRECTION, DEFAULT_PANORAMA_FOV);
+    const planAlignment = buildAlignmentPlan(files, inputInfos, alignmentMode.value, "stf");
+    const preview = await alignAndMergeFilesWithOpenCv(
+      files, inputInfos, plan, planAlignment, chooseOutputColorSpace(inputInfos),
+      session, null, index,
+    );
+    // Keep preparing after Edit -> Gamma/Dominant, so a quick manual edit
+    // does not invalidate the alignment key needed by Process.
+    if (!isStfManualSessionCurrent(generation)) return;
+    manualGateAlignmentKey = preview.alignmentKey;
+    manualGatePreparedSessionId = session.id;
+    if (stfManualGate.value !== "edit") return;
+    if (stfManualEditor.isPainting) {
+      manualGatePendingAlignedPreview = { generation, preview };
+    } else {
+      showAlignedStfManualPreview(preview);
+    }
+  } catch (error) {
+    if (generation !== manualGatePreparingGeneration) return;
+    stfManualStatus.textContent = error instanceof Error ? error.message : String(error);
+    stfManualStatus.classList.remove("hidden");
+  } finally {
+    if (generation === manualGatePreparingGeneration) {
+      manualGateBackgroundPreparing = false;
+      if (!processingActive) processButton.disabled = false;
+    }
+  }
+}
+
 function updateMergeOptionsVisibility() {
   const isHdr = mergeMode.value === "hdr";
   const isStf = mergeMode.value === "stf";
@@ -550,6 +899,14 @@ function updateStfPostprocessOptionsVisibility() {
   }
   stfPostprocessAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
+  stfManualGateOption.classList.toggle("hidden", !tuningVisible);
+  stfManualGateOption.classList.toggle("flex", tuningVisible);
+  stfManualGate.disabled = processingActive || !tuningVisible;
+  const dominant = stfManualGate.value === "dominant";
+  stfPostprocessAreaGuard.disabled ||= dominant;
+  stfPostprocessAreaGuard.title = dominant ? "Dominant bypasses automatic Area guard." : "";
+  const editorActive = shapingActive && stfManualGate.value === "edit";
+  showStfManualEditor(editorActive);
 
   const referenceActive = tuningVisible && isStfRestoreModeSelected() &&
     (inputFiles.files?.length || 0) > 1;
@@ -557,7 +914,7 @@ function updateStfPostprocessOptionsVisibility() {
   stfReferenceFrameOption.classList.toggle("flex", referenceActive);
   stfReferenceFrame.disabled = processingActive || !referenceActive;
   stfSubjectArea.disabled = processingActive || !shapingActive ||
-    (stfPostprocessAreaGuard.value === "none" && stfPostprocessSigmoid.value === "0");
+    ((stfPostprocessAreaGuard.value === "none" || dominant) && stfPostprocessSigmoid.value === "0");
   stfSubjectArea.title = stfSubjectArea.disabled && postprocessActive && !processingActive
     ? "This setting is not used when area guard is none and sigmoid is 0%." : "";
 }
@@ -612,6 +969,7 @@ function selectedStfPostprocessPlan() {
   const sigmoid = Number(stfPostprocessSigmoid.value);
   return buildStfPostprocessPlan({
     mode,
+    manualGate: STF_MANUAL_GATE_MODES.includes(stfManualGate.value) ? stfManualGate.value : "off",
     subjectArea: STF_SUBJECT_AREA_VALUES.some((v) => Math.abs(v - subjectArea) < 1e-9)
       ? subjectArea : DEFAULT_STF_POSTPROCESS_OPTIONS.subjectArea,
     areaGuard: STF_POSTPROCESS_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.areaGuard,
@@ -620,14 +978,66 @@ function selectedStfPostprocessPlan() {
 }
 
 updateMergeOptionsVisibility();
-listen(mergeMode, "change", updateMergeOptionsVisibility);
-listen(stfPostprocessMode, "change", updateStfPostprocessOptionsVisibility);
+listen(mergeMode, "change", () => {
+  if (mergeMode.value !== "stf") {
+    manualGatePreparingGeneration++;
+    manualGateBackgroundPreparing = false;
+    manualGatePendingAlignedPreview = null;
+    if (!processingActive) processButton.disabled = false;
+  }
+  updateMergeOptionsVisibility();
+});
+listen(stfPostprocessMode, "change", () => {
+  if (stfPostprocessMode.value === "none") {
+    manualGatePreparingGeneration++;
+    manualGateBackgroundPreparing = false;
+    manualGatePendingAlignedPreview = null;
+    if (!processingActive) processButton.disabled = false;
+  }
+  updateStfPostprocessOptionsVisibility();
+  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none") {
+    void prepareStfManualEditorBackground();
+  }
+});
 listen(stfPostprocessTune, "click", () => {
   stfPostprocessTuneExpanded = !stfPostprocessTuneExpanded;
   updateStfPostprocessOptionsVisibility();
 });
 listen(stfPostprocessAreaGuard, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessSigmoid, "change", updateStfPostprocessOptionsVisibility);
+listen(stfManualGate, "change", () => {
+  if (stfManualGate.value !== "edit") {
+    manualGatePendingAlignedPreview = null;
+    if (stfManualGate.value === "off") {
+      manualGatePreparingGeneration++;
+      manualGateBackgroundPreparing = false;
+    }
+    // Gamma and Dominant still need the alignment key. Let an existing
+    // preparation finish rather than canceling it and failing on Process.
+    if (!processingActive) processButton.disabled = manualGateBackgroundPreparing;
+  }
+  updateStfPostprocessOptionsVisibility();
+  if (stfManualGate.value === "edit" && !manualGateBackgroundPreparing) {
+    void prepareStfManualEditorBackground();
+  }
+});
+listen(stfReferenceFrame, "change", () => {
+  if (stfManualGate.value === "edit") void prepareStfManualEditorBackground();
+});
+listen(alignmentMode, "change", () => {
+  // Reject an old transform even when the user has already left Edit for
+  // Gamma/Dominant: the Process coordinates must use the current alignment.
+  if (!manualGateAlignmentKey && !manualGateBackgroundPreparing &&
+      stfManualGate.value !== "edit") return;
+  manualGatePreparingGeneration++;
+  manualGateBackgroundPreparing = false;
+  manualGatePendingAlignedPreview = null;
+  manualGateAlignmentKey = null;
+  manualGatePreparedSessionId = null;
+  stfManualEditor.reset();
+  if (stfManualGate.value !== "off" && mergeMode.value === "stf" &&
+      stfPostprocessMode.value !== "none") void prepareStfManualEditorBackground();
+});
 
 updateToneControlLabels();
 previewExposure.disabled = true;
@@ -643,6 +1053,7 @@ infoButton.disabled = true;
 outputSize.disabled = true;
 
 function onInputFileSelection() {
+  resetStfManualGateEditor();
   const previousCanonicalSession = currentCanonicalSession;
   currentCanonicalSession = null;
   resetStfGateCache();
@@ -757,8 +1168,19 @@ listen(infoButton, "click", () => {
 });
 
 listen(processButton, "click", async () => {
+  processClickedThisSession = true;
+  updateUsagePanelVisibility();
   const selectedFiles = Array.from(inputFiles.files || []);
   let files = naturalSortFiles(selectedFiles);
+  if (stfManualEditor.isPainting) {
+    showError(new Error("Finish the current Manual gate stroke before processing."));
+    return;
+  }
+  if (mergeMode.value === "stf" && stfPostprocessMode.value !== "none" && stfManualGate.value === "edit") {
+    stfManualGate.value = "gamma";
+    manualGatePreparingGeneration++;
+    updateStfPostprocessOptionsVisibility();
+  }
   clearError();
   clearResult();
   setProcessing(true);
@@ -807,7 +1229,16 @@ listen(processButton, "click", async () => {
         throw new Error(`Unsupported Panorama finish: ${panoramaFinish.value}`);
       }
     }
+    const selectedManualGate = selectedStfPostprocessPlan().manualGateProcessMode;
+    if (mergeMode.value === "stf" && stfPostprocessMode.value !== "none" &&
+        selectedManualGate !== "off" && !stfManualEditor.isSet) {
+      throw new Error("Manual gate is not set. Choose Edit and paint at least one stroke.");
+    }
     const selectedMergeMode = selectedInternalMergeMode();
+    if (selectedMergeMode === "stf" && stfPostprocessMode.value !== "none" &&
+        selectedManualGate !== "off" && files.length < 2) {
+      throw new Error("STF Manual gate requires at least two input frames.");
+    }
     if (selectedMergeMode === "panorama" && files.length < 2) {
       throw new Error("Panorama requires at least two input images.");
     }
@@ -894,7 +1325,7 @@ listen(processButton, "click", async () => {
       // Frame generation is validated separately and still requires real F values.
       // The aperture-dependent Additional Blur gate cannot be computed without
       // those values. Keep the real-only uniform merge and report the omission.
-      const skippedGateFeatures = [
+      const skippedGateFeatures = selectedPostprocessPlan.manualGateProcessMode === "dominant" ? [] : [
         selectedPostprocessPlan.gateOnly
           ? "Gate preview" : null,
         selectedPostprocessPlan.blurEnabled && !selectedPostprocessPlan.gateOnly ? "Blur" : null,
@@ -905,7 +1336,8 @@ listen(processButton, "click", async () => {
         : "STF missing EXIF F-number: uniform real-image weights were used.";
       trace.warnings.push(warning);
     }
-    const effectivePostprocessPlan = missingStfFNumber && selectedPostprocessPlan.enabled
+    const effectivePostprocessPlan = missingStfFNumber && selectedPostprocessPlan.enabled &&
+      selectedPostprocessPlan.manualGateProcessMode !== "dominant"
       ? buildStfPostprocessPlan({ ...selectedPostprocessPlan, mode: "none" }) : selectedPostprocessPlan;
     const mergePlan = buildMergePlan(
       files,
@@ -934,6 +1366,15 @@ listen(processButton, "click", async () => {
       if (effectivePostprocessPlan.restoreEnabled) {
         mergePlan.stfRestoreReferenceIndex = chooseStfRestoreReferenceIndex(
           fNumbers.map(Number), selectedStfReferenceRank());
+      }
+    }
+    if (effectiveMergeMode === "stf" && effectivePostprocessPlan.enabled &&
+        effectivePostprocessPlan.manualGateProcessMode !== "off") {
+      mergePlan.stfManualGate = { strokes: stfManualEditor.getStrokes(),
+        version: manualGateVersion, alignmentKey: manualGateAlignmentKey,
+        sessionId: manualGatePreparedSessionId };
+      if (!mergePlan.stfManualGate.alignmentKey || mergePlan.stfManualGate.sessionId !== currentCanonicalSession.id) {
+        throw new Error("Manual gate reference alignment is not ready. Open Edit to prepare it.");
       }
     }
     const alignmentPlan = effectiveMergeMode === "panorama"
@@ -2206,8 +2647,16 @@ function removeFileExtension(fileName) {
   return lastDot > 0 ? fileName.slice(0, lastDot) : fileName;
 }
 
-async function readInputInfos(files) {
+async function readInputInfos(files, priorityFile = null) {
   const infos = new Array(files.length);
+  // An early STF Edit preview may already identify its Restore reference.
+  // Read that frame's full metadata first while preserving input indices.
+  const orderedIndices = files.map((_, index) => index);
+  const priorityIndex = priorityFile ? files.indexOf(priorityFile) : -1;
+  if (priorityIndex > 0) {
+    orderedIndices.splice(priorityIndex, 1);
+    orderedIndices.unshift(priorityIndex);
+  }
   let nextIndex = 0;
   let failure = null;
   // RAW metadata uses a threaded LibRaw instance; do not initialize several
@@ -2215,7 +2664,7 @@ async function readInputInfos(files) {
   let rawTail = Promise.resolve();
   async function readNext() {
     while (nextIndex < files.length && !failure) {
-      const index = nextIndex++;
+      const index = orderedIndices[nextIndex++];
       const file = files[index];
       setProgress(`Reading metadata, ICC, and size ${index + 1}/${files.length}...`);
       try {
@@ -2666,6 +3115,7 @@ async function alignAndMergeFilesWithOpenCv(
   outputColorSpace,
   canonicalSession,
   infoTrace: { previewMs: number; add: (label: string, durationMs: number, includedIn?: string) => void; warnings: string[]; transformCacheReused?: boolean | null } | null = null,
+  editorReferenceIndex: number = -1,
 ) {
   const alignmentStartedAt = performance.now();
   if (!canonicalSession || canonicalSession.images.length !== files.length) {
@@ -3006,6 +3456,39 @@ async function alignAndMergeFilesWithOpenCv(
     const width = reader.width;
     const height = reader.height;
 
+    if (editorReferenceIndex >= 0) {
+      if (editorReferenceIndex >= files.length) throw new Error("STF reference frame index is invalid.");
+      // Use sparse aligned Canonical reads, not an unaligned File thumbnail.
+      const stride = Math.max(1, Math.ceil(Math.max(width, height) / 1200));
+      const previewWidth = Math.ceil(width / stride);
+      const previewHeight = Math.ceil(height / stride);
+      const rgba = new Uint8ClampedArray(previewWidth * previewHeight * 4);
+      const output = new Float32Array(3);
+      const lut = buildStfToneMatchLut(mergePlan.gains[editorReferenceIndex],
+        mergePlan.scaledLogs[editorReferenceIndex]);
+      const rowsPerJob = Math.max(stride, stride * 64);
+      for (let y = 0; y < height; y += rowsPerJob) {
+        const rows = Math.min(height - y, rowsPerJob);
+        const linear = await reader.readLinearSampleGrid(editorReferenceIndex, y, rows, stride, 0, 0);
+        applyStfToneMatchInPlace(linear, mergePlan.gains[editorReferenceIndex],
+          mergePlan.scaledLogs[editorReferenceIndex], lut);
+        for (let index = 0; index < linear.length; index += 3) {
+          const row = Math.floor(y / stride) + Math.floor((index / 3) / previewWidth);
+          const col = (index / 3) % previewWidth;
+          const at = (row * previewWidth + col) * 4;
+          convertLinearProPhotoToOutputRgbInto(linear[index], linear[index + 1], linear[index + 2], outputColorSpace, output);
+          rgba[at] = linearToSrgbByteFast(output[0]);
+          rgba[at + 1] = linearToSrgbByteFast(output[1]);
+          rgba[at + 2] = linearToSrgbByteFast(output[2]);
+          rgba[at + 3] = 255;
+        }
+      }
+      return { width: previewWidth, height: previewHeight, rgba,
+        colorSpace: outputColorSpace,
+        alignmentKey: buildStfAlignmentCacheKey({ sessionId: canonicalSession.id,
+          dataRevision: canonicalSession.dataRevision, width, height, alignmentPlan, matrices }) };
+    }
+
     // Phase E: execute merge entirely from Canonical Source + resolved transforms.
     if (needsAlignment) infoTrace?.add("Alignment frames and transforms", performance.now() - alignmentStartedAt);
     mergeStartedAt = performance.now();
@@ -3147,6 +3630,10 @@ async function alignAndMergeFilesWithOpenCv(
       sessionId: canonicalSession.id, dataRevision: canonicalSession.dataRevision,
       width, height, alignmentPlan, matrices,
     } : null;
+    if (mergePlan.stfManualGate && mergePlan.stfManualGate.alignmentKey !==
+        buildStfAlignmentCacheKey(stfAlignedInputs)) {
+      throw new Error("Manual gate alignment has changed. Open Edit and prepare the aligned reference again.");
+    }
     const stfSourceKey = stfAlignedInputs ? buildStfSourceCacheKey({
       ...stfAlignedInputs,
       gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, weights: mergePlan.weights,
@@ -3359,7 +3846,8 @@ let stfGateCache = null;
 function resetStfGateCache() { stfGateCache = null; }
 function stfGateCacheBytes(cache) {
   const buffers = new Set();
-  for (const value of [cache?.ratio, cache?.source, cache?.base, cache?.expanded, cache?.mask]) {
+  for (const value of [cache?.rawRatio, cache?.ratio, cache?.manualMask,
+    cache?.source, cache?.base, cache?.expanded, cache?.mask]) {
     if (value?.buffer) buffers.add(value.buffer);
   }
   let bytes = 0;
@@ -3393,6 +3881,12 @@ async function mergeStfWithPostprocess(
 ) {
   const plan = mergePlan.stfPostprocessPlan;
   if (!plan?.enabled) throw new Error("STF Postprocess was invoked while disabled.");
+  const manualMode = plan.manualGateProcessMode ?? "off";
+  const manualInfo = manualMode !== "off" ? mergePlan.stfManualGate : null;
+  if (manualMode !== "off" && (!manualInfo || !manualInfo.strokes?.length)) {
+    throw new Error("Manual gate is not set.");
+  }
+
   const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
   const [algorithm, poolModule, graphCutModule] = await Promise.all([
     import("./stf-additional-blur"),
@@ -3407,11 +3901,35 @@ async function mergeStfWithPostprocess(
   });
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
-    stfGateCache = { key: gateKey, ratio: null, source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskInfo: null, base: null, baseKey: null,
+    stfGateCache = { key: gateKey, rawRatio: null, ratio: null,
+      manualMask: null, manualMaskKey: null,
+      source: null, sourceWeightsKey: null,
+      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null, base: null, baseKey: null,
       expanded: null, expandedKey: null };
   }
   const cache = stfGateCache;
+  const manualDependencyKey = manualInfo ? JSON.stringify([
+    manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version, width, height,
+  ]) : null;
+  let manualMask = null;
+  if (manualDependencyKey) {
+    if (cache.manualMaskKey !== manualDependencyKey) {
+      // Invalidate only downstream masks/gates; preserve costly real-frame Sobel.
+      cache.manualMask = null; cache.manualMaskKey = null;
+      cache.mask = null; cache.maskKey = null; cache.maskInfo = null;
+      cache.base = null; cache.baseKey = null;
+      cache.expanded = null; cache.expandedKey = null;
+    }
+    manualMask = cache.manualMask;
+    if (!manualMask) {
+      manualMask = buildStfManualGateMask(manualInfo.strokes, width, height);
+      if (!isStfManualMaskSpecified(manualMask)) throw new Error("Manual gate is not set.");
+      if (canCacheStfBuffer(cache, manualMask)) {
+        cache.manualMask = manualMask;
+        cache.manualMaskKey = manualDependencyKey;
+      }
+    }
+  }
   // Unlike the Sobel gate, the real-image source explicitly depends on STF weights.
   // A generated-frame sourceOverride is complete and must always win.
   const sourceWeightsKey = JSON.stringify(Array.from(mergePlan.weights));
@@ -3427,6 +3945,7 @@ async function mergeStfWithPostprocess(
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
+  let rawRatio = cache.rawRatio;
   const ensurePool = async () => {
     if (pool) return pool;
     pool = await poolModule.StfAdditionalBlurWorkerPool.create({
@@ -3438,7 +3957,9 @@ async function mergeStfWithPostprocess(
         matrices,
         gains: new Float32Array(mergePlan.gains),
         scaledLogs: new Float32Array(mergePlan.scaledLogs),
-        weights: new Float32Array(mergePlan.weights), fNumbers,
+        weights: new Float32Array(mergePlan.weights),
+        fNumbers: manualMode === "dominant" && fNumbers.some((f) => !(f > 0))
+          ? fNumbers.map((_, index) => index + 1) : fNumbers,
         ...(restoreReferenceCapture && !stfRestoreReferenceSamples.has(restoreReferenceCapture.key)
           ? { restoreReferenceIndex: restoreReferenceCapture.index } : {}),
       },
@@ -3448,7 +3969,14 @@ async function mergeStfWithPostprocess(
   };
   try {
     const sharpnessStartedAt = performance.now();
-    if (!cache.ratio) {
+    if (manualMode === "dominant") {
+      activeRatio = manualMask;
+    } else if (manualMode === "off" && !activeRatio && rawRatio) {
+      const p = await ensurePool();
+      activeRatio = (await p.volumeClose(rawRatio.slice(), width, height)).values;
+      if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
+    } else if (((manualMode === "gamma" || manualMode === "gamma2") && !rawRatio) ||
+        (manualMode === "off" && !activeRatio)) {
       const p = await ensurePool();
       const sampleGrid = algorithm.buildStfSampleGrid(width, height);
       // Gate normalization uses independent P50/divisor floors at each Sobel scale,
@@ -3511,12 +4039,17 @@ async function mergeStfWithPostprocess(
       algorithm.buildStfDilatedLogRatioInto(dilatedFine, coarseMap, epsilon, coarseMap);
       algorithm.normalizeStfLogRatioBufferInPlace(coarseMap);
       const gateBuffer = coarseMap;
-      setProgress("STF applying Volume Closing 2...");
-      const closed = await p.volumeClose(gateBuffer, width, height);
-      activeRatio = closed.values;
-      // Store large full-resolution buffers only within the cache budget;
-      // oversized maps remain local to this Process and are released after it.
-      if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
+      if (manualMode === "off") {
+        // Preserve the original Off path: Volume Closing takes ownership of
+        // the existing ratio buffer, without an additional full-map copy.
+        setProgress("STF applying Volume Closing 2...");
+        const closed = await p.volumeClose(gateBuffer, width, height);
+        activeRatio = closed.values;
+        if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
+      } else {
+        rawRatio = gateBuffer;
+        if (canCacheStfBuffer(cache, rawRatio)) cache.rawRatio = rawRatio;
+      }
       if (source && cache.ratio && canCacheStfBuffer(cache, source)) {
         cache.source = source;
         cache.sourceWeightsKey = sourceWeightsKey;
@@ -3527,23 +4060,34 @@ async function mergeStfWithPostprocess(
       }
     }
 
+    if (manualMode === "gamma" || manualMode === "gamma2") {
+      if (!rawRatio) throw new Error("STF unclosed ratio is missing for Manual gamma.");
+      const adjusted = rawRatio.slice();
+      applyStfManualGammaInPlace(adjusted, manualMask, manualMode === "gamma2" ? 2 : 1);
+      const p = await ensurePool();
+      setProgress("STF applying Volume Closing to Manual gamma...");
+      activeRatio = (await p.volumeClose(adjusted, width, height)).values;
+    }
     infoTrace?.add("STF sharpness analysis", performance.now() - sharpnessStartedAt, "Merge");
     const gateStartedAt = performance.now();
     const ratio = activeRatio;
     if (!ratio || ratio.length !== width * height) throw new Error("STF base sharpness gate is missing.");
     const effectiveSubjectArea = plan.effectiveSubjectArea;
-    const baseKey = JSON.stringify([effectiveSubjectArea, plan.areaExponent, plan.sigmoid]);
+    const manualKey = manualMode === "off" ? null :
+      [manualMode, manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version];
+    const baseKey = JSON.stringify([effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
     let base = cache.baseKey === baseKey ? cache.base : null;
     if (!base) {
       let gated = ratio;
       if (plan.areaExponent !== null) {
-        if (!cache.mask || cache.maskSubjectArea !== effectiveSubjectArea) {
+        if (!cache.mask || cache.maskSubjectArea !== effectiveSubjectArea || cache.maskKey !== baseKey) {
           const p = await ensurePool();
           setProgress("STF computing Graph Cut mask...");
           const graph = await p.graphCut(ratio.slice(), width, height, effectiveSubjectArea);
           cache.mask = graph.mask;
           cache.maskInfo = graph.info;
           cache.maskSubjectArea = effectiveSubjectArea;
+          cache.maskKey = baseKey;
         }
         gated = graphCutModule.applyStfGraphCutBoost(ratio, width, height,
           cache.mask, cache.maskInfo.workingWidth, cache.maskInfo.workingHeight, plan.areaExponent);
@@ -3556,7 +4100,8 @@ async function mergeStfWithPostprocess(
       // Cache always prioritizes RatioAnalysis and the latest BaseGate.
       cache.base = null; cache.baseKey = null;
       cache.expanded = null; cache.expandedKey = null;
-      if (cache.ratio && (base === ratio || canCacheStfBuffer(cache, base))) {
+      if ((cache.ratio || cache.rawRatio || manualMode === "dominant") &&
+          (base === ratio || canCacheStfBuffer(cache, base))) {
         cache.base = base;
         cache.baseKey = baseKey;
       }
@@ -5382,7 +5927,7 @@ function iccBytesToSearchText(bytes) {
   return text.toLowerCase();
 }
 
-async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false) {
+async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false, priorityImageIndex = -1) {
   const signature = canonicalFilesSignature(files);
   if (
     existingSession &&
@@ -5414,6 +5959,12 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
     existingSession ? { dataRevision: existingSession.dataRevision + 1 } : undefined);
   try {
     const tasks = files.map((file, imageIndex) => ({ imageIndex, file, inputInfo: inputInfos[imageIndex] }));
+    // Manual gate Edit gives the selected reference image first access to the
+    // Canonical worker queue, without changing any output image indices.
+    if (priorityImageIndex >= 0 && priorityImageIndex < tasks.length) {
+      tasks.sort((a, b) =>
+        (a.imageIndex === priorityImageIndex ? -1 : b.imageIndex === priorityImageIndex ? 1 : a.imageIndex - b.imageIndex));
+    }
     const workerUrl = new URL("/generated/local-stack-studio/canonical-input.worker.js", window.location.origin);
     await runCanonicalInputTaskQueue({
       tasks,
@@ -5662,6 +6213,8 @@ function setProcessing(processing) {
   stfSubjectArea.disabled = processing;
   stfPostprocessAreaGuard.disabled = processing;
   stfPostprocessSigmoid.disabled = processing;
+  stfManualGate.disabled = processing;
+  stfManualEditor.setEnabled(!processing && stfManualGate.value === "edit" && stfManualOverlay.width > 0);
   stfReferenceFrame.disabled = processing;
   if (!processing) updateStfPostprocessOptionsVisibility();
   outputFormat.disabled = processing;
@@ -5732,7 +6285,7 @@ function clearResult() {
 
 function setResultPanelVisible(visible) {
   resultPanel.classList.toggle("hidden", !visible);
-  usagePanel.classList.toggle("hidden", visible);
+  updateUsagePanelVisibility();
 }
 
 function clearError() {
@@ -5878,6 +6431,7 @@ function readTiffValue(view, tiffStart, byteLength, type, count, valueOffset, li
 }
 
 return () => {
+  stfManualEditor.dispose();
   for (let i = listenerCleanups.length - 1; i >= 0; i -= 1) {
     listenerCleanups[i]();
   }

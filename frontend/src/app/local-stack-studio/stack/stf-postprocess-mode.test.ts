@@ -1,7 +1,7 @@
 import {
   buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS,
   STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES,
-  STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES,
+  STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES, STF_MANUAL_GATE_MODES,
 } from "./stf-postprocess-mode";
 
 describe("STF Postprocess production option specification", () => {
@@ -133,5 +133,38 @@ describe("STF Postprocess production option specification", () => {
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "invalid" as never })).toThrow();
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, subjectArea: 0.475 })).toThrow();
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, sigmoid: 74 })).toThrow();
+  });
+});
+
+describe("STF Manual gate selection", () => {
+  test("selector order is Off, Edit, Gamma 1, Gamma 2, Dominant", () => {
+    expect([...STF_MANUAL_GATE_MODES]).toEqual(["off", "edit", "gamma", "gamma2", "dominant"]);
+  });
+  test("Off preserves legacy plan; Edit is computed as Gamma", () => {
+    const legacy = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "blur-medium" });
+    expect(legacy.manualGate).toBe("off");
+    expect(legacy.manualGateProcessMode).toBe("off");
+    expect(legacy.areaExponent).toBe(0.85);
+    const edit = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "restore", manualGate: "edit" });
+    expect(edit.manualGate).toBe("edit");
+    expect(edit.manualGateProcessMode).toBe("gamma");
+    expect(edit.areaExponent).toBe(0.85);
+    expect(edit.effectiveSubjectArea).toBe(0.3);
+    const dominantNoSigmoid = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+      mode: "blur-weak", manualGate: "dominant", sigmoid: 0 });
+    expect(dominantNoSigmoid.areaExponent).toBeNull();
+    expect(dominantNoSigmoid.effectiveSubjectArea).toBeNull();
+  });
+  test("Gamma retains Area guard; unsupported values fail validation", () => {
+    const gamma = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+      mode: "gate-restore", manualGate: "gamma" });
+    expect(gamma.areaExponent).toBe(0.85);
+    expect(gamma.manualGateProcessMode).toBe("gamma");
+    const gamma2 = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+      mode: "gate-restore", manualGate: "gamma2" });
+    expect(gamma2.areaExponent).toBe(gamma.areaExponent);
+    expect(gamma2.manualGateProcessMode).toBe("gamma2");
+    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+      manualGate: "unrecognized" as never })).toThrow();
   });
 });

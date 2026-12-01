@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type DragEvent } from "react";
+import { Eraser } from "lucide-react";
 import {
   ImageEditDialog,
   buildDefaultEditParams,
@@ -455,6 +456,17 @@ export default function PageBody() {
                         <option value="100">100%</option>
                       </select>
                     </label>
+                    <label id="stf-manual-gate-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">Manual gate</span>
+                      <select id="stf-manual-gate" defaultValue="off"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
+                        <option value="off">Off</option>
+                        <option value="edit">Edit</option>
+                        <option value="gamma">Gamma 1</option>
+                        <option value="gamma2">Gamma 2</option>
+                        <option value="dominant">Dominant</option>
+                      </select>
+                    </label>
                     <label id="stf-reference-frame-option" className="hidden flex-col items-start gap-1.5">
                       <span className="text-xs font-medium text-gray-500">Reference frame</span>
                       <select
@@ -491,6 +503,32 @@ export default function PageBody() {
           </section>
 
           <section id="error-panel" className="mt-5 hidden rounded-xl border border-red-200 bg-red-50 px-4 py-3 leading-5 text-red-800" role="alert" />
+
+          <section id="stf-manual-editor" className="mt-5 hidden rounded-xl border border-gray-200 bg-white p-3 sm:p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-semibold text-gray-900">Manual gate editor</div>
+              <div className="flex flex-wrap items-center gap-1.5 select-none" role="toolbar" aria-label="Manual gate brush controls">
+                <button id="stf-manual-plus" type="button" title="Protect (+)" aria-label="Protect (+)" className="rounded border border-red-300 bg-red-50 px-3 py-1 text-red-700">＋</button>
+                <button id="stf-manual-minus" type="button" title="Unprotect (-)" aria-label="Unprotect (-)" className="rounded border border-blue-300 bg-blue-50 px-3 py-1 text-blue-700">－</button>
+                <button id="stf-manual-erase" type="button" title="Erase strokes" aria-label="Erase strokes" className="inline-flex items-center justify-center rounded border border-gray-300 px-2 py-1 text-gray-800"><Eraser size={20} strokeWidth={2} aria-hidden="true" /></button>
+                <button id="stf-manual-radius-button" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm">Radius 2%</button>
+                <select id="stf-manual-radius" aria-label="Brush radius" defaultValue="0.02" className="hidden rounded border border-gray-300 bg-white px-2 py-1 text-sm">
+                  <option value="0.001">0.1%</option><option value="0.002">0.2%</option>
+                  <option value="0.005">0.5%</option><option value="0.01">1%</option>
+                  <option value="0.02">2%</option><option value="0.04">4%</option>
+                  <option value="0.08">8%</option>
+                </select>
+                <button id="stf-manual-undo" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm disabled:opacity-40">Undo</button>
+                <button id="stf-manual-redo" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm disabled:opacity-40">Redo</button>
+                <button id="stf-manual-clear" type="button" className="rounded border border-gray-300 px-2 py-1 text-sm disabled:opacity-40">Clear all</button>
+              </div>
+            </div>
+            <p id="stf-manual-status" className="mb-2 text-sm text-gray-600" role="status">Preparing aligned reference image...</p>
+            <div id="stf-manual-canvas-container" className="relative mx-auto hidden w-full max-w-4xl overflow-hidden rounded-lg bg-gray-900">
+              <canvas id="stf-manual-background" className="block h-auto w-full" aria-label="Aligned STF reference image" />
+              <canvas id="stf-manual-overlay" className="absolute inset-0 block h-full w-full touch-none cursor-crosshair" aria-label="Draw manual protection strokes" />
+            </div>
+          </section>
 
           <section id="result-panel" className="mt-6 hidden">
             <div className="flex min-h-48 items-center justify-center rounded-xl border border-gray-200 bg-gray-100 p-3 shadow-inner">
