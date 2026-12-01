@@ -275,6 +275,33 @@ test("Volume Closing delta persists only the work grid and reuses pending writes
   } finally { fake.restore(); }
 });
 
+test("Volume Closing deltas differ by Sobel identity while sharing the same owner", async () => {
+  const fake = withScratchIndexedDb();
+  try {
+    const identity = { sessionId: "volume-delta-multiple", sessionCreatedAt: Date.now(),
+      analysisKey: "same-unfiltered-sobel", width: 3, height: 4 };
+    const variants = [
+      identity,
+      { ...identity, analysisKey: "same-unfiltered-sobel-v2" },
+      { ...identity, analysisKey: "same-unfiltered-sobel-v3" },
+    ];
+    for (let i = 0; i < variants.length; i++) {
+      const delta = new Float32Array(12).fill((i + 1) / 8);
+      expect(await persistStfVolumeDelta(variants[i], delta)).toBe(true);
+    }
+    expect(fake.records.size).toBe(3);
+    for (let i = 0; i < variants.length; i++) {
+      expect(await restoreStfVolumeDelta(variants[i])).toEqual(new Float32Array(12).fill((i + 1) / 8));
+    }
+    expect(await restoreStfVolumeDelta({ ...identity, analysisKey: "same-unfiltered-sobel-v4" })).toBeNull();
+    evictStfVolumeDeltaSession(identity.sessionId);
+    expect(await deleteStackScratchCanonicalSession(identity.sessionId)).toBe(3);
+    expect(fake.records.size).toBe(0);
+    for (const variant of variants) expect(await restoreStfVolumeDelta(variant)).toBeNull();
+  } finally { fake.restore(); }
+});
+
+
 test("Volume Closing delta rejects broken buffers, expires, and isolates another session", async () => {
   const fake = withScratchIndexedDb();
   try {

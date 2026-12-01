@@ -1,6 +1,7 @@
 import {
   volumeCloseGrayscaleInPlace, interpolateStfVolumeUnitRatioInPlace,
   applyStfVolumeDeltaInPlace, resolveStfVolumeWorkingDimensions,
+  applyStfVolumeMorphologicalClosing3InPlace,
 } from "./stf-volume-closing";
 
 describe("Volume Closing 2 directly on once-normalized confidence", () => {
@@ -109,5 +110,11 @@ describe("Volume Closing 2 directly on once-normalized confidence", () => {
     const invalid = info.delta!.slice();
     invalid[1] = NaN;
     expect(() => applyStfVolumeDeltaInPlace(original.slice(), width, height, invalid, width, height)).toThrow();
+  });
+
+  test("fixed 3x3 morphological Closing bridges a one-pixel dark gap on the work grid", () => {
+    const values = Float32Array.from([1, 1, 1, 0, 1, 1, 1, 1, 1]);
+    applyStfVolumeMorphologicalClosing3InPlace(values, 9, 1);
+    expect(values).toEqual(Float32Array.from([1, 1, 1, 1, 1, 1, 1, 1, 1]));
   });
 });

@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-volume-delta-v24-20261201";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-volume-morphclose-v26-20261201";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";

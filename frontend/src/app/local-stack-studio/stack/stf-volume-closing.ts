@@ -3,6 +3,45 @@ export const STF_VOLUME_INTERPOLATED_COST_PER_MP = 256;
 export const STF_VOLUME_INTERPOLATED_MAX_WORK_PIXELS = 2_000_000;
 const LEVEL_COUNT = 65_536;
 
+/** Always stabilize the work grid with a 3x3 grayscale morphological Closing
+ * before the rim-mean Volume Closing is evaluated. This bridges isolated
+ * one-pixel dark gaps while keeping the unfiltered full-resolution rawRatio as
+ * the base signal. */
+export function applyStfVolumeMorphologicalClosing3InPlace(
+  values: Float32Array, width: number, height: number,
+): void {
+  const pixels = width * height;
+  if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1 ||
+      !Number.isSafeInteger(pixels) || values.length !== pixels) {
+    throw new Error("STF Volume Closing morphological-Closing geometry is invalid.");
+  }
+  const dilated = new Float32Array(pixels);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let maximum = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const row = Math.max(0, Math.min(height - 1, y + dy)) * width;
+        for (let dx = -1; dx <= 1; dx++) {
+          maximum = Math.max(maximum, values[row + Math.max(0, Math.min(width - 1, x + dx))]);
+        }
+      }
+      dilated[y * width + x] = maximum;
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let minimum = 1;
+      for (let dy = -1; dy <= 1; dy++) {
+        const row = Math.max(0, Math.min(height - 1, y + dy)) * width;
+        for (let dx = -1; dx <= 1; dx++) {
+          minimum = Math.min(minimum, dilated[row + Math.max(0, Math.min(width - 1, x + dx))]);
+        }
+      }
+      values[y * width + x] = minimum;
+    }
+  }
+}
+
 /**
  * Four-neighbor component-tree closing with a rim-mean volume criterion.
  * The lower-level component's rim is all adjacent outside pixels (counted by
@@ -257,20 +296,26 @@ export function interpolateStfVolumeUnitRatioInPlace(
     }
     for (let i = 0; i < workingPixels; i++) reduced[i] = counts[i] ? sums[i] / counts[i] : 0;
   }
-  const before = workingPixels === pixels ? null : reduced.slice();
+  // Keep the work-grid bridge stabilization *out* of the final gate: only the
+  // incremental rise produced by the rim-mean Volume Closing is propagated
+  // back to the unfiltered rawRatio.
+  applyStfVolumeMorphologicalClosing3InPlace(reduced, workingWidth, workingHeight);
+  const beforeClosing = reduced.slice();
   volumeCloseGrayscaleInPlace(reduced, workingWidth, workingHeight, volumeThreshold);
   if (workingPixels === pixels) {
-    if (captureDelta) {
-      // At <=2MP the working grid *is* the source grid. Persist exact closed
-      // samples instead of rounded uplifts to avoid a one-ULP round trip.
-      info.delta = reduced;
+    for (let i = 0; i < pixels; i++) {
+      const uplift = Math.max(0, reduced[i] - beforeClosing[i]);
+      source[i] = Math.min(1, source[i] + uplift);
     }
-    // Preserve the pre-existing exact same-resolution closing arithmetic.
-    for (let i = 0; i < pixels; i++) source[i] = Math.max(source[i], reduced[i]);
+    if (captureDelta) {
+      // At <=2MP store exact corrected output samples, not floating-point
+      // uplifts, avoiding a one-ULP error on the cache-restore path.
+      info.delta = source.slice();
+    }
     return info;
   }
   const delta = new Float32Array(workingPixels);
-  for (let i = 0; i < workingPixels; i++) delta[i] = Math.max(0, reduced[i] - before![i]);
+  for (let i = 0; i < workingPixels; i++) delta[i] = Math.max(0, reduced[i] - beforeClosing[i]);
   applyStfVolumeDeltaUnchecked(source, width, height, delta, workingWidth, workingHeight);
   if (captureDelta) info.delta = delta;
   return info;

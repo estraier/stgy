@@ -8,10 +8,12 @@ import {
 } from "./stf-volume-closing";
 import type { StfRawRatioIdentity } from "./stf-raw-ratio-cache";
 
-// Increment this identity when the downsample binning, rim-mean Volume Closing,
-// delta computation, full-resolution interpolation, or same-grid payload changes. The base
+// Increment this identity when the downsample binning, fixed 3x3
+// morphological Closing on the 2MP work grid, rim-mean Volume Closing,
+// positive-delta computation, full-resolution interpolation, or same-grid
+// payload changes. The base
 // analysisKey already includes all Sobel inputs and analysis parameters.
-const DELTA_ALGORITHM_VERSION = "stf-volume-rimmean-workgrid-correction-v1";
+const DELTA_ALGORITHM_VERSION = "stf-volume-rimmean-workgrid-morphclose3-v3";
 const RETENTION_MS = 1_800_000;
 
 type PendingDelta = {

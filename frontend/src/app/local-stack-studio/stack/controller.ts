@@ -4011,6 +4011,7 @@ async function mergeStfWithPostprocess(
   }
   const cache = stfGateCache;
   const rawRatioIdentity = { sessionId, sessionCreatedAt, analysisKey: gateKey, width, height };
+  const volumeDeltaIdentity = rawRatioIdentity;
   const manualDependencyKey = manualInfo ? JSON.stringify([
     manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version, width, height,
   ]) : null;
@@ -4044,7 +4045,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-sobel-volume-delta-v24-20261201");
+  workerUrl.searchParams.set("revision", "stf-sobel-volume-morphclose-v26-20261201");
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
@@ -4087,7 +4088,7 @@ async function mergeStfWithPostprocess(
   // uplift, keeping the unclosed rawRatio for a subsequent Manual Gamma Process.
   // Apply both new and restored deltas in the Worker (never on the UI thread).
   const closeUnmodifiedRawRatio = async (values: Float32Array, allowDiskRead: boolean): Promise<Float32Array> => {
-    const cachedDelta = allowDiskRead ? await restoreStfVolumeDelta(rawRatioIdentity) : null;
+    const cachedDelta = allowDiskRead ? await restoreStfVolumeDelta(volumeDeltaIdentity) : null;
     const p = await ensurePool();
     if (cachedDelta) {
       console.debug("STF Volume Closing delta cache: IndexedDB HIT");
@@ -4098,7 +4099,7 @@ async function mergeStfWithPostprocess(
     // the ordinary closed map. Keep rawRatio itself untransferred and reusable.
     const closed = await p.volumeClose(values.slice(), width, height, true);
     if (closed.delta) {
-      void persistStfVolumeDelta(rawRatioIdentity, closed.delta).then((saved) => {
+      void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta).then((saved) => {
         if (!saved) console.debug("STF Volume Closing delta cache: IndexedDB unavailable or quota exceeded");
       });
     }
@@ -4207,7 +4208,7 @@ async function mergeStfWithPostprocess(
       applyStfManualGammaInPlace(adjusted, manualMask, manualMode === "gamma2" ? 2 : 1);
       const p = await ensurePool();
       setProgress("STF applying Volume Closing to Manual gamma...");
-      activeRatio = (await p.volumeClose(adjusted, width, height)).values;
+      activeRatio = (await p.volumeClose(adjusted, width, height, false)).values;
     }
     infoTrace?.add("STF sharpness analysis", performance.now() - sharpnessStartedAt, "Merge");
     const gateStartedAt = performance.now();
