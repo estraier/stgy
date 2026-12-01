@@ -15,7 +15,10 @@ import {
   type StfAreaBinGeometry,
 } from "../stack/stf-coarse-binning";
 import { sampleStfRestoreStripe, type StfRestoreSampleStripe } from "../stack/stf-restore-sampling";
-import { interpolateStfVolumeUnitRatioInPlace } from "../stack/stf-volume-closing";
+import {
+  interpolateStfVolumeUnitRatioInPlace, applyStfVolumeDeltaInPlace,
+  resolveStfVolumeWorkingDimensions,
+} from "../stack/stf-volume-closing";
 import { buildStfGraphCutMask } from "../stack/stf-graph-cut";
 import {
   STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
@@ -132,9 +135,29 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         throw new Error("STF Volume Closing Worker geometry is invalid.");
       }
       const values = new Float32Array(message.unitRatioBuffer);
-      const info = interpolateStfVolumeUnitRatioInPlace(values, width, height);
+      const { delta, ...info } = interpolateStfVolumeUnitRatioInPlace(values, width, height,
+        undefined, undefined, Boolean(message.captureDelta));
+      const deltaBuffer = delta?.buffer as ArrayBuffer | undefined;
       post({ type: "volume-close-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
-        unitRatioBuffer: values.buffer as ArrayBuffer, ...info }, [values.buffer as ArrayBuffer]);
+        unitRatioBuffer: values.buffer as ArrayBuffer, ...info,
+        ...(deltaBuffer ? { deltaBuffer } : {}) },
+      [values.buffer as ArrayBuffer, ...(deltaBuffer ? [deltaBuffer] : [])]);
+      return;
+    }
+    if (message.type === "volume-apply-delta") {
+      ensureInitialized();
+      const { width, height } = message;
+      const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height);
+      if (width !== reader!.width || height !== reader!.height ||
+          message.unitRatioBuffer.byteLength !== width * height * 4 ||
+          message.deltaBuffer.byteLength !== workingWidth * workingHeight * 4) {
+        throw new Error("STF Volume Closing cached delta Worker geometry is invalid.");
+      }
+      const values = new Float32Array(message.unitRatioBuffer);
+      const delta = new Float32Array(message.deltaBuffer);
+      applyStfVolumeDeltaInPlace(values, width, height, delta, workingWidth, workingHeight);
+      post({ type: "volume-delta-applied-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
+        unitRatioBuffer: values.buffer as ArrayBuffer }, [values.buffer as ArrayBuffer]);
       return;
     }
     if (message.type === "graph-cut") {

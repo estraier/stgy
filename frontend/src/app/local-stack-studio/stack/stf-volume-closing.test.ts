@@ -1,4 +1,7 @@
-import { volumeCloseGrayscaleInPlace, interpolateStfVolumeUnitRatioInPlace } from "./stf-volume-closing";
+import {
+  volumeCloseGrayscaleInPlace, interpolateStfVolumeUnitRatioInPlace,
+  applyStfVolumeDeltaInPlace, resolveStfVolumeWorkingDimensions,
+} from "./stf-volume-closing";
 
 describe("Volume Closing 2 directly on once-normalized confidence", () => {
   test("a small central valley is raised without lowering unchanged background", () => {
@@ -68,5 +71,43 @@ describe("Volume Closing 2 directly on once-normalized confidence", () => {
   });
   test("rejects out-of-range input rather than hiding invalid data", () => {
     expect(() => interpolateStfVolumeUnitRatioInPlace(Float32Array.from([0.2, 2]), 2, 1)).toThrow();
+  });
+  test("working-resolution delta reproduces the full Closing output pixel-for-pixel", () => {
+    const width = 173, height = 129, maxWorkPixels = 2_000;
+    const original = Float32Array.from({ length: width * height }, (_, i) => {
+      const x = i % width, y = Math.floor(i / width);
+      return (x > 30 && x < 130 && y > 35 && y < 95) ? 0.21 : ((x * 7 + y * 11) % 117) / 116;
+    });
+    const reference = original.slice();
+    const legacyInfo = interpolateStfVolumeUnitRatioInPlace(reference, width, height, maxWorkPixels);
+    const captured = original.slice();
+    const info = interpolateStfVolumeUnitRatioInPlace(captured, width, height, maxWorkPixels, 256, true);
+    expect(info.delta).toBeDefined();
+    expect(info.delta!.length).toBe(info.workingWidth * info.workingHeight);
+    expect(info.workingWidth * info.workingHeight).toBeLessThanOrEqual(maxWorkPixels);
+    expect(info.workingWidth).toBe(legacyInfo.workingWidth);
+    expect(info.workingHeight).toBe(legacyInfo.workingHeight);
+    expect(captured).toEqual(reference); // capturing must not change arithmetic
+    const restored = original.slice();
+    applyStfVolumeDeltaInPlace(restored, width, height, info.delta!, info.workingWidth, info.workingHeight);
+    expect(restored).toEqual(reference);
+  });
+
+  test("delta remains at or below 2MP on full-resolution input", () => {
+    expect(resolveStfVolumeWorkingDimensions(5472, 3648).workingWidth *
+      resolveStfVolumeWorkingDimensions(5472, 3648).workingHeight).toBeLessThanOrEqual(2_000_000);
+  });
+
+  test("same-resolution delta restore is numerically equivalent and checks data", () => {
+    const width = 21, height = 15;
+    const original = Float32Array.from({ length: width * height }, (_, i) => i === 157 ? 0.1 : 0.9);
+    const expected = original.slice();
+    const info = interpolateStfVolumeUnitRatioInPlace(expected, width, height, 2_000_000, 256, true);
+    const restored = original.slice();
+    applyStfVolumeDeltaInPlace(restored, width, height, info.delta!, width, height);
+    expect(restored).toEqual(expected);
+    const invalid = info.delta!.slice();
+    invalid[1] = NaN;
+    expect(() => applyStfVolumeDeltaInPlace(original.slice(), width, height, invalid, width, height)).toThrow();
   });
 });

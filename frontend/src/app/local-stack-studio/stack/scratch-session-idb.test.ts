@@ -6,6 +6,10 @@ import {
   evictStfRawRatioSession, expireStfRawRatioPending, persistStfRawRatio,
   restoreStfRawRatio, stfRawRatioStorageKey, validateStfRawRatio,
 } from "./stf-raw-ratio-cache";
+import {
+  evictStfVolumeDeltaSession, expireStfVolumeDeltaPending, persistStfVolumeDelta,
+  restoreStfVolumeDelta, stfVolumeDeltaStorageKey, validateStfVolumeDelta,
+} from "./stf-volume-delta-cache";
 
 /** Realistic key-only cursor and key-range IndexedDB stub. It never loads any
  * scratch buffer when sweeping sessions, and preserves records of other tabs. */
@@ -241,4 +245,62 @@ test("STF raw Sobel ratio rejects malformed and unnormalized buffers", async () 
   expect(validateStfRawRatio(new Float32Array([0, -1, 0.5, 1]), 2, 2)).toBe(false);
   expect(validateStfRawRatio(new Float32Array([0, 0.25, 0.5]), 2, 2)).toBe(false);
   expect(await persistStfRawRatio(identity, new Float32Array([0, 0.25, 1.2, 1]))).toBe(false);
+});
+
+
+test("Volume Closing delta persists only the work grid and reuses pending writes", async () => {
+  const fake = withScratchIndexedDb();
+  try {
+    const sessionCreatedAt = Date.now();
+    const identity = { sessionId: "volume-delta-a", sessionCreatedAt,
+      analysisKey: "sober-alignment-tone-v1", width: 3, height: 4 };
+    const different = { ...identity, analysisKey: "new-Sobel-parameters" };
+    const delta = new Float32Array(identity.width * identity.height).fill(0.14);
+    expect(stfVolumeDeltaStorageKey(identity)).not.toBe(stfVolumeDeltaStorageKey(different));
+    expect(stfVolumeDeltaStorageKey(identity)).not.toBe(stfRawRatioStorageKey(identity));
+    expect(await restoreStfVolumeDelta(identity)).toBeNull();
+    const pending = persistStfVolumeDelta(identity, delta);
+    expect(await restoreStfVolumeDelta(identity)).toEqual(delta);
+    expect(await pending).toBe(true);
+    expect(fake.records.size).toBe(1);
+    expect(fake.records.get(stfVolumeDeltaStorageKey(identity))?.byteLength).toBe(delta.byteLength);
+    expect(await restoreStfVolumeDelta(identity)).toEqual(delta);
+    expect(await restoreStfVolumeDelta(different)).toBeNull();
+    const readsBeforeDelete = fake.bufferReadCount;
+    evictStfVolumeDeltaSession(identity.sessionId);
+    expect(await deleteStackScratchCanonicalSession(identity.sessionId)).toBe(1);
+    expect(await restoreStfVolumeDelta(identity)).toBeNull();
+    expect(fake.bufferReadCount).toBe(readsBeforeDelete);
+    expect(await persistStfVolumeDelta(identity, delta)).toBe(false);
+  } finally { fake.restore(); }
+});
+
+test("Volume Closing delta rejects broken buffers, expires, and isolates another session", async () => {
+  const fake = withScratchIndexedDb();
+  try {
+    const sessionCreatedAt = Date.now();
+    const a = { sessionId: "volume-delta-expired", sessionCreatedAt,
+      analysisKey: "same-sobel", width: 2, height: 2 };
+    const b = { ...a, sessionId: "volume-delta-other" };
+    const delta = new Float32Array([0.1, 0.2, 0.3, 0.4]);
+    expect(validateStfVolumeDelta(delta, a)).toBe(true);
+    expect(validateStfVolumeDelta(new Float32Array([0.1, NaN, 0.3, 0.4]), a)).toBe(false);
+    expect(validateStfVolumeDelta(new Float32Array([0.1, -0.2, 0.3, 0.4]), a)).toBe(false);
+    expect(validateStfVolumeDelta(new Float32Array([0.1, 0.2]), a)).toBe(false);
+    expect(await persistStfVolumeDelta(a, new Float32Array([0, 2, 0, 0]))).toBe(false);
+    const first = persistStfVolumeDelta(a, delta);
+    const second = persistStfVolumeDelta(b, delta);
+    evictStfVolumeDeltaSession(a.sessionId);
+    expect(await restoreStfVolumeDelta(a)).toBeNull();
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    await deleteStackScratchCanonicalSession(a.sessionId);
+    expect(await restoreStfVolumeDelta(a)).toBeNull();
+    expect(await restoreStfVolumeDelta(b)).toEqual(delta);
+    expireStfVolumeDeltaPending(sessionCreatedAt - 1);
+    expect(await restoreStfVolumeDelta(b)).toEqual(delta);
+    // Corrupted persisted delta must never be applied to a normalized ratio.
+    fake.records.set(stfVolumeDeltaStorageKey(b), new Float32Array([0, NaN, 0, 1]).buffer);
+    expect(await restoreStfVolumeDelta(b)).toBeNull();
+  } finally { fake.restore(); }
 });

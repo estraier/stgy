@@ -6,6 +6,8 @@ const mockScratchDelete = jest.fn<Promise<number>, [string]>();
 const mockFlowDelete = jest.fn<Promise<number>, [string]>();
 const mockSobelEvict = jest.fn<void, [string]>();
 const mockSobelExpire = jest.fn<void, [number]>();
+const mockDeltaEvict = jest.fn<void, [string]>();
+const mockDeltaExpire = jest.fn<void, [number]>();
 
 jest.mock("./canonical-source", () => ({
   purgeExpiredCanonicalSessions: (cutoff: number) => mockCanonicalCleanup(cutoff),
@@ -23,6 +25,10 @@ jest.mock("./stf-raw-ratio-cache", () => ({
   evictStfRawRatioSession: (id: string) => mockSobelEvict(id),
   expireStfRawRatioPending: (cutoff: number) => mockSobelExpire(cutoff),
 }));
+jest.mock("./stf-volume-delta-cache", () => ({
+  evictStfVolumeDeltaSession: (id: string) => mockDeltaEvict(id),
+  expireStfVolumeDeltaPending: (cutoff: number) => mockDeltaExpire(cutoff),
+}));
 
 describe("LSS new-session cleanup", () => {
   let now = 10_000_000;
@@ -37,6 +43,8 @@ describe("LSS new-session cleanup", () => {
     mockFlowDelete.mockReset().mockResolvedValue(0);
     mockSobelEvict.mockReset();
     mockSobelExpire.mockReset();
+    mockDeltaEvict.mockReset();
+    mockDeltaExpire.mockReset();
     jest.spyOn(Date, "now").mockImplementation(() => now);
   });
   afterEach(() => { jest.restoreAllMocks(); });
@@ -48,6 +56,7 @@ describe("LSS new-session cleanup", () => {
     expect(mockScratchCleanup).toHaveBeenCalledWith(now - 1_800_000);
     expect(mockFlowCleanup).toHaveBeenCalledWith(now - 1_800_000);
     expect(mockSobelExpire).toHaveBeenCalledWith(now - 1_800_000);
+    expect(mockDeltaExpire).toHaveBeenCalledWith(now - 1_800_000);
     now += 1;
     await cleanupLssTemporaryCacheOnNewSession();
     expect(mockCanonicalCleanup).toHaveBeenCalledTimes(2);
@@ -67,6 +76,7 @@ describe("LSS new-session cleanup", () => {
     expect(mockScratchDelete).toHaveBeenCalledWith("previous-tab-session");
     expect(mockFlowDelete).toHaveBeenCalledWith("previous-tab-session");
     expect(mockSobelEvict).toHaveBeenCalledWith("previous-tab-session");
+    expect(mockDeltaEvict).toHaveBeenCalledWith("previous-tab-session");
   });
 
   test("one failing store never suppresses the other two deletions", async () => {
@@ -76,5 +86,6 @@ describe("LSS new-session cleanup", () => {
     expect(mockScratchDelete).toHaveBeenCalledWith("previous-tab-session");
     expect(mockFlowDelete).toHaveBeenCalledWith("previous-tab-session");
     expect(mockSobelEvict).toHaveBeenCalledWith("previous-tab-session");
+    expect(mockDeltaEvict).toHaveBeenCalledWith("previous-tab-session");
   });
 });

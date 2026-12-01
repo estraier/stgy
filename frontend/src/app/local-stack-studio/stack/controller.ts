@@ -29,6 +29,7 @@ import {
 } from "./postprocess";
 import { cleanupLssTemporaryCacheOnNewSession, deleteLssSession } from "./cache-cleanup";
 import { persistStfRawRatio, restoreStfRawRatio } from "./stf-raw-ratio-cache";
+import { persistStfVolumeDelta, restoreStfVolumeDelta } from "./stf-volume-delta-cache";
 import {
   createStackScratchSessionId as createMedianScratchSessionId,
   deleteStackScratchBuffers as deleteScratchBuffers,
@@ -4043,7 +4044,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-sobel-worker-mean-v23-20261130");
+  workerUrl.searchParams.set("revision", "stf-sobel-volume-delta-v24-20261201");
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
@@ -4081,13 +4082,35 @@ async function mergeStfWithPostprocess(
     });
     return pool;
   };
+  // Manual Off uses the stable raw Sobel map, so its 2MP Closing uplift is
+  // independent of Manual strokes/Subject area/Gamma/Graph Cut. Cache only the
+  // uplift, keeping the unclosed rawRatio for a subsequent Manual Gamma Process.
+  // Apply both new and restored deltas in the Worker (never on the UI thread).
+  const closeUnmodifiedRawRatio = async (values: Float32Array, allowDiskRead: boolean): Promise<Float32Array> => {
+    const cachedDelta = allowDiskRead ? await restoreStfVolumeDelta(rawRatioIdentity) : null;
+    const p = await ensurePool();
+    if (cachedDelta) {
+      console.debug("STF Volume Closing delta cache: IndexedDB HIT");
+      return p.applyVolumeDelta(values.slice(), width, height, cachedDelta);
+    }
+    setProgress("STF applying Volume Closing 2...");
+    // The worker transfers only the <=2MP positive difference in addition to
+    // the ordinary closed map. Keep rawRatio itself untransferred and reusable.
+    const closed = await p.volumeClose(values.slice(), width, height, true);
+    if (closed.delta) {
+      void persistStfVolumeDelta(rawRatioIdentity, closed.delta).then((saved) => {
+        if (!saved) console.debug("STF Volume Closing delta cache: IndexedDB unavailable or quota exceeded");
+      });
+    }
+    console.debug("STF Volume Closing delta cache: MISS (computed; IndexedDB write requested)");
+    return closed.values;
+  };
   try {
     const sharpnessStartedAt = performance.now();
     if (manualMode === "dominant") {
       activeRatio = manualMask;
     } else if (manualMode === "off" && !activeRatio && rawRatio) {
-      const p = await ensurePool();
-      activeRatio = (await p.volumeClose(rawRatio.slice(), width, height)).values;
+      activeRatio = await closeUnmodifiedRawRatio(rawRatio, true);
       if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
     } else if (((manualMode === "gamma" || manualMode === "gamma2") && !rawRatio) ||
         (manualMode === "off" && !activeRatio)) {
@@ -4164,10 +4187,8 @@ async function mergeStfWithPostprocess(
       });
       console.debug("STF Sobel rawRatio cache: MISS (computed; IndexedDB write requested)");
       if (manualMode === "off") {
-        setProgress("STF applying Volume Closing 2...");
-        // Worker transfer may detach its input; never transfer rawRatio itself.
-        const closed = await p.volumeClose(rawRatio.slice(), width, height);
-        activeRatio = closed.values;
+        // Newly computed Sobel has no matching delta; do not incur an IDB miss.
+        activeRatio = await closeUnmodifiedRawRatio(rawRatio, false);
         if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
       }
       if (source && cache.ratio && canCacheStfBuffer(cache, source)) {

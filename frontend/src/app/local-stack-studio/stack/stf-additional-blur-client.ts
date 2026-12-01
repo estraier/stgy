@@ -7,6 +7,7 @@ import {
   type StfAdditionalBlurWorkerAnalyzeStripeResponse,
   type StfAdditionalBlurWorkerGraphCutResponse,
   type StfAdditionalBlurWorkerVolumeClosingResponse,
+  type StfAdditionalBlurWorkerDeltaAppliedResponse,
   type StfAdditionalBlurWorkerBlurStripeResponse,
   type StfAdditionalBlurWorkerExpandGateStripeResponse,
 } from "../workers/protocols/stf-additional-blur-protocol";
@@ -86,15 +87,31 @@ export class StfAdditionalBlurWorkerClient {
       type: "configure-relative-floors", fineFloors, coarseFloors,
     }, []).then((r) => ({ fineFloors: r.fineFloors, coarseFloors: r.coarseFloors }));
   }
-  volumeClose(values: Float32Array, width: number, height: number): Promise<{
-    values: Float32Array; info: { workingWidth: number; workingHeight: number; volumeThreshold: number };
+  volumeClose(values: Float32Array, width: number, height: number, captureDelta = false): Promise<{
+    values: Float32Array; delta?: Float32Array;
+    info: { workingWidth: number; workingHeight: number; volumeThreshold: number };
   }> {
     const unitRatioBuffer = values.buffer as ArrayBuffer;
-    return this.request("volume-close-result", { type: "volume-close", width, height, unitRatioBuffer },
-      [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerVolumeClosingResponse) => {
+    return this.request("volume-close-result", {
+      type: "volume-close", width, height, unitRatioBuffer, captureDelta,
+    }, [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerVolumeClosingResponse) => {
       checkVersion(r.protocolVersion);
+      if (captureDelta && !r.deltaBuffer) throw new Error("STF Volume Closing Worker did not return delta.");
       return { values: new Float32Array(asBuffer(r.unitRatioBuffer, "closed gate")),
+        ...(r.deltaBuffer ? { delta: new Float32Array(asBuffer(r.deltaBuffer, "Volume Closing delta")) } : {}),
         info: { workingWidth: r.workingWidth, workingHeight: r.workingHeight, volumeThreshold: r.volumeThreshold } };
+    });
+  }
+  applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array): Promise<Float32Array> {
+    const unitRatioBuffer = values.buffer as ArrayBuffer;
+    const deltaBuffer = delta.buffer as ArrayBuffer;
+    return this.request("volume-delta-applied-result", {
+      type: "volume-apply-delta", width, height, unitRatioBuffer, deltaBuffer,
+    // Keep the small delta buffer intact for another concurrent Process;
+    // postMessage clones it while only the full-resolution working copy transfers.
+    }, [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerDeltaAppliedResponse) => {
+      checkVersion(r.protocolVersion);
+      return new Float32Array(asBuffer(r.unitRatioBuffer, "Volume Closing delta result"));
     });
   }
   graphCut(confidence: Float32Array, width: number, height: number, subjectArea: number): Promise<{

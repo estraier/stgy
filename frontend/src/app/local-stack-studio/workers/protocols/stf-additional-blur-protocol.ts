@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-worker-mean-v23-20261130";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-volume-delta-v24-20261201";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -24,7 +24,10 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "configure-relative-floors"; requestId: number;
       fineFloors: [number, number, number][]; coarseFloors: [number, number, number][] }
   | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean }
-  | { type: "volume-close"; requestId: number; width: number; height: number; unitRatioBuffer: ArrayBuffer }
+  | { type: "volume-close"; requestId: number; width: number; height: number;
+      unitRatioBuffer: ArrayBuffer; captureDelta?: boolean }
+  | { type: "volume-apply-delta"; requestId: number; width: number; height: number;
+      unitRatioBuffer: ArrayBuffer; deltaBuffer: ArrayBuffer }
   | { type: "graph-cut"; requestId: number; width: number; height: number; subjectArea: number; confidenceBuffer: ArrayBuffer }
   | { type: "expand-gate-stripe"; requestId: number; regionHeight: number; coreOffsetY: number; coreHeight: number;
       radius: number; gateBuffer: ArrayBuffer }
@@ -49,6 +52,11 @@ export type StfAdditionalBlurWorkerConfigureFloorsResponse = {
 export type StfAdditionalBlurWorkerVolumeClosingResponse = {
   type: "volume-close-result"; requestId: number; protocolVersion: string;
   unitRatioBuffer: ArrayBuffer; workingWidth: number; workingHeight: number; volumeThreshold: number;
+  deltaBuffer?: ArrayBuffer;
+};
+export type StfAdditionalBlurWorkerDeltaAppliedResponse = {
+  type: "volume-delta-applied-result"; requestId: number; protocolVersion: string;
+  unitRatioBuffer: ArrayBuffer;
 };
 export type StfAdditionalBlurWorkerGraphCutResponse = {
   type: "graph-cut-result"; requestId: number; protocolVersion: string;
@@ -69,6 +77,7 @@ export type StfAdditionalBlurWorkerResponse =
   | StfAdditionalBlurWorkerBrightnessSampleResponse
   | StfAdditionalBlurWorkerConfigureFloorsResponse
   | StfAdditionalBlurWorkerVolumeClosingResponse
+  | StfAdditionalBlurWorkerDeltaAppliedResponse
   | StfAdditionalBlurWorkerGraphCutResponse
   | StfAdditionalBlurWorkerBlurStripeResponse
   | StfAdditionalBlurWorkerExpandGateStripeResponse

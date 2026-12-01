@@ -130,6 +130,85 @@ export function volumeCloseGrayscaleInPlace(
 
 }
 
+
+/** The work-grid geometry is part of the persisted delta's identity. */
+export function resolveStfVolumeWorkingDimensions(
+  width: number, height: number, maxWorkPixels = STF_VOLUME_INTERPOLATED_MAX_WORK_PIXELS,
+): { workingWidth: number; workingHeight: number } {
+  if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1 ||
+      !Number.isSafeInteger(width * height) ||
+      !Number.isInteger(maxWorkPixels) || maxWorkPixels < 1) {
+    throw new Error("STF Volume Closing work-grid geometry is invalid.");
+  }
+  const pixels = width * height;
+  const scale = Math.min(1, Math.sqrt(maxWorkPixels / pixels));
+  let workingWidth = Math.max(1, Math.round(width * scale));
+  let workingHeight = Math.max(1, Math.round(height * scale));
+  while (workingWidth * workingHeight > maxWorkPixels) {
+    if (workingWidth >= workingHeight && workingWidth > 1) workingWidth--;
+    else workingHeight--;
+  }
+  return { workingWidth, workingHeight };
+}
+
+/** Apply the cached work-grid Closing correction to the original rawRatio.
+ * Above 2MP it contains positive uplifts using the original pixel-center
+ * interpolation and 1e-7 cutoff; at <=2MP it contains exact closed samples
+ * (max-merged) to preserve Float32 rounding. This is not a second close.
+ * The caller retains the original rawRatio for Manual Gamma modes. */
+export function applyStfVolumeDeltaInPlace(
+  source: Float32Array, width: number, height: number,
+  delta: Float32Array, workingWidth: number, workingHeight: number,
+): void {
+  if (!Number.isSafeInteger(width * height) || width < 1 || height < 1 ||
+      !Number.isInteger(width) || !Number.isInteger(height) ||
+      !Number.isInteger(workingWidth) || !Number.isInteger(workingHeight) ||
+      workingWidth < 1 || workingHeight < 1 || workingWidth > width || workingHeight > height ||
+      source.length !== width * height || delta.length !== workingWidth * workingHeight) {
+    throw new Error("STF Volume Closing delta geometry is invalid.");
+  }
+  for (let i = 0; i < delta.length; i++) {
+    if (!Number.isFinite(delta[i]) || delta[i] < 0 || delta[i] > 1) {
+      throw new Error("STF Volume Closing delta must be in [0,1].");
+    }
+  }
+  for (let i = 0; i < source.length; i++) {
+    if (!Number.isFinite(source[i]) || source[i] < 0 || source[i] > 1) {
+      throw new Error("STF Volume Closing requires normalized values in [0,1].");
+    }
+  }
+  applyStfVolumeDeltaUnchecked(source, width, height, delta, workingWidth, workingHeight);
+}
+
+function applyStfVolumeDeltaUnchecked(
+  source: Float32Array, width: number, height: number,
+  delta: Float32Array, workingWidth: number, workingHeight: number,
+): void {
+  if (workingWidth === width && workingHeight === height) {
+    // With no downscale, use the stored closed samples as an exact correction
+    // map. Storing rounded Float32 uplifts and re-adding them could move a
+    // handful of pixels by one ULP; max reproduces the original operation.
+    for (let i = 0; i < source.length; i++) {
+      source[i] = Math.max(source[i], delta[i]);
+    }
+    return;
+  }
+  for (let y = 0; y < height; y++) {
+    const fy = Math.max(0, Math.min(workingHeight - 1, (y + 0.5) * workingHeight / height - 0.5));
+    const y0 = Math.floor(fy), y1 = Math.min(workingHeight - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < width; x++) {
+      const fx = Math.max(0, Math.min(workingWidth - 1, (x + 0.5) * workingWidth / width - 0.5));
+      const x0 = Math.floor(fx), x1 = Math.min(workingWidth - 1, x0 + 1), tx = fx - x0;
+      const top = delta[y0 * workingWidth + x0] * (1 - tx) + delta[y0 * workingWidth + x1] * tx;
+      const bottom = delta[y1 * workingWidth + x0] * (1 - tx) + delta[y1 * workingWidth + x1] * tx;
+      const uplift = top * (1 - ty) + bottom * ty;
+      if (uplift <= 1e-7) continue;
+      const index = y * width + x;
+      source[index] = Math.min(1, source[index] + uplift);
+    }
+  }
+}
+
 /**
  * Apply Volume Closing directly to an already P3/P97-normalized [0,1] map.
  * Down/up sampling propagates only positive Closing changes; the working
@@ -141,7 +220,8 @@ export function interpolateStfVolumeUnitRatioInPlace(
   height: number,
   maxWorkPixels = STF_VOLUME_INTERPOLATED_MAX_WORK_PIXELS,
   volumePerMP = STF_VOLUME_INTERPOLATED_COST_PER_MP,
-): { workingWidth: number; workingHeight: number; volumeThreshold: number } {
+  captureDelta = false,
+): { workingWidth: number; workingHeight: number; volumeThreshold: number; delta?: Float32Array } {
   const pixels = width * height;
   if (!Number.isSafeInteger(pixels) || pixels < 1 || !Number.isInteger(width) || width < 1 ||
     !Number.isInteger(height) || height < 1 || source.length !== pixels ||
@@ -154,17 +234,11 @@ export function interpolateStfVolumeUnitRatioInPlace(
       throw new Error("STF Volume Closing requires normalized values in [0,1].");
     }
   }
-  const scale = Math.min(1, Math.sqrt(maxWorkPixels / pixels));
-  let workingWidth = Math.max(1, Math.round(width * scale));
-  let workingHeight = Math.max(1, Math.round(height * scale));
-  // Independent width/height rounding can exceed the exact working-pixel cap.
-  while (workingWidth * workingHeight > maxWorkPixels) {
-    if (workingWidth >= workingHeight && workingWidth > 1) workingWidth--;
-    else workingHeight--;
-  }
+  const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height, maxWorkPixels);
   const workingPixels = workingWidth * workingHeight;
   const volumeThreshold = volumePerMP * workingPixels / 1_000_000;
-  const info = { workingWidth, workingHeight, volumeThreshold };
+  const info: { workingWidth: number; workingHeight: number; volumeThreshold: number; delta?: Float32Array } =
+    { workingWidth, workingHeight, volumeThreshold };
   if (!(volumeThreshold > 0)) return info;
 
   const reduced = new Float32Array(workingPixels);
@@ -186,24 +260,18 @@ export function interpolateStfVolumeUnitRatioInPlace(
   const before = workingPixels === pixels ? null : reduced.slice();
   volumeCloseGrayscaleInPlace(reduced, workingWidth, workingHeight, volumeThreshold);
   if (workingPixels === pixels) {
+    if (captureDelta) {
+      // At <=2MP the working grid *is* the source grid. Persist exact closed
+      // samples instead of rounded uplifts to avoid a one-ULP round trip.
+      info.delta = reduced;
+    }
+    // Preserve the pre-existing exact same-resolution closing arithmetic.
     for (let i = 0; i < pixels; i++) source[i] = Math.max(source[i], reduced[i]);
     return info;
   }
   const delta = new Float32Array(workingPixels);
   for (let i = 0; i < workingPixels; i++) delta[i] = Math.max(0, reduced[i] - before![i]);
-  for (let y = 0; y < height; y++) {
-    const fy = Math.max(0, Math.min(workingHeight - 1, (y + 0.5) * workingHeight / height - 0.5));
-    const y0 = Math.floor(fy), y1 = Math.min(workingHeight - 1, y0 + 1), ty = fy - y0;
-    for (let x = 0; x < width; x++) {
-      const fx = Math.max(0, Math.min(workingWidth - 1, (x + 0.5) * workingWidth / width - 0.5));
-      const x0 = Math.floor(fx), x1 = Math.min(workingWidth - 1, x0 + 1), tx = fx - x0;
-      const top = delta[y0 * workingWidth + x0] * (1 - tx) + delta[y0 * workingWidth + x1] * tx;
-      const bottom = delta[y1 * workingWidth + x0] * (1 - tx) + delta[y1 * workingWidth + x1] * tx;
-      const uplift = top * (1 - ty) + bottom * ty;
-      if (uplift <= 1e-7) continue;
-      const index = y * width + x;
-      source[index] = Math.min(1, source[index] + uplift);
-    }
-  }
+  applyStfVolumeDeltaUnchecked(source, width, height, delta, workingWidth, workingHeight);
+  if (captureDelta) info.delta = delta;
   return info;
 }

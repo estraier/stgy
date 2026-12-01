@@ -59,8 +59,11 @@ export class StfAdditionalBlurWorkerPool {
     onComplete: (job: LinearMergeStripeJob, samples: Float32Array, completed: number, total: number) => void | Promise<void>) {
     return this.runJobs(jobs, (client, job) => client.sampleBrightnessStripe(job, grid), onComplete);
   }
-  volumeClose(values: Float32Array, width: number, height: number) {
-    return this.clients[0].volumeClose(values, width, height);
+  volumeClose(values: Float32Array, width: number, height: number, captureDelta = false) {
+    return this.clients[0].volumeClose(values, width, height, captureDelta);
+  }
+  applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array) {
+    return this.clients[0].applyVolumeDelta(values, width, height, delta);
   }
   graphCut(values: Float32Array, width: number, height: number, subjectArea: number) {
     return this.clients[0].graphCut(values, width, height, subjectArea);
