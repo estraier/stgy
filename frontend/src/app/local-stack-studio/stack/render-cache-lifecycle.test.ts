@@ -55,10 +55,11 @@ test("changing file selection immediately clears the old result before retiring 
     },
     updateStfReferenceFrameOptions: () => {},
     updateStfPostprocessOptionsVisibility: () => {},
+    startInputPreparation: () => order.push("start input preparation"),
   };
   const context = mount(["onInputFileSelection"], deps);
   vm.runInContext("onInputFileSelection()", context);
-  expect(order).toEqual(["manual gate", "clear rendered output", "gate cache", "source cache", "delete prior session"]);
+  expect(order).toEqual(["manual gate", "clear rendered output", "gate cache", "source cache", "delete prior session", "start input preparation"]);
   expect(context.currentCanonicalSession).toBeNull();
   expect(deps.fileCount.textContent).toBe("1 file selected");
 });

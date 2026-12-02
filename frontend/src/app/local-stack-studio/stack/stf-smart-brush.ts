@@ -14,6 +14,13 @@ export type StfSmartCoverage = Readonly<{
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const smoothstep = (x: number) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t); };
+// An exact Float64 sRGB decode LUT keeps repeated OKLab conversions fast when
+// the Manual gate display Exposure/Clarity sliders change. The values match
+// the former per-pixel calculation for each integer channel byte.
+const SRGB_LINEAR8 = Float64Array.from({ length: 256 }, (_, n) => {
+  const v = n / 255;
+  return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+});
 
 /** Convert from sRGB bytes, not from linear Canonical values. */
 export function srgbImageToOklab(rgba: Uint8ClampedArray, width: number, height: number): Float32Array {
@@ -22,12 +29,8 @@ export function srgbImageToOklab(rgba: Uint8ClampedArray, width: number, height:
     throw new Error("Smart brush aligned preview geometry is invalid.");
   }
   const output = new Float32Array(width * height * 3);
-  const linear = (n: number) => {
-    const v = n / 255;
-    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-  };
   for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
-    const r = linear(rgba[i]), g = linear(rgba[i + 1]), b = linear(rgba[i + 2]);
+    const r = SRGB_LINEAR8[rgba[i]], g = SRGB_LINEAR8[rgba[i + 1]], b = SRGB_LINEAR8[rgba[i + 2]];
     const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
     const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
     const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);

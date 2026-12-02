@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type DragEvent } from "react";
-import { Eraser } from "lucide-react";
+import { Contrast, Eraser, Sun } from "lucide-react";
 import {
   ImageEditDialog,
   buildDefaultEditParams,
@@ -534,6 +534,20 @@ export default function PageBody() {
             <div id="stf-manual-canvas-container" className="relative mx-auto hidden w-full max-w-4xl overflow-hidden rounded-lg bg-gray-900">
               <canvas id="stf-manual-background" className="block h-auto w-full" aria-label="Aligned STF reference image" />
               <canvas id="stf-manual-overlay" className="absolute inset-0 block h-full w-full touch-none cursor-crosshair" aria-label="Draw manual protection strokes" />
+            </div>
+            <div className="mx-auto mt-3 flex w-full max-w-4xl items-center gap-3 sm:gap-5" role="group" aria-label="Manual gate reference display adjustments">
+              <label className="flex min-w-0 flex-1 items-center gap-2" title="Exposure (display and future Smart brush only)">
+                <Sun size={19} strokeWidth={1.8} className="shrink-0 text-gray-600" aria-hidden="true" />
+                <input id="stf-manual-exposure" type="range" min="-4" max="4" step="0.1" defaultValue="0"
+                  aria-label="Manual gate exposure" className="min-w-0 flex-1 accent-gray-700" />
+                <output id="stf-manual-exposure-value" htmlFor="stf-manual-exposure" className="w-12 shrink-0 text-right text-xs tabular-nums text-gray-600">0 EV</output>
+              </label>
+              <label className="flex min-w-0 flex-1 items-center gap-2" title="Clarity (display and future Smart brush only)">
+                <Contrast size={19} strokeWidth={1.8} className="shrink-0 text-gray-600" aria-hidden="true" />
+                <input id="stf-manual-clarity" type="range" min="-100" max="100" step="1" defaultValue="0"
+                  aria-label="Manual gate clarity" className="min-w-0 flex-1 accent-gray-700" />
+                <output id="stf-manual-clarity-value" htmlFor="stf-manual-clarity" className="w-7 shrink-0 text-right text-xs tabular-nums text-gray-600">0</output>
+              </label>
             </div>
           </section>
 

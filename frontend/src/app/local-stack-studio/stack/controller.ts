@@ -106,6 +106,7 @@ import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF
 import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
 import { StfManualGateEditor } from "./stf-manual-gate-editor";
+import { createStfManualPreviewToneSource, renderStfManualPreviewTone } from "./stf-manual-preview-tone";
 import { buildStfManualGateMask, isStfManualMaskSpecified, applyStfManualGammaInPlace } from "./stf-manual-gate";
 import { StfRestoreAreaSampleAccumulator, sampleStfRestoreImage, sampleStfRestoreStripe } from "./stf-restore-sampling";
 import {
@@ -249,6 +250,10 @@ const stfManualStatus = getElement("stf-manual-status");
 const stfManualCanvasContainer = getElement("stf-manual-canvas-container");
 const stfManualBackground = getElement("stf-manual-background");
 const stfManualOverlay = getElement("stf-manual-overlay");
+const stfManualExposure = getElement("stf-manual-exposure");
+const stfManualClarity = getElement("stf-manual-clarity");
+const stfManualExposureValue = getElement("stf-manual-exposure-value");
+const stfManualClarityValue = getElement("stf-manual-clarity-value");
 const stfReferenceFrameOption = getElement("stf-reference-frame-option");
 const stfReferenceFrame = getElement("stf-reference-frame");
 const alignmentMode = getElement("alignment-mode");
@@ -268,6 +273,12 @@ let manualGateBackgroundPreparing = false;
 let manualGateAlignmentKey: string | null = null;
 let manualGatePreparedSessionId: string | null = null;
 let manualGatePreparingGeneration = 0;
+// The editor's original color-managed sRGB pixels are immutable. Exposure and
+// Clarity apply only to the displayed reference and future Smart color samples;
+// committed strokes and Canonical input are never modified.
+let manualGateToneSource = null;
+let manualGateToneFrame = 0;
+let manualGateTonePending = false;
 const stfManualEditor = new StfManualGateEditor(
   stfManualOverlay, getElement("stf-manual-undo"), getElement("stf-manual-redo"),
   getElement("stf-manual-clear"), getElement("stf-manual-radius"), getElement("stf-manual-smart"),
@@ -284,6 +295,10 @@ const stfManualEditor = new StfManualGateEditor(
         showAlignedStfManualPreview(pending.preview);
       }
     }
+    if (!stfManualEditor.isPainting && manualGateTonePending) {
+      manualGateTonePending = false;
+      scheduleStfManualPreviewTone();
+    }
   },
   (message) => {
     stfManualStatus.textContent = message;
@@ -291,6 +306,13 @@ const stfManualEditor = new StfManualGateEditor(
   },
 );
 function resetStfManualGateEditor() {
+  if (manualGateToneFrame) cancelAnimationFrame(manualGateToneFrame);
+  manualGateToneFrame = 0;
+  manualGateTonePending = false;
+  manualGateToneSource = null;
+  stfManualExposure.value = "0";
+  stfManualClarity.value = "0";
+  updateStfManualPreviewToneLabels();
   manualGatePreparingGeneration++;
   manualGateBackgroundPreparing = false;
   manualGatePendingAlignedPreview = null;
@@ -362,6 +384,141 @@ function loadExifMetadataModule() {
 }
 
 let currentCanonicalSession = null;
+// A selection owns one metadata/Canonical preparation, shared by Process and
+// the STF Manual gate Editor. Changing the selection invalidates that owner.
+let inputSelectionGeneration = 0;
+let inputPreparation = null;
+
+function isCurrentInputPreparation(entry) {
+  return inputPreparation === entry && entry.generation === inputSelectionGeneration &&
+    !entry.abortController.signal.aborted;
+}
+
+function inputPreparationFor(files) {
+  const entry = inputPreparation;
+  return entry && entry.files.length === files.length &&
+    entry.files.every((file, index) => file === files[index]) ? entry : null;
+}
+
+function reportInputPreparation(entry, message) {
+  // Background preparation is silent in INPUT. Once Process starts, it may
+  // display the same Canonical queue's progress in the Process panel.
+  if (isCurrentInputPreparation(entry) && processingActive) setProgress(message);
+}
+
+/** Start work without freezing Merge/Alignment/Postprocess controls. The
+ * metadata is prepared for every selected File; the Canonical set is chosen
+ * from the currently selected mode *after* the metadata is available, so
+ * changes made while headers are loading can already be reused. A later mode
+ * change that changes STF deduplication falls back to normal session creation.
+ */
+function startInputPreparation(selectedFiles) {
+  const previous = inputPreparation;
+  previous?.abortController.abort();
+  const generation = ++inputSelectionGeneration;
+  inputPreparation = null;
+  if (!selectedFiles.length) return;
+  const entry = {
+    generation, files: selectedFiles, abortController: new AbortController(),
+    metadataPromise: null, promise: null, error: null,
+  };
+  inputPreparation = entry;
+  const report = (message) => reportInputPreparation(entry, message);
+  entry.metadataPromise = (async () => {
+    // Do not run two expensive Canonical conversions concurrently after a
+    // rapid file selection change. The previous queue is signalled to stop.
+    if (previous?.promise) await previous.promise;
+    if (!isCurrentInputPreparation(entry)) return null;
+    return readInputInfos(selectedFiles, null, report, entry.abortController.signal);
+  })();
+  entry.promise = (async () => {
+    try {
+      const allInfos = await entry.metadataPromise;
+      if (!allInfos || !isCurrentInputPreparation(entry)) return null;
+      let filteredFiles = selectedFiles;
+      let filteredInfos = allInfos;
+      if (selectedInternalMergeMode() === "stf" && selectedFiles.length > 1) {
+        // This is only a speculative input choice: final Process still runs
+        // the historical STF selection and F-number validation unchanged.
+        const filtered = selectUniqueStfInputs(selectedFiles, allInfos,
+          { allowMissingFNumbers: true });
+        filteredFiles = filtered.files;
+        filteredInfos = filtered.inputInfos;
+      }
+      const infoByFile = new Map(filteredFiles.map((file, index) => [file, filteredInfos[index]]));
+      const files = naturalSortFiles(filteredFiles);
+      const infos = files.map((file) => infoByFile.get(file));
+      report("Preparing canonical images...");
+      await finishPendingOldSessionDeletion();
+      if (!isCurrentInputPreparation(entry)) return null;
+      await cleanupLssTemporaryCacheOnNewSession();
+      if (!isCurrentInputPreparation(entry)) return null;
+      const session = await ensureCanonicalSession(files, infos, currentCanonicalSession,
+        files.length > 1, -1, report, entry.abortController.signal);
+      if (!isCurrentInputPreparation(entry)) {
+        if (session !== currentCanonicalSession) queueOldSessionDeletion(session);
+        return null;
+      }
+      if (currentCanonicalSession !== session) {
+        resetStfGateCache();
+        resetStfProcessCaches();
+        currentCanonicalSession = session;
+      }
+      report("Input ready");
+      return { files, inputInfos: infos, session };
+    } catch (error) {
+      if (isCurrentInputPreparation(entry)) {
+        entry.error = error;
+        report("Input preparation failed; Process will retry");
+      }
+      return null;
+    } finally {
+      // Any RAW input byte buffers retained by metadata probing may be freed
+      // after the Canonical queue has finished or been cancelled.
+      for (const file of selectedFiles) {
+        if (isRawImageFile(file.name, file.type)) releaseRawInputBytes(file);
+      }
+    }
+  })();
+  // The owned Promise always settles; Process and Manual Edit may await it.
+}
+
+/** Metadata is independent of Merge/Alignment settings and can always be
+ * reused, including when an STF deduplication change requires a new session.
+ */
+async function readSelectedInputInfos(selectedFiles, orderedFiles, priorityFile = null) {
+  const entry = inputPreparationFor(selectedFiles);
+  if (!entry) return readInputInfos(orderedFiles, priorityFile);
+  let allInfos;
+  try { allInfos = await entry.metadataPromise; }
+  catch {
+    // A speculative metadata read may fail transiently; Process and Manual
+    // Edit can retry rather than inheriting a permanently rejected Promise.
+    return readInputInfos(orderedFiles, priorityFile);
+  }
+  if (!allInfos) return readInputInfos(orderedFiles, priorityFile);
+  const infoByFile = new Map(selectedFiles.map((file, index) => [file, allInfos[index]]));
+  return orderedFiles.map((file) => {
+    if (!infoByFile.has(file)) throw new Error("Input metadata file identity mismatch.");
+    return infoByFile.get(file);
+  });
+}
+
+/** Wait for the selection-owned Canonical conversion (if any) before building
+ * a different working set. A matching finished session is reused in-place.
+ */
+async function getPreparedCanonicalSession(selectedFiles, files, infos, requireToneStatistics, priorityImageIndex = -1) {
+  const entry = inputPreparationFor(selectedFiles);
+  if (entry) {
+    await entry.promise;
+    if (!isCurrentInputPreparation(entry)) throw new Error("Input selection changed during preparation.");
+  }
+  const existing = currentCanonicalSession;
+  const session = await ensureCanonicalSession(files, infos, existing, requireToneStatistics, priorityImageIndex);
+  if (entry && isCurrentInputPreparation(entry) && entry.error) entry.error = null;
+  return session;
+}
+
 let pendingOldSessionDeletion: Promise<void> = Promise.resolve();
 const oldSessionsNeedingDeletion = new Set<string>();
 function queueOldSessionDeletion(session) {
@@ -635,20 +792,88 @@ function isStfManualPreviewCurrent(generation) {
   return isStfManualSessionCurrent(generation) && stfManualGate.value === "edit";
 }
 
-function showStfManualPreviewImage(width, height, paint) {
-  // Stroke coordinates are normalized to the image, not measured in canvas
-  // pixels. A size change therefore preserves all committed strokes and the
-  // Undo/Redo stacks; redraw reconstructs the overlay at the new resolution.
+/** Keep the reference untouched, so changing sliders is reversible and never
+ * accumulates rounding errors or starts Canonical/Alignment work. */
+function updateStfManualPreviewToneLabels() {
+  const exposure = Number(stfManualExposure.value);
+  stfManualExposureValue.textContent = `${exposure > 0 ? "+" : ""}${exposure.toFixed(1)} EV`;
+  stfManualClarityValue.textContent = stfManualClarity.value;
+}
+
+function paintStfManualPreviewTone() {
+  const source = manualGateToneSource;
+  if (!source) return 0;
+  if (stfManualEditor.isPainting) {
+    manualGateTonePending = true;
+    return 0;
+  }
+  const exposure = Number(stfManualExposure.value);
+  const clarity = Number(stfManualClarity.value);
+  const context = stfManualBackground.getContext("2d", { colorSpace: "srgb" });
+  if (!context || stfManualBackground.width !== source.tone.width ||
+      stfManualBackground.height !== source.tone.height) return 0;
+  const data = new ImageData(renderStfManualPreviewTone(source.tone, exposure, clarity),
+    source.tone.width, source.tone.height);
+  context.putImageData(data, 0, 0);
+  // Read the actual displayed sRGB bytes back: Smart and the visible background
+  // must agree even when the browser's color-managed canvas rounds values.
+  if (!source.identity || !source.geometryIdentity) return 0;
+  return stfManualEditor.setAlignedReference(
+    context.getImageData(0, 0, source.tone.width, source.tone.height),
+    `${source.identity}:display-tone:${exposure}:${clarity}`, source.geometryIdentity);
+}
+
+function scheduleStfManualPreviewTone() {
+  if (!manualGateToneSource) return;
+  if (stfManualEditor.isPainting) {
+    manualGateTonePending = true;
+    return;
+  }
+  if (manualGateToneFrame) return;
+  // Coalesce fast range-input events; expensive pixel work happens once per
+  // paint frame, not on every mouse event.
+  manualGateToneFrame = requestAnimationFrame(() => {
+    manualGateToneFrame = 0;
+    try { paintStfManualPreviewTone(); }
+    catch (error) {
+      stfManualStatus.textContent = error instanceof Error ? error.message : String(error);
+      stfManualStatus.classList.remove("hidden");
+    }
+  });
+}
+
+listen(stfManualExposure, "input", () => {
+  updateStfManualPreviewToneLabels();
+  scheduleStfManualPreviewTone();
+});
+listen(stfManualClarity, "input", () => {
+  updateStfManualPreviewToneLabels();
+  scheduleStfManualPreviewTone();
+});
+
+function showStfManualPreviewImage(width, height, paint, alignedReference = null) {
+  // Resize only when a NEW preview is loaded, never for slider input. Canvas
+  // resizing destroys paint strokes and pointer capture during active drawing.
+  if (manualGateToneFrame) cancelAnimationFrame(manualGateToneFrame);
+  manualGateToneFrame = 0;
+  manualGateTonePending = false;
   stfManualBackground.width = stfManualOverlay.width = width;
   stfManualBackground.height = stfManualOverlay.height = height;
   const ctx = stfManualBackground.getContext("2d", { colorSpace: "srgb" });
   if (!ctx) throw new Error("Manual gate preview canvas is unavailable.");
   paint(ctx);
+  manualGateToneSource = {
+    tone: createStfManualPreviewToneSource(ctx.getImageData(0, 0, width, height)),
+    identity: alignedReference?.identity ?? null,
+    geometryIdentity: alignedReference?.geometryIdentity ?? null,
+  };
+  const discarded = paintStfManualPreviewTone();
   stfManualCanvasContainer.classList.remove("hidden");
   stfManualStatus.textContent = "";
   stfManualStatus.classList.add("hidden");
   stfManualEditor.setEnabled(true);
   stfManualEditor.redraw();
+  return discarded;
 }
 
 function stfSmartAlignedGeometryIdentity(sessionId, createdAt, dataRevision, alignmentKey, width, height) {
@@ -658,31 +883,26 @@ function stfSmartAlignedGeometryIdentity(sessionId, createdAt, dataRevision, ali
 }
 
 function showAlignedStfManualPreview(preview) {
-  showStfManualPreviewImage(preview.width, preview.height, (ctx) => {
-    ctx.putImageData(createColorManagedImageData(
-      preview.rgba, preview.width, preview.height, preview.colorSpace), 0, 0);
-  });
-  // Smart decisions use the exact color-managed pixels shown to the user.
+  // Smart decisions use the exact color-managed and DISPLAY-TONED pixels.
   // The quick, unaligned reference is deliberately never accepted.
-  const context = stfManualBackground.getContext("2d", { colorSpace: "srgb" });
-  if (!context || !manualGateAlignmentKey || !manualGatePreparedSessionId) return;
+  if (!manualGateAlignmentKey || !manualGatePreparedSessionId) return;
   const identity = `${manualGatePreparedSessionId}:${JSON.stringify([
     currentCanonicalSession?.createdAt, currentCanonicalSession?.dataRevision,
     manualGateAlignmentKey, preview.width, preview.height, preview.colorSpace,
     preview.referenceIndex, preview.gain, preview.scaledLog,
     selectedStfReferenceRank(), "smart-reference-v1",
   ])}`;
-  // A committed Smart stroke is a mask in aligned output coordinates. Its
-  // color sampling reference may change with Postprocess/Restore settings,
-  // but that does not change the already selected pixels. Only invalidate it
-  // when the Canonical session, alignment or preview geometry actually changes.
+  // An existing Smart stroke is already a coverage mask in aligned coordinates.
+  // Tone sliders only affect future strokes, never delete or recompute the mask.
   const geometryIdentity = stfSmartAlignedGeometryIdentity(
     manualGatePreparedSessionId, currentCanonicalSession?.createdAt,
     currentCanonicalSession?.dataRevision, manualGateAlignmentKey, preview.width, preview.height);
-  const discarded = stfManualEditor.setAlignedReference(
-    context.getImageData(0, 0, preview.width, preview.height), identity, geometryIdentity);
+  const discarded = showStfManualPreviewImage(preview.width, preview.height, (ctx) => {
+    ctx.putImageData(createColorManagedImageData(
+      preview.rgba, preview.width, preview.height, preview.colorSpace), 0, 0);
+  }, { identity, geometryIdentity });
   if (discarded) {
-    stfManualStatus.textContent = `${discarded} Smart brush stroke(s) discarded because the reference changed. Repaint them.`;
+    stfManualStatus.textContent = `${discarded} Smart brush stroke(s) discarded because the alignment changed. Repaint them.`;
     stfManualStatus.classList.remove("hidden");
   }
 }
@@ -804,7 +1024,7 @@ async function prepareStfManualEditorBackground() {
     }
     if (!isStfManualSessionCurrent(generation)) return;
     let files = naturalSortFiles(selectedFiles);
-    const inputInfosAll = await readInputInfos(selectedFiles, quickReferenceFile);
+    const inputInfosAll = await readSelectedInputInfos(selectedFiles, selectedFiles, quickReferenceFile);
     const filtered = selectedFiles.length > 1 ? selectUniqueStfInputs(selectedFiles, inputInfosAll,
       { allowMissingFNumbers: selectedStfFrameGeneration() === "off" }) :
       { files: selectedFiles, inputInfos: inputInfosAll };
@@ -822,11 +1042,11 @@ async function prepareStfManualEditorBackground() {
       await showQuickStfManualPreview(files[index], generation);
     }
     if (!isStfManualSessionCurrent(generation)) return;
-    if (!currentCanonicalSession) {
+    if (!inputPreparationFor(selectedFiles) && !currentCanonicalSession) {
       await finishPendingOldSessionDeletion();
       await cleanupLssTemporaryCacheOnNewSession();
     }
-    const session = await ensureCanonicalSession(files, inputInfos, currentCanonicalSession,
+    const session = await getPreparedCanonicalSession(selectedFiles, files, inputInfos,
       files.length > 1, index);
     if (generation !== manualGatePreparingGeneration) {
       if (session !== currentCanonicalSession) queueOldSessionDeletion(session);
@@ -1130,6 +1350,7 @@ function onInputFileSelection() {
   updateStfReferenceFrameOptions(count, true);
   updateStfPostprocessOptionsVisibility();
   mergeMode.disabled = false;
+  startInputPreparation(Array.from(inputFiles.files || []));
 }
 listen(inputFiles, "change", onInputFileSelection);
 // Selecting the exact same files emits `cancel` in modern file inputs. It is
@@ -1316,7 +1537,7 @@ listen(processButton, "click", async () => {
     // Canonical conversion, alignment or filename-based processing order.
     const metadataFiles = selectedMergeMode === "stf" && selectedFiles.length > 1
       ? selectedFiles : files;
-    let inputInfos = await readInputInfos(metadataFiles);
+    let inputInfos = await readSelectedInputInfos(selectedFiles, metadataFiles);
     if (selectedMergeMode === "stf" && selectedFiles.length > 1) {
       const filtered = selectUniqueStfInputs(metadataFiles, inputInfos, {
         allowMissingFNumbers: selectedStfFrameGeneration() === "off",
@@ -1333,26 +1554,24 @@ listen(processButton, "click", async () => {
     const { mergeStackMetadata } = await loadExifMetadataModule();
     currentOutputMetadata = mergeStackMetadata(inputInfos.map((info) => info.preservedMetadata ?? null));
     const requireStfToneStatistics = files.length > 1 && selectedMergeMode === "stf";
-    // New file selection clears currentCanonicalSession. Repeated Process with
-    // no new selection keeps it, regardless of q, Blur, or frame generation.
-    if (!currentCanonicalSession) {
+    // INPUT starts Canonical preparation as soon as the selection changes.
+    // Process and Manual Edit must await that SAME preparation instead of
+    // launching another RAW/Canonical pipeline while it is still in flight.
+    const preparation = inputPreparationFor(selectedFiles);
+    if (!preparation && !currentCanonicalSession) {
       await finishPendingOldSessionDeletion();
       const cleanupStartedAt = performance.now();
       try {
         await cleanupLssTemporaryCacheOnNewSession();
         trace.add("Temporary cache cleanup", performance.now() - cleanupStartedAt);
       } catch {
-        // Retain the Info warning and retry on a subsequent session.
         trace.warnings.push("Expired session cleanup failed; retry at next new session.");
       }
     }
     const previousCanonicalSession = currentCanonicalSession;
     try {
-      currentCanonicalSession = await ensureCanonicalSession(
-        files,
-        inputInfos,
-        currentCanonicalSession,
-        requireStfToneStatistics,
+      currentCanonicalSession = await getPreparedCanonicalSession(
+        selectedFiles, files, inputInfos, requireStfToneStatistics,
       );
     } finally {
       // Metadata and canonical RAW development are complete (or aborted).
@@ -2772,7 +2991,7 @@ function removeFileExtension(fileName) {
   return lastDot > 0 ? fileName.slice(0, lastDot) : fileName;
 }
 
-async function readInputInfos(files, priorityFile = null) {
+async function readInputInfos(files, priorityFile = null, report = setProgress, signal = null) {
   const infos = new Array(files.length);
   // An early STF Edit preview may already identify its Restore reference.
   // Read that frame's full metadata first while preserving input indices.
@@ -2788,17 +3007,17 @@ async function readInputInfos(files, priorityFile = null) {
   // of those concurrently. Other input metadata can overlap file reads.
   let rawTail = Promise.resolve();
   async function readNext() {
-    while (nextIndex < files.length && !failure) {
+    while (nextIndex < files.length && !failure && !signal?.aborted) {
       const index = orderedIndices[nextIndex++];
       const file = files[index];
-      setProgress(`Reading metadata, ICC, and size ${index + 1}/${files.length}...`);
+      report(`Reading metadata, ICC, and size ${index + 1}/${files.length}...`);
       try {
         if (isRawImageFile(file.name, file.type)) {
           const previous = rawTail;
           let release;
           rawTail = new Promise((resolve) => { release = resolve; });
           await previous;
-          try { if (!failure) infos[index] = await extractInputInfo(file); }
+          try { if (!failure && !signal?.aborted) infos[index] = await extractInputInfo(file); }
           finally { release(); }
         } else {
           infos[index] = await extractInputInfo(file);
@@ -2810,6 +3029,7 @@ async function readInputInfos(files, priorityFile = null) {
   }
   const concurrency = resolveCanonicalInputWorkerCount(files.length, navigator.hardwareConcurrency);
   await Promise.all(Array.from({ length: concurrency }, () => readNext()));
+  if (signal?.aborted) throw new Error("Input metadata preparation was cancelled.");
   if (failure) throw failure;
   return infos;
 }
@@ -6128,7 +6348,9 @@ function iccBytesToSearchText(bytes) {
   return text.toLowerCase();
 }
 
-async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false, priorityImageIndex = -1) {
+async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false,
+  priorityImageIndex = -1, report = setProgress, signal = null) {
+  if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
   const signature = canonicalFilesSignature(files, inputInfos);
   if (
     existingSession &&
@@ -6156,6 +6378,7 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
     // reused: Flow/Scratch deletion tombstones prevent late Worker writes.
     await deleteLssSession(existingSession);
   }
+  if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
   const session = await createCanonicalSession(files, inputInfos,
     existingSession ? { dataRevision: existingSession.dataRevision + 1 } : undefined);
   try {
@@ -6172,7 +6395,8 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
       sessionId: session.id,
       workerCount: resolveCanonicalInputWorkerCount(files.length, navigator.hardwareConcurrency),
       memoryBudgetBytes: resolveCanonicalInputMemoryBudget(navigator.deviceMemory),
-      createExecutor: () => new CanonicalInputWorkerClient(workerUrl, (message) => setProgress(message)),
+      signal,
+      createExecutor: () => new CanonicalInputWorkerClient(workerUrl, report),
       runRaw: async (task) => {
         // Preserve the existing RAW / LibRaw / LensFun processing exactly.
         // LibRaw's internal threads and LensFun's worker pool already run in
@@ -6181,6 +6405,7 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
           task.file,
           task.inputInfo?.lensMetadata || null,
           task.inputInfo?.lensCorrection || null,
+          report,
         );
         return await writeCanonicalStoredImage(
           session,
@@ -6190,16 +6415,18 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
           decoded.width,
           decoded.height,
           decoded.canonicalStoredRgb16,
-          (message) => setProgress(message),
+          report,
         );
       },
-      onStart: (task) => setProgress(`${task.inputInfo.isRaw ? "Developing RAW" : "Reading image"} ${task.imageIndex + 1}/${files.length} for canonical cache...`),
+      onStart: (task) => report(`${task.inputInfo.isRaw ? "Developing RAW" : "Reading image"} ${task.imageIndex + 1}/${files.length} for canonical cache...`),
       onComplete: (task, record, completedCount) => {
         session.images[task.imageIndex] = record;
-        setProgress(`Preparing input images... ${completedCount}/${files.length} complete.`);
+        report(`Preparing input images... ${completedCount}/${files.length} complete.`);
       },
     });
+    if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
     await completeCanonicalSession(session);
+    if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
     return session;
   } catch (error) {
     try { await deleteLssSession(session); } catch {
@@ -6213,7 +6440,8 @@ function chooseOutputColorSpace(inputInfos) {
   return inputInfos.some((info) => info.sourceColorSpace !== "srgb") ? "display-p3" : "srgb";
 }
 
-async function decodeRawFileToDecodedImage(file, knownLensMetadata = null, knownLensCorrection = null) {
+async function decodeRawFileToDecodedImage(file, knownLensMetadata = null,
+  knownLensCorrection = null, report = setProgress) {
   let raw = null;
   let workerFailure = null;
   try {
@@ -6250,7 +6478,7 @@ async function decodeRawFileToDecodedImage(file, knownLensMetadata = null, known
 
     let corrected;
     try {
-      setProgress(correction ? "Correcting lens with LensFun..." : "Applying RAW image crop...");
+      report(correction ? "Correcting lens with LensFun..." : "Applying RAW image crop...");
       corrected = await runLensfunCorrectionPool({
         source: {
           data: sourceRgb16,
@@ -6261,7 +6489,7 @@ async function decodeRawFileToDecodedImage(file, knownLensMetadata = null, known
         },
         correction,
         outputCrop,
-        onProgress: (progress) => setProgress(
+        onProgress: (progress) => report(
           correction
             ? `Correcting lens with LensFun... ${Math.round(progress * 100)}%`
             : `Applying RAW image crop... ${Math.round(progress * 100)}%`,
@@ -6279,7 +6507,7 @@ async function decodeRawFileToDecodedImage(file, knownLensMetadata = null, known
         },
         correction: null,
         outputCrop,
-        onProgress: (progress) => setProgress(`Applying RAW image crop... ${Math.round(progress * 100)}%`),
+        onProgress: (progress) => report(`Applying RAW image crop... ${Math.round(progress * 100)}%`),
       });
     }
 
@@ -6641,6 +6869,13 @@ function readTiffValue(view, tiffStart, byteLength, type, count, valueOffset, li
 }
 
 return () => {
+  // Invalidate in-flight INPUT preparation before releasing its owner.
+  inputSelectionGeneration++;
+  inputPreparation?.abortController.abort();
+  inputPreparation = null;
+  if (manualGateToneFrame) cancelAnimationFrame(manualGateToneFrame);
+  manualGateToneFrame = 0;
+  manualGateToneSource = null;
   stfManualEditor.dispose();
   for (let i = listenerCleanups.length - 1; i >= 0; i -= 1) {
     listenerCleanups[i]();

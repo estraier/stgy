@@ -128,6 +128,7 @@ export async function runCanonicalInputTaskQueue(options: {
   memoryBudgetBytes?: number;
   createExecutor: () => CanonicalTaskExecutor;
   runRaw: (task: CanonicalInputTask) => Promise<CanonicalImageRecord>;
+  signal?: AbortSignal;
   onStart?: (task: CanonicalInputTask) => void;
   onComplete?: (task: CanonicalInputTask, record: CanonicalImageRecord, completeCount: number) => void;
 }): Promise<void> {
@@ -143,6 +144,8 @@ export async function runCanonicalInputTaskQueue(options: {
   let completed = 0;
   let failure: Error | null = null;
   let waiters: Array<() => void> = [];
+  const abortedError = () => new Error("Canonical input preparation was cancelled.");
+  if (options.signal?.aborted) throw abortedError();
 
   function wake(): void {
     const current = waiters;
@@ -151,7 +154,7 @@ export async function runCanonicalInputTaskQueue(options: {
   }
 
   function claim(): { task: CanonicalInputTask; bytes: number } | null {
-    if (failure) return null;
+    if (failure || options.signal?.aborted) return null;
     for (let index = 0; index < waiting.length; index += 1) {
       const task = waiting[index];
       if (task.inputInfo.isRaw && rawBusy) continue;
@@ -186,6 +189,17 @@ export async function runCanonicalInputTaskQueue(options: {
     throw firstExecutorFailure;
   }
 
+  // Stop admitting work when the input selection changes. Terminating running
+  // non-RAW workers releases their retained image buffers promptly. RAW jobs
+  // cannot be interrupted inside LibRaw, but no further RAW job is admitted.
+  const onAbort = () => {
+    if (!failure) failure = abortedError();
+    for (const executor of executors) executor.terminate();
+    wake();
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  if (options.signal?.aborted) onAbort();
+
   // A lane can execute either a non-RAW Worker task or a RAW job. If every
   // image is RAW, there is one lane and no unnecessary Worker allocation.
   const lanes: Array<CanonicalTaskExecutor | null> = executors.length > 0 ? executors : [null];
@@ -206,6 +220,7 @@ export async function runCanonicalInputTaskQueue(options: {
         const record = task.inputInfo.isRaw
           ? await options.runRaw(task)
           : await executor!.process(task, sessionId);
+        if (options.signal?.aborted) throw abortedError();
         if (record.imageIndex !== task.imageIndex || record.sessionId !== sessionId || !record.complete) {
           throw new Error(`Canonical input ${task.imageIndex + 1} returned invalid cache metadata.`);
         }
@@ -229,6 +244,7 @@ export async function runCanonicalInputTaskQueue(options: {
     if (failure) throw failure;
     if (completed !== tasks.length) throw new Error("Canonical input queue did not complete every image.");
   } finally {
+    options.signal?.removeEventListener("abort", onAbort);
     for (const executor of executors) executor.terminate();
   }
 }

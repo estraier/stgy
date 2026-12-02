@@ -140,4 +140,53 @@ describe("Canonical input task queue", () => {
     expect(started).not.toContain(3);
     expect(terminated).toBe(2);
   });
+
+  test("changing INPUT aborts in-flight workers and stops scheduling remaining images", async () => {
+    const signal = new AbortController();
+    const running = deferred();
+    const started: number[] = [];
+    let terminated = 0;
+    const process = runCanonicalInputTaskQueue({
+      tasks: [task(0), task(1), task(2)],
+      sessionId: "session",
+      workerCount: 1,
+      signal: signal.signal,
+      createExecutor: () => ({
+        async process(job) {
+          started.push(job.imageIndex);
+          await running.promise;
+          return record(job);
+        },
+        terminate() { terminated++; running.release(); },
+      }),
+      runRaw: async (job) => record(job),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    signal.abort();
+    await expect(process).rejects.toThrow("cancelled");
+    expect(started).toEqual([0]);
+    expect(terminated).toBeGreaterThanOrEqual(1);
+  });
+
+  test("cancelled RAW input finishes its current operation without starting another", async () => {
+    const signal = new AbortController();
+    const running = deferred();
+    const started: number[] = [];
+    const process = runCanonicalInputTaskQueue({
+      tasks: [task(0, true), task(1, true)], sessionId: "session",
+      workerCount: 2, signal: signal.signal,
+      createExecutor: () => ({ async process(job) { return record(job); }, terminate() {} }),
+      async runRaw(job) {
+        started.push(job.imageIndex);
+        await running.promise;
+        return record(job);
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    signal.abort();
+    running.release();
+    await expect(process).rejects.toThrow("cancelled");
+    expect(started).toEqual([0]);
+  });
+
 });
