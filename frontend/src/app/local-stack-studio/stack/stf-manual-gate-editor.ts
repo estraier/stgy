@@ -8,7 +8,8 @@ import { srgbImageToOklab, StfSmartBrushPainter, STF_SMART_MAX_BYTES_PER_SESSION
 export class StfManualGateEditor {
   private strokes: StfManualStroke[] = [];
   private redoStack: StfManualStroke[] = [];
-  private active: { tool: StfManualTool; radius: number; points: { x: number; y: number }[];
+  private active: { pointerId: number; startedAt: number; tool: StfManualTool; radius: number;
+    points: { x: number; y: number }[];
     painter?: StfSmartBrushPainter;
     previewBaseTiles?: Map<number, Uint8ClampedArray> } | null = null;
   private reference: { identity: string; geometryIdentity: string;
@@ -28,8 +29,16 @@ export class StfManualGateEditor {
     this.bind(canvas, "pointerdown", (event: PointerEvent) => this.pointerDown(event));
     this.bind(canvas, "pointermove", (event: PointerEvent) => this.pointerMove(event));
     this.bind(canvas, "pointerup", (event: PointerEvent) => this.pointerUp(event));
-    this.bind(canvas, "pointercancel", () => this.cancelStroke());
-    this.bind(canvas, "lostpointercapture", () => this.cancelStroke());
+    // A cancelled/lost capture is not a request to erase ink already shown.
+    // Capture loss from a previous stroke can arrive after the next pointerdown.
+    this.bind(canvas, "pointercancel", (event: PointerEvent) => {
+      if (this.isActivePointer(event)) this.finishStroke(event.pointerId);
+    });
+    this.bind(canvas, "lostpointercapture", (event: PointerEvent) => {
+      if (this.isActivePointer(event) && !this.canvas.hasPointerCapture(event.pointerId)) {
+        this.finishStroke(event.pointerId);
+      }
+    });
     this.bind(undoButton, "click", () => this.undo());
     this.bind(redoButton, "click", () => this.redo());
     this.bind(clearButton, "click", () => this.clear());
@@ -63,6 +72,7 @@ export class StfManualGateEditor {
   }
   dispose() {
     this.listeners.forEach((fn) => fn()); this.listeners.length = 0;
+    if (this.active) this.releaseCapture(this.active.pointerId);
     this.reference = null; this.active = null; this.strokes = []; this.redoStack = [];
   }
   setEnabled(value: boolean) { this.enabled = value; this.updateButtons(); }
@@ -109,11 +119,15 @@ export class StfManualGateEditor {
   get isPainting() { return this.active !== null; }
   clear() {
     if (!this.enabled) return;
+    const pointerId = this.active?.pointerId;
     this.strokes = []; this.redoStack = []; this.active = null;
+    if (pointerId !== undefined) this.releaseCapture(pointerId);
     this.redraw(); this.onChange();
   }
   reset() {
+    const pointerId = this.active?.pointerId;
     this.strokes = []; this.redoStack = []; this.active = null; this.reference = null;
+    if (pointerId !== undefined) this.releaseCapture(pointerId);
     this.redraw(); this.onChange();
   }
   undo() {
@@ -146,8 +160,26 @@ export class StfManualGateEditor {
   private pixel(point: { x: number; y: number }) {
     return { x: point.x * this.canvas.width, y: point.y * this.canvas.height };
   }
+  private isActivePointer(event: PointerEvent): boolean {
+    return this.active !== null && this.active.pointerId === event.pointerId &&
+      event.timeStamp >= this.active.startedAt;
+  }
+  private releaseCapture(pointerId: number) {
+    // The browser may have released capture automatically on pointercancel.
+    if (this.canvas.hasPointerCapture(pointerId)) {
+      try { this.canvas.releasePointerCapture(pointerId); } catch {
+        // A pointer that has ended between the check and release is harmless.
+      }
+    }
+  }
   private pointerDown(event: PointerEvent) {
     if (!this.enabled || event.button !== 0 || !this.canvas.width || !this.canvas.height) return;
+    // Never overwrite an in-progress painter: that loses its committed preview.
+    // Extra touches cannot terminate the primary pointer's stroke.
+    if (this.active) {
+      if (this.active.pointerId !== event.pointerId) return;
+      this.finishStroke(event.pointerId);
+    }
     const point = this.position(event);
     const smart = this.smartToggle.checked && this.tool !== "erase";
     if (smart && (!this.reference || this.reference.width !== this.canvas.width ||
@@ -161,7 +193,8 @@ export class StfManualGateEditor {
         this.canvas.width, this.canvas.height, this.reference!.geometryIdentity,
         this.radius * Math.hypot(this.canvas.width, this.canvas.height)) : undefined;
       if (painter) painter.start(this.pixel(point));
-      this.active = { tool: this.tool, radius: this.radius, points: [point], painter,
+      this.active = { pointerId: event.pointerId, startedAt: event.timeStamp,
+        tool: this.tool, radius: this.radius, points: [point], painter,
         ...(painter ? { previewBaseTiles: new Map<number, Uint8ClampedArray>() } : {}) };
       this.canvas.setPointerCapture(event.pointerId);
       if (painter) {
@@ -172,11 +205,13 @@ export class StfManualGateEditor {
       } else this.redraw();
     } catch (error) {
       this.active = null;
+      this.releaseCapture(event.pointerId);
+      this.redraw();
       this.onStatus(error instanceof Error ? error.message : String(error));
     }
   }
   private pointerMove(event: PointerEvent) {
-    if (!this.active) return;
+    if (!this.active || !this.isActivePointer(event)) return;
     event.preventDefault();
     const point = this.position(event);
     const last = this.active.points[this.active.points.length - 1];
@@ -199,28 +234,35 @@ export class StfManualGateEditor {
         }
       } else this.redraw();
     } catch (error) {
-      this.cancelStroke();
-      this.onStatus(error instanceof Error ? error.message : String(error));
+      this.discardStroke(event.pointerId, error);
     }
   }
   private pointerUp(event: PointerEvent) {
-    if (!this.active) return;
+    if (!this.isActivePointer(event)) return;
     event.preventDefault();
-    const point = this.position(event);
-    const last = this.active.points[this.active.points.length - 1];
-    const dx = (point.x - last.x) * this.canvas.width;
-    const dy = (point.y - last.y) * this.canvas.height;
+    this.finishStroke(event.pointerId, this.position(event));
+  }
+  /** Commit the already-visible ink even if the browser cancels or loses
+   * pointer capture. Only pointerup supplies an additional final point;
+   * cancelled events can have unrelated or missing client coordinates. */
+  private finishStroke(pointerId: number, point?: { x: number; y: number }) {
+    if (!this.active || this.active.pointerId !== pointerId) return;
     try {
-      if (dx * dx + dy * dy >= 0.2) {
-        if (this.active.painter) this.active.painter.move(this.pixel(point));
-        this.active.points.push(point);
+      if (point) {
+        const last = this.active.points[this.active.points.length - 1];
+        const dx = (point.x - last.x) * this.canvas.width;
+        const dy = (point.y - last.y) * this.canvas.height;
+        if (dx * dx + dy * dy >= 0.2) {
+          if (this.active.painter) this.active.painter.move(this.pixel(point));
+          this.active.points.push(point);
+        }
       }
       const painter = this.active.painter;
       if (painter) painter.finish();
       const smart = painter?.snapshot();
       if (smart && !smart.tiles.length) {
         this.active = null;
-        if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
+        this.releaseCapture(pointerId);
         this.redraw();
         this.onStatus("Smart brush found no matching connected pixels. Start a new stroke on the intended color.");
         return;
@@ -236,17 +278,19 @@ export class StfManualGateEditor {
       }
       this.strokes.push(stroke);
       this.active = null; this.redoStack = [];
-      if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
+      this.releaseCapture(pointerId);
       this.redraw(); this.onChange();
     } catch (error) {
-      this.cancelStroke();
-      this.onStatus(error instanceof Error ? error.message : String(error));
+      this.discardStroke(pointerId, error);
     }
   }
-  private cancelStroke() {
-    if (!this.active) return;
+  /** Only an actual processing error discards ink, and the error is reported. */
+  private discardStroke(pointerId: number, error: unknown) {
+    if (!this.active || this.active.pointerId !== pointerId) return;
     this.active = null;
+    this.releaseCapture(pointerId);
     this.redraw();
+    this.onStatus(`Manual gate stroke could not be saved: ${error instanceof Error ? error.message : String(error)}`);
   }
   private paintSmart(ctx: CanvasRenderingContext2D,
     smart: Pick<StfSmartCoverage, "tiles">, tool: StfManualTool,

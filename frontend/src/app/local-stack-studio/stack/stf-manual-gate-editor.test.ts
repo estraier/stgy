@@ -1,4 +1,5 @@
 import { StfManualGateEditor, compositeStfSmartPreviewTile } from "./stf-manual-gate-editor";
+import { rasterizeStfManualGateStripe } from "./stf-manual-gate";
 
 describe("STF Manual gate editor preview painting", () => {
   test("initial dab is not painted again on top of a round-capped stroke", () => {
@@ -166,7 +167,8 @@ describe("STF Manual gate editor preview painting", () => {
       emit("pointerdown", 13, 12); emit("pointerup", 13, 12);
       expect(editor.getStrokes()[0].kind).toBe(undefined);
       emit("pointerdown", 20, 15); emit("pointercancel", 20, 15);
-      expect(editor.getStrokes()).toHaveLength(1);
+      // The already-visible ink is retained even after an interrupted pointer.
+      expect(editor.getStrokes()).toHaveLength(2);
     } finally {
       editor?.dispose();
       if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
@@ -203,5 +205,134 @@ describe("STF Smart brush preview overlap", () => {
     const fresh = initial.slice();
     compositeStfSmartPreviewTile(initial, fresh, coverage, 1, 1, "minus");
     expect(updated).toEqual(fresh);
+  });
+});
+
+
+describe("STF Manual gate interrupted pointer lifecycle", () => {
+  function withEditor(run: (context: {
+    editor: StfManualGateEditor; canvas: HTMLCanvasElement;
+    emit: (type: string, x: number, y: number, pointerId?: number) => void;
+    hasCapture: (pointerId: number) => boolean;
+    loseCapture: (pointerId: number) => void;
+    changes: () => number; statuses: string[];
+  }) => void) {
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", { configurable: true, value: new EventTarget() });
+    const held = new Set<number>();
+    const ctx = {
+      clearRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {},
+      arc: () => {}, stroke: () => {}, fill: () => {},
+      getImageData: (_x: number, _y: number, w: number, h: number) =>
+        ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }),
+      putImageData: () => {},
+      globalCompositeOperation: "source-over", lineWidth: 0,
+      lineJoin: "round", lineCap: "round", strokeStyle: "", fillStyle: "",
+    };
+    const canvas = Object.assign(new EventTarget(), {
+      width: 80, height: 32, getContext: () => ctx,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 80, height: 32 }),
+      setPointerCapture: (id: number) => { held.add(id); },
+      hasPointerCapture: (id: number) => held.has(id),
+      releasePointerCapture: (id: number) => { held.delete(id); },
+    }) as unknown as HTMLCanvasElement;
+    const control = () => Object.assign(new EventTarget(), {
+      disabled: false, value: "0.02", checked: false,
+      classList: { toggle: () => {}, add: () => {} }, setAttribute: () => {},
+    });
+    const smart = Object.assign(control(), { checked: true }) as unknown as HTMLInputElement;
+    const statuses: string[] = [];
+    let changeCount = 0;
+    const editor = new StfManualGateEditor(canvas,
+      control() as unknown as HTMLButtonElement,
+      control() as unknown as HTMLButtonElement,
+      control() as unknown as HTMLButtonElement,
+      control() as unknown as HTMLSelectElement,
+      smart,
+      { plus: control() as unknown as HTMLButtonElement,
+        minus: control() as unknown as HTMLButtonElement,
+        erase: control() as unknown as HTMLButtonElement },
+      () => { changeCount++; }, (s) => statuses.push(s));
+    editor.setEnabled(true);
+    const pixels = new Uint8ClampedArray(80 * 32 * 4);
+    for (let i = 0; i < pixels.length; i += 4) pixels.set([210, 147, 111, 255], i);
+    editor.setAlignedReference({ width: 80, height: 32, data: pixels } as ImageData,
+      "session-pointer:reference-v1", "session-pointer:geometry-v1");
+    const emit = (type: string, x: number, y: number, pointerId = 1) => {
+      const event = new Event(type);
+      Object.assign(event, { button: 0, pointerId, clientX: x, clientY: y });
+      canvas.dispatchEvent(event);
+    };
+    try {
+      run({ editor, canvas, emit, hasCapture: (id) => held.has(id),
+        loseCapture: (id) => held.delete(id), changes: () => changeCount, statuses });
+    } finally {
+      editor.dispose();
+      if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+  }
+
+  test("pointercancel commits a painted Smart stroke; its later capture-loss event is harmless", () => {
+    withEditor(({ editor, emit, changes, statuses }) => {
+      emit("pointerdown", 12, 12);
+      emit("pointermove", 38, 12);
+      expect(editor.isPainting).toBe(true);
+      emit("pointercancel", 0, 0); // Cancellation coordinates must not be applied.
+      expect(editor.isPainting).toBe(false);
+      expect(editor.getStrokes()).toHaveLength(1);
+      expect(editor.getStrokes()[0].kind).toBe("smart");
+      const mask = rasterizeStfManualGateStripe(editor.getStrokes(), 80, 32, 0, 32);
+      expect(mask[12 * 80 + 25]).toBeGreaterThan(0.6);
+      emit("lostpointercapture", 0, 0);
+      expect(editor.getStrokes()).toHaveLength(1);
+      expect(changes()).toBe(1);
+      expect(statuses).toHaveLength(0);
+    });
+  });
+
+  test("lost capture without pointerup saves the stroke and a stale loss never cancels the next one", () => {
+    withEditor(({ editor, canvas, emit, loseCapture, hasCapture, changes }) => {
+      emit("pointerdown", 12, 12);
+      emit("pointermove", 29, 12);
+      loseCapture(1); // Browser released it without dispatching pointerup.
+      emit("lostpointercapture", 29, 12);
+      expect(editor.getStrokes()).toHaveLength(1);
+      expect(editor.isPainting).toBe(false);
+      emit("pointerdown", 40, 15);
+      emit("pointermove", 65, 15);
+      expect(hasCapture(1)).toBe(true);
+      emit("lostpointercapture", 29, 12); // Delayed loss from old stroke, capture now held.
+      const staleUp = new Event("pointerup");
+      Object.assign(staleUp, { button: 0, pointerId: 1, clientX: 29, clientY: 12 });
+      Object.defineProperty(staleUp, "timeStamp", { value: 0 });
+      // Simulate an already-created event delivered after the newer pointerdown.
+      canvas.dispatchEvent(staleUp);
+      expect(editor.isPainting).toBe(true);
+      emit("pointermove", 70, 15, 2); // A secondary pointer is irrelevant.
+      emit("pointercancel", 70, 15, 2);
+      emit("pointerup", 70, 15, 2);
+      expect(editor.isPainting).toBe(true);
+      emit("pointerup", 65, 15);
+      expect(editor.getStrokes()).toHaveLength(2);
+      expect(editor.getStrokes().every((s) => s.kind === "smart")).toBe(true);
+      expect(changes()).toBe(2);
+    });
+  });
+
+  test("another pointerdown cannot replace a painting stroke, and a repeated down commits before restarting", () => {
+    withEditor(({ editor, emit, changes }) => {
+      emit("pointerdown", 12, 12);
+      emit("pointermove", 25, 12);
+      emit("pointerdown", 66, 25, 2);
+      expect(editor.getStrokes()).toHaveLength(0);
+      expect(editor.isPainting).toBe(true);
+      emit("pointerdown", 40, 15); // Same pointer started again without pointerup.
+      expect(editor.getStrokes()).toHaveLength(1);
+      expect(editor.isPainting).toBe(true);
+      emit("pointerup", 60, 15);
+      expect(editor.getStrokes()).toHaveLength(2);
+      expect(changes()).toBe(2);
+    });
   });
 });
