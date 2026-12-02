@@ -44,6 +44,7 @@ export class StfManualGateEditor {
     this.bind(clearButton, "click", () => this.clear());
     this.bind(smartToggle, "change", () => {
       smartToggle.setAttribute("aria-checked", String(smartToggle.checked));
+      this.updateButtons();
       if (smartToggle.checked && !this.reference) {
         this.onStatus("Smart brush will be available after the aligned reference image is ready.");
       }

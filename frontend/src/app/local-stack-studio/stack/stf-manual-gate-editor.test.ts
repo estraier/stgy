@@ -137,6 +137,8 @@ describe("STF Manual gate editor preview painting", () => {
       const strokes = editor.getStrokes();
       expect(strokes).toHaveLength(1);
       expect(strokes[0].kind).toBe("smart");
+      if (strokes[0].kind !== "smart") throw new Error("expected smart stroke");
+      expect(Object.prototype.hasOwnProperty.call(strokes[0].smart, "mode")).toBe(false);
       editor.assertSmartReference("session-a");
       editor.undo(); expect(editor.getStrokes()).toHaveLength(0);
       editor.redo(); expect(editor.getStrokes()).toEqual(strokes);
@@ -169,6 +171,11 @@ describe("STF Manual gate editor preview painting", () => {
       emit("pointerdown", 20, 15); emit("pointercancel", 20, 15);
       // The already-visible ink is retained even after an interrupted pointer.
       expect(editor.getStrokes()).toHaveLength(2);
+      smart.checked = true;
+      emit("pointerdown", 14, 16); emit("pointerup", 14, 16);
+      const newest = editor.getStrokes()[2];
+      if (newest.kind !== "smart") throw new Error("expected Smart stroke");
+      expect(Object.prototype.hasOwnProperty.call(newest.smart, "mode")).toBe(false);
     } finally {
       editor?.dispose();
       if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);

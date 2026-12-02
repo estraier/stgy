@@ -108,30 +108,9 @@ describe("Smart brush color tracking and committed masks", () => {
 });
 
 describe("Smart brush long-stroke continuity regression", () => {
-  test("does not permanently stop after a brief off-color spot under the tip", () => {
-    const w = 210, h = 50;
-    const colors = preview(w, h, (x, y) => x >= 78 && x <= 80 && y >= 23 && y <= 26
-      ? [20, 215, 45] : [215, 153, 122]);
-    const selected = stroke(colors, w, h, [{ x: 12, y: 25 }, { x: 195, y: 25 }], 6);
-    const mask = rasterizeStfManualGateStripe([selected], w, h, 0, h);
-    expect(mask[25 * w + 20]).toBeGreaterThan(0.8);
-    expect(mask[25 * w + 175]).toBeGreaterThan(0.8);
-    expect(mask[24 * w + 79]).toBe(0.5);
-  });
-  test("continues along a steep but locally smooth surface shade transition", () => {
-    const w = 180, h = 32;
-    const colors = new Float32Array(w * h * 3);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 3;
-      colors[i] = 0.2 + Math.min(0.6, Math.max(0, x - 25) * 0.023);
-      colors[i + 1] = 0.04;
-      colors[i + 2] = 0.02;
-    }
-    const selected = stroke(colors, w, h, [{ x: 10, y: 16 }, { x: 155, y: 16 }], 5);
-    const mask = rasterizeStfManualGateStripe([selected], w, h, 0, h);
-    expect(mask[16 * w + 15]).toBeGreaterThan(0.8);
-    expect(mask[16 * w + 120]).toBeGreaterThan(0.8);
-  });
+  // Long-stroke recovery, steep gradients, and texture are verified against
+  // the adopted v9 algorithm in stf-smart-brush-sliding.test.ts. The removed
+  // assertions were specific to the retired Original classifier.
   test("updates only changed sparse tiles along a long stroke", () => {
     const w = 640, h = 50;
     const colors = preview(w, h, () => [203, 145, 109]);
