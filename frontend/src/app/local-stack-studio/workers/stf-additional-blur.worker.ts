@@ -10,6 +10,8 @@ import {
   createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale,
 } from "../stack/stf-additional-blur";
 import { WorkerCanonicalReader } from "../stack/worker-canonical-reader";
+import { StfFineSobelWasm } from "../stack/stf-fine-sobel-wasm";
+import { buildStfFineBrightnessLut, type StfFineBrightnessLut } from "../stack/stf-fine-brightness-lut";
 import {
   buildStfAreaBinnedCoarseSharpnessInto, createStfAreaBinGeometry, resolveStfAreaBinHalo,
   type StfAreaBinGeometry,
@@ -43,9 +45,20 @@ let analysisHalo = 2;
 let fineAnalysisHalo = 2;
 let areaBinGeometry: StfAreaBinGeometry | null = null;
 let fineChannelFloors: StfPerImageChannelFloors | null = null;
+let fineBrightnessLuts: StfFineBrightnessLut[] | null = null;
 let coarseChannelFloors: StfPerImageChannelFloors | null = null;
 let restoreReferenceIndex = -1;
 const guardedBlurWorkspace = createStfGuardedGaussianBlurWorkspace();
+// Each Worker owns one WASM instance and reuses the per-frame LUTs across stripes.
+// If unsupported, use the same LUT normalization in the JavaScript fallback.
+let fineWasmPromise: Promise<StfFineSobelWasm | null> | null = null;
+function getFineWasm(): Promise<StfFineSobelWasm | null> {
+  if (!fineWasmPromise) fineWasmPromise = StfFineSobelWasm.load().catch((error: unknown) => {
+    console.warn("[LSS STF] Fine Sobel WASM unavailable; using JS reciprocal-LUT fallback.", error);
+    return null;
+  });
+  return fineWasmPromise;
+}
 
 workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerRequest>) => {
   const message = event.data;
@@ -62,6 +75,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       weights = new Float32Array(message.weights);
       restoreReferenceIndex = message.restoreReferenceIndex ?? -1;
       fineChannelFloors = null;
+      fineBrightnessLuts = null;
       coarseChannelFloors = null;
       const fNumbers = Array.from(message.fNumbers, Number);
       if (gains.length !== reader.imageCount || scaledLogs.length !== reader.imageCount ||
@@ -100,6 +114,9 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
     if (message.type === "configure-relative-floors") {
       ensureInitialized();
       fineChannelFloors = validateStfPerImageChannelFloors(message.fineFloors, reader!.imageCount);
+      fineBrightnessLuts = fineChannelFloors.map((floors) => buildStfFineBrightnessLut(floors));
+      // Do not retain stale per-image P50 LUT pointers across input sets.
+      if (fineWasmPromise) (await fineWasmPromise)?.resetLutCache();
       coarseChannelFloors = validateStfPerImageChannelFloors(message.coarseFloors, reader!.imageCount);
       post({ type: "relative-floors-configured", requestId,
         fineFloors: fineChannelFloors, coarseFloors: coarseChannelFloors });
@@ -111,7 +128,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       if (!Number.isInteger(y) || y < 0 || !Number.isInteger(height) || height < 1 || y + height > reader!.height) {
         throw new Error("STF Additional blur Worker received invalid analysis stripe geometry.");
       }
-      if (!fineChannelFloors || !coarseChannelFloors) {
+      if (!fineChannelFloors || !fineBrightnessLuts || !coarseChannelFloors) {
         throw new Error("STF Additional blur requires configured RGB floors at both scales.");
       }
       if (typeof message.includeSource !== "boolean") throw new Error("STF Worker source flag is invalid.");
@@ -271,7 +288,14 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean):
   // The full RGB read is shared. The 16MP Sobel only needs its own small
   // halo; the binned 1MP Sobel keeps the larger source halo independently.
   const fineMap = new Float32Array(finePixels);
-  const fineScratch = createStfSharpnessScratch(finePixels);
+  // Avoid allocating the JS scratch arrays when using WASM.
+  let fineScratch: ReturnType<typeof createStfSharpnessScratch> | null = null;
+  const calculateFineInJs = (input: Float32Array, floors: StfPerImageChannelFloors[number],
+    lut: StfFineBrightnessLut): void => {
+    fineScratch ??= createStfSharpnessScratch(finePixels);
+    buildStfRelativeFineSharpnessMapAtScaleInto(input, width, fineRegionHeight, fineScale, fineMap,
+      fineScratch, floors, lut);
+  };
   let referenceSample: StfRestoreSampleStripe | null = null;
 
   for (let imageIndex = 0; imageIndex < reader!.imageCount; imageIndex += 1) {
@@ -300,8 +324,19 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean):
     }
 
     const fineLinear = linear.subarray(fineOffsetInRead, fineOffsetInRead + finePixels * 3);
-    buildStfRelativeFineSharpnessMapAtScaleInto(fineLinear, width, fineRegionHeight, fineScale, fineMap,
-      fineScratch, fineChannelFloors![imageIndex]);
+    const fineWasm = await getFineWasm();
+    if (fineWasm) {
+      try {
+        fineWasm.run(fineLinear, width, fineRegionHeight, fineScale, fineMap,
+          fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
+      } catch (error) {
+        console.warn("[LSS STF] Fine Sobel WASM failed; using JS reciprocal-LUT fallback.", error);
+        fineWasmPromise = Promise.resolve(null);
+        calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
+      }
+    } else {
+      calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
+    }
     const group = imageGroupIndexes![imageIndex];
     const fineTarget = fineGroups[group];
     const coarseBase = group * corePixels;

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdir, readdir, readlink, rename, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,13 +19,39 @@ const variants = [
   },
 ];
 
+// Do not use fs.cp() for directory trees: on some Node.js versions it can
+// attempt to mkdir an already-created destination and fail with EEXIST.
+async function copyTree(sourceDir, destinationDir) {
+  await mkdir(destinationDir, { recursive: true });
+  for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
+    const source = join(sourceDir, entry.name);
+    const destination = join(destinationDir, entry.name);
+    if (entry.isDirectory()) {
+      await copyTree(source, destination);
+    } else if (entry.isFile()) {
+      await copyFile(source, destination);
+    } else if (entry.isSymbolicLink()) {
+      await symlink(await readlink(source), destination);
+    } else {
+      throw new Error(`Unsupported LibRaw asset type: ${source}`);
+    }
+  }
+}
+
 execFileSync(process.execPath, [join(scriptDir, "build-libraw-wasm.mjs")], {
   cwd: frontendDir,
   stdio: "inherit",
 });
 
 for (const { sourceDir, destinationDir } of variants) {
-  await rm(destinationDir, { recursive: true, force: true });
   await mkdir(dirname(destinationDir), { recursive: true });
-  await cp(sourceDir, destinationDir, { recursive: true });
+  const stagingDir = `${destinationDir}.stgy-stage-${process.pid}-${randomUUID()}`;
+  try {
+    // Copy everything before touching the previously deployed assets.
+    await copyTree(sourceDir, stagingDir);
+    await rm(destinationDir, { recursive: true, force: true });
+    await rename(stagingDir, destinationDir);
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true });
+  }
 }

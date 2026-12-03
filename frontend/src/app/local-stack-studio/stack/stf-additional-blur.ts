@@ -1,4 +1,9 @@
 import { applyUnitScaledSigmoid, createUnitScaledSigmoid } from "./scaled-sigmoid";
+import {
+  STF_FINE_BRIGHTNESS_GAMMA, STF_FINE_LUT_CHANNEL_LENGTH, lookupStfFineBrightnessReciprocal,
+  type StfFineBrightnessLut,
+} from "./stf-fine-brightness-lut";
+export { STF_FINE_BRIGHTNESS_GAMMA } from "./stf-fine-brightness-lut";
 
 // Official STF gate: P80-dilated 16MP [1,2,1] Sobel^1.3 /
 // (1MP area-binned (no smoothing) Sobel + P50/64), P3/P97 normalized once.
@@ -9,7 +14,6 @@ export const STF_ADDITIONAL_BLUR_SAMPLE_LIMIT = 65_536;
 // Fixed STF RGB normalization and sharpness-ratio parameters.
 export const STF_FINE_BRIGHTNESS_P50_DIVISOR = 32;
 export const STF_COARSE_BRIGHTNESS_P50_DIVISOR = 128;
-export const STF_FINE_BRIGHTNESS_GAMMA = 0.9;
 export const STF_COARSE_BRIGHTNESS_GAMMA = 1;
 export const STF_RELATIVE_BRIGHTNESS_P50_DIVISOR = 64;
 export const STF_SHARPNESS_RATIO_P50_DIVISOR = 64;
@@ -194,9 +198,10 @@ export function buildStfRelativeCoarseSharpnessMapInto(
 export function buildStfRelativeFineSharpnessMapAtScaleInto(
   linear: Float32Array, width: number, height: number, scale: number,
   output: Float32Array, scratch: StfSharpnessScratch, floors: StfRelativeChannelFloors,
+  brightnessLut?: StfFineBrightnessLut,
 ): void {
   validateStfRelativeChannelFloors(floors);
-  buildStfFineSharpnessMapAtScaleInternal(linear, width, height, scale, output, scratch, floors);
+  buildStfFineSharpnessMapAtScaleInternal(linear, width, height, scale, output, scratch, floors, brightnessLut);
 }
 
 export function deriveStfRelativeChannelFloorsFromSamples(
@@ -290,7 +295,7 @@ export function buildStfRealGateCacheKey(parts: {
   matrices: readonly (ArrayLike<number> | null)[];
   gains: ArrayLike<number>; scaledLogs: ArrayLike<number>; fNumbers: ArrayLike<number>;
 }): string {
-  return JSON.stringify(["stf-real-gate-area-binned-nosmooth-1mp-v11",
+  return JSON.stringify(["stf-real-gate-area-binned-nosmooth-1mp-v12-fine-p50-lut",
     STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS,
     STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
     STF_FINE_BRIGHTNESS_P50_DIVISOR,
@@ -308,6 +313,7 @@ export function buildStfRealGateCacheKey(parts: {
 function buildStfFineSharpnessMapAtScaleInternal(
   linear: Float32Array, width: number, height: number, scale: number,
   output: Float32Array, scratch: StfSharpnessScratch, floors: StfRelativeChannelFloors,
+  brightnessLut?: StfFineBrightnessLut,
 ): void {
   const pixels = width * height;
   if (linear.length !== pixels * 3 || output.length !== pixels ||
@@ -315,6 +321,10 @@ function buildStfFineSharpnessMapAtScaleInternal(
     throw new Error("STF sharpness buffer geometry is invalid.");
   }
   if (!(Number.isFinite(scale) && scale > 0)) throw new Error("STF Sobel scale is invalid.");
+  if (brightnessLut && (brightnessLut.values.length !== STF_FINE_LUT_CHANNEL_LENGTH * 3 ||
+      brightnessLut.floors.some((floor, channel) => floor !== floors[channel]))) {
+    throw new Error("STF Fine Sobel brightness LUT does not match RGB floors.");
+  }
   output.fill(0);
   for (let channel = 0; channel < 3; channel++) {
     for (let pixel = 0, i = channel; pixel < pixels; pixel++, i += 3) scratch.a[pixel] = linear[i];
@@ -323,7 +333,7 @@ function buildStfFineSharpnessMapAtScaleInternal(
     binomialBlurVerticalScaledInto(scratch.c, width, height, scale, scratch.a);
     binomialBlurHorizontalScaledInto(scratch.c, width, height, scale, scratch.b);
     accumulateSobelMagnitudeScaledFineInto(scratch.a, scratch.b, width, height, scale,
-      SHARPNESS_RGB_WEIGHTS[channel], output, floors[channel]);
+      SHARPNESS_RGB_WEIGHTS[channel], output, floors[channel], brightnessLut, channel);
   }
   for (let pixel = 0; pixel < pixels; pixel++) output[pixel] = Math.fround(Math.sqrt(Math.max(0, output[pixel])));
 }
@@ -1158,9 +1168,14 @@ function accumulateSobelMagnitudeScaledFineInto(
   weight: number,
   output: Float32Array,
   brightnessFloor: number,
+  brightnessLut?: StfFineBrightnessLut,
+  channel = 0,
 ): void {
   const wholeStep = Math.floor(scale);
   const fractionalStep = scale - wholeStep;
+  // Reuse one bit-cast workspace for all pixels of the channel.
+  const floatScratch = new Float32Array(1);
+  const bitsScratch = new Uint32Array(floatScratch.buffer);
   for (let y = 0; y < height; y += 1) {
     const row = y * width;
     for (let x = 0; x < width; x += 1) {
@@ -1173,7 +1188,9 @@ function accumulateSobelMagnitudeScaledFineInto(
       const gy = (bottom - top) * 0.5;
       const magnitude = Math.fround(Math.sqrt(gx * gx + gy * gy));
       const localBrightness = Math.max(0, ((verticalForGx[pixel] ?? 0) + (horizontalForGy[pixel] ?? 0)) * 0.5);
-      const normalized = magnitude / (Math.pow(localBrightness, STF_FINE_BRIGHTNESS_GAMMA) + brightnessFloor);
+      const normalized = brightnessLut
+        ? magnitude * lookupStfFineBrightnessReciprocal(brightnessLut, channel, localBrightness, floatScratch, bitsScratch)
+        : magnitude / (Math.pow(localBrightness, STF_FINE_BRIGHTNESS_GAMMA) + brightnessFloor);
       output[pixel] += normalized * normalized * weight;
     }
   }
