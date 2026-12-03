@@ -20,6 +20,8 @@ LIS edits the loaded image in the browser and exports it as WebP, JPEG, or PNG. 
 
 When uploading images in STGY itself, you can also open the same image editor used by LIS when you need to adjust an image. This article focuses on the standalone editing features of Local Image Studio rather than STGY's image-management functions.
 
+![LIS screen](/data/help-local-image-studio.webp){grid,size=large}
+
 ## Basic usage
 
 Open [Local Image Studio](/local-image-studio). The page shows “Input” and “Output” sections. Click “Choose file” and select one image to open it in the editor. You can also drag and drop an image file onto the Local Image Studio page. If your clipboard contains an image, you can paste it on the page to load it.

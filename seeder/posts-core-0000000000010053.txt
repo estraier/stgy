@@ -8,7 +8,7 @@ locale: en-US
 content:<<____EOF____
 # Using Local Track Studio
 
-This is the help page for Local Track Studio. It explains how to load route data such as FIT, GPX, and TrackJSON, then convert, merge, apply privacy processing, downsample, display it on a map, analyze it, and save it in several formats.
+This is the help page for Local Track Studio. It explains how to load route data such as FIT, GPX, and TrackJSON, then convert, merge, correct coordinates and altitudes, apply privacy processing, downsample, display it on a map, analyze it, and save it in several formats.
 
 <!TOC!>
 
@@ -16,9 +16,11 @@ This is the help page for Local Track Studio. It explains how to load route data
 
 Local Track Studio is a tool for viewing, converting, and analyzing route data recorded by GPS devices, cycling computers, and similar equipment in a web browser. It loads FIT, GPX, TrackJSON, and compressed TrackJSON into a common route-data representation and lets you inspect a map, ride summary, graphs, and various statistics.
 
-You can optionally merge several loaded files into one route, trim time from the beginning and end, obfuscate coordinates near the start and finish to hide places such as your home, or reduce the number of route points. The processed data can be saved as TrackJSON, compressed TrackJSON, GPX, or FIT.
+You can optionally merge several loaded files into one route, trim time from the beginning and end, correct suspicious GPS coordinates, adjust altitude drift using terrain data, obfuscate coordinates near the start and finish to hide places such as your home, or reduce the number of route points. The processed data can be saved as TrackJSON, compressed TrackJSON, GPX, or FIT.
 
-The main route-conversion and analysis processing is performed in the browser. When adding place-name labels for representative TrackJSON points such as the start, finish, or center, Local Track Studio may use STGY's reverse-geocoding function. Results are not automatically saved to STGY's route storage, so Download any file you need.
+The main route-conversion and analysis processing is performed in the browser. Correct coordinates works locally, while Correct altitudes may fetch terrain tiles from external elevation services. Adding place-name labels for representative TrackJSON points such as the start, finish, or center may also use STGY's reverse-geocoding function. Results are not automatically saved to STGY's route storage, so Download any file you need.
+
+![LTS screen](/data/help-local-track-studio.webp){grid,size=large}
 
 ## Basic usage
 
@@ -26,9 +28,9 @@ Open [Local Track Studio](/local-track-studio) and select one or more route file
 
 Normally, you can simply click “Convert and preview” without changing any additional settings. After conversion, the page displays a map, Ride summary, and Download section. If “Show analysis” is on, detailed Analysis appears below them.
 
-Before converting, enable “Trim activity” if you want to remove part of the route, “Obfuscate privacy” if you want to hide the location of your home or workplace, or “Downsample” if you want to reduce the number of route points. If multiple files are selected, Local Track Studio first merges them into one Activity, then applies Trim, Privacy, and Downsample in that order.
+Before converting, enable “Trim activity” to remove part of the route, “Correct coordinates” to repair eligible GPS anomalies, “Obfuscate privacy” to hide the location of your home or workplace, “Correct altitudes” to adjust altitude drift against terrain data, or “Downsample” to reduce the number of route points. Both correction options are off by default. If multiple files are selected, Local Track Studio first merges them into one Activity, then applies Trim, Coordinate correction, Privacy, Altitude correction, and Downsample in that order (skipping options that are off).
 
-Click “Reset” to return the settings and selected files to their initial state.
+Click “Reset” to clear the selected files, preview, and download results. It does not reset the processing options you have chosen.
 
 ## Input formats
 
@@ -61,6 +63,14 @@ Trim does more than simply hide part of the route on the map. It removes the rou
 
 Trim requires timestamps in the route points. Conversion cannot proceed if the sum of Start and End exceeds the total Activity duration or if the settings would remove every point.
 
+## Correct coordinates
+
+Turn on “Correct coordinates” to attempt to repair suspicious GPS positions, such as frozen coordinates, missing positions, or sudden jumps. This option is off by default. The correction runs in the browser and does not need a map service or network requests.
+
+The algorithm checks the route's time sequence and available motion information to find suspicious intervals. When reliable positions exist before and after an interval, it may interpolate coordinates between those anchors. It uses conservative checks, so a segment can remain unchanged if the data is insufficient, the gap is too long, or the route cannot be reconstructed confidently. It does not reconstruct an unknown path in detail or automatically rewrite recorded speed and distance measurements.
+
+Coordinate correction runs after Trim and before Privacy. If the input already contains coordinate-correction metadata, the automatic correction step is skipped to avoid correcting the same recording again. When converting multiple files, the presence of that metadata in any input also prevents this step from being rerun on the merged Activity. As with all corrections, inspect the converted route before publishing it.
+
 ## Obfuscate privacy
 
 Cycling and running logs often begin or end at home or work, and publishing them unchanged can reveal those locations. “Obfuscate privacy” is designed to hide such places.
@@ -69,9 +79,17 @@ Cycling and running logs often begin or end at home or work, and publishing them
 
 This process does not delete the route points themselves. Instead, it replaces their latitude and longitude within the selected range with the boundary coordinates. Timestamps, heart rate, power, and other non-coordinate measurements remain. If the start-side and end-side distances you specify are larger than the whole route, much of the location data may be collapsed to a single point, so choose these values carefully.
 
-Privacy processing takes place before Downsample. The processed coordinates are used not only on the converted map but also in downloaded TrackJSON, TRJGZ, GPX, and FIT files. When making a file for publication, check the map after processing as well.
+Privacy processing takes place after optional coordinate correction and before optional altitude correction and Downsample. The processed coordinates are used not only on the converted map but also in downloaded TrackJSON, TRJGZ, GPX, and FIT files. When making a file for publication, check the map after processing as well.
 
 If you always obfuscate exactly the same distance from exactly the same starting point, comparing several published logs may still help someone infer the original location. Consider varying the distance according to the purpose of publication and the route.
+
+## Correct altitudes
+
+Turn on “Correct altitudes” to attempt to correct gradual altitude drift by comparing recorded elevations with terrain reference data. This option is off by default. In Japan, Local Track Studio prioritizes Geospatial Information Authority of Japan (GSI) elevation tiles; in other regions it uses Mapzen terrain data, and it may fall back to Mapzen when a Japanese GSI reference is unavailable or unreliable.
+
+Rather than replacing every recorded altitude with the terrain height at that point, the algorithm estimates differences between recorded altitudes and reliable terrain samples in selected route sections. It then adjusts the altitude series using those reference differences. This is intended to reduce broad drift while keeping shorter-scale variations from the recording. Altitude correction may be partial or skipped if the track lacks usable times, coordinates, or altitude values, or if adequate terrain references cannot be obtained. It will also skip an Activity marked as already altitude-corrected; a merged input containing such metadata prevents a second automatic correction.
+
+Correct altitudes runs after Privacy and before Downsample. It may issue network requests for terrain tiles, and the browser can reuse previously downloaded tiles from a 24-hour IndexedDB cache. During conversion, the status line reports correction progress, and afterward it reports whether correction was completed, partial, or skipped and how many reference anchors or requests were used. The corrected altitude series is included in the map, analysis, and all downloaded formats. It does not modify the original input file.
 
 ## Downsample
 
@@ -89,7 +107,7 @@ Downsample is not merely a display setting. Downloaded TrackJSON, TRJGZ, GPX, an
 
 ## Convert and preview
 
-After configuring the settings, click “Convert and preview”. Local Track Studio parses the input formats, merges multiple files if necessary, and applies Trim, Privacy, and Downsample in order. It then creates TrackJSON, GPX, and FIT output data and displays the map and statistics.
+After configuring the settings, click “Convert and preview”. Local Track Studio parses the input formats, merges multiple files if necessary, and performs Trim, Coordinate correction, Privacy, Altitude correction, and Downsample in that order when enabled. It then creates TrackJSON, GPX, and FIT output data and displays the map and statistics. If altitude correction is enabled, the page also reports its progress and outcome.
 
 TrackJSON can contain representative points such as the start, finish, midpoint, center, and the point farthest from the start. When available, Local Track Studio reverse-geocodes those coordinates and adds place-name labels according to the browser's language setting.
 
@@ -151,7 +169,7 @@ After conversion, you can save the same processed Activity in four formats.
 
 Even when the input is FIT and you Download FIT, Local Track Studio does not simply return the original binary file unchanged. It first converts the source into the common Activity representation and then generates a new FIT file from that Activity. Manufacturer-specific unknown messages and other information not retained by Local Track Studio's common representation may therefore differ from or be absent in the regenerated file. If you need the original, keep the source FIT separately.
 
-Likewise, if you use Trim, Privacy, Downsample, or multi-file Merge, those processed results are reflected in every Download format.
+Likewise, if you use Trim, Coordinate correction, Privacy, Altitude correction, Downsample, or multi-file Merge, those processed results are reflected in every Download format.
 
 ## TrackJSON and STGY
 

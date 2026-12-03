@@ -493,7 +493,7 @@ Storage key design, presigned POST, monthly quotas, finalize-time validation, an
 
 ## Development Screens and Commands
 
-``packages/track`` includes ``fit-demo.html``, which loads FIT and TrackJSON in a browser and lets developers inspect conversion results. The frontend provides ``/local-track-studio`` using the same conversion functions. Selecting a file displays the route, metadata, graphs, analysis results, and generated TrackJSON.
+``packages/track`` includes ``fit-demo.html``, which loads FIT and TrackJSON in a browser and lets developers inspect conversion results. The frontend provides ``/local-track-studio`` using the same conversion functions. Select one or more files and click ``Convert and preview`` to view the processed route, metadata, graphs, and analysis, and download the generated TrackJSON, GPX, or FIT. The conversion page also offers optional coordinate and altitude correction before export.
 
 The main package-level commands are as follows.
 

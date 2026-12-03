@@ -20,6 +20,8 @@ LISでは、読み込んだ画像をブラウザ内で編集し、WebP、JPEG、
 
 STGY本体で画像をアップロードする際にも、必要に応じてLISと同じ画像エディタを呼び出して画像を調整できます。本記事ではSTGY本体の画像管理機能ではなく、Local Image Studio単体で画像を編集する機能を中心に説明します。
 
+![LIS画面](/data/help-local-image-studio.webp){grid,size=large}
+
 ## 基本的な使い方
 
 [Local Image Studio](/local-image-studio)を開くと、「Input」と「Output」の欄が表示されます。「Choose file」を押して画像を1枚選ぶと、その画像の編集画面が開きます。画像ファイルをLocal Image Studioの画面にドラッグ＆ドロップすることもできます。また、クリップボードに画像が入っている場合には、ページ上で貼り付けるとその画像を読み込めます。

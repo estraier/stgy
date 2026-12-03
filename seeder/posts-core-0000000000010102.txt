@@ -168,7 +168,7 @@ In the Mac development environment, use the following commands to start and stop
 - colima restart
   - Restart Colima
 
-At the repository root, copy env-dev.txt, which contains the development-environment settings, to .env. This is easy to forget, so take care. Then edit the contents of .env. To enable AI features, set STGY_OPENAI_API_KEY; to simplify email verification, set STGY_TEST_SIGNUP_CODE.
+At the repository root, copy env.dev.txt, which contains the development-environment settings, to .env. This is easy to forget, so take care. Then edit the contents of .env. To enable AI features, set STGY_OPENAI_API_KEY; to simplify email verification, set STGY_TEST_SIGNUP_CODE.
 
 ```:small
 cp env.dev.txt .env
@@ -189,7 +189,7 @@ Use the following commands to start and stop services in Docker.
 - npm run docker:remove
   - Delete Docker containers.
 - npm run docker:up
-  - Build Docker images, create containers, and start the containers in one operation.
+  - Create and start containers with Docker Compose (`docker compose up -d`), using existing images when available. This does not force images to be rebuilt.
 - npm run docker:down
   - Stop and delete Docker containers in one operation.
 - npm run docker:start
@@ -213,7 +213,8 @@ The Docker-related commands can be grouped by purpose as follows.
 - Force changes to build settings or TypeScript code to be reflected and restart the services.
   - npm run docker:reset
   - npm run docker:start
-- Incrementally reflect changes to build settings or TypeScript code and restart the services.
+- Rebuild images after changes to build settings or TypeScript code, then recreate/start the services as needed.
+  - npm run docker:build
   - npm run docker:up
 - Completely reset the Docker environment and all data. Use this as well when storage is running short.
   - npm run docker:init
@@ -222,8 +223,8 @@ During development, it is convenient to run backend and frontend directly on loc
 
 - npm ci
   - Install external dependencies in the local environment.
-- npm run packages:build
-  - Build and prepare internal dependencies in the local environment.
+- npm run build
+  - From the repository root, build all workspaces and record the shared-package build fingerprints required by local backend/frontend startup. Repeat after changes in `packages/*`; `npm run packages:build` alone is not sufficient.
 - npm run docker:start-dev
   - Start Docker containers for dependent services other than backend and frontend.
   - The full-text search server is also started in Docker; run docker compose stop ttts if you want to stop it.
@@ -249,7 +250,7 @@ During development, it is convenient to run backend and frontend directly on loc
 - npm run reset-search
   - Initialize the full-text search service indexes and load all users and all posts.
 
-When TypeScript code in the backend or frontend is changed, the corresponding running service restarts automatically and picks up the changes. However, its tsc and lint checks are not strict enough to guarantee that the code will work when built into a Docker image. Therefore, use the following commands for quality control. They may also be run from inside frontend or backend.
+Changes to backend or frontend TypeScript code are normally picked up by their running development servers. Changes in shared `packages/*` workspaces are different: run `npm run build` again from the repository root before restarting the affected local services, since the development servers do not rebuild shared packages automatically. Development-time checks are not strict enough to guarantee that code will work when built into a Docker image. Therefore, use the following commands for quality control. The test, lint, and format commands may also be run from inside frontend or backend; run the repository-wide build from the root.
 
 - npm run test
   - Run the unit tests defined in *.test.ts.
@@ -257,7 +258,7 @@ When TypeScript code in the backend or frontend is changed, the corresponding ru
 - npm run lint
   - Perform static code checking with eslint.
 - npm run build
-  - Build for production under the strict tsc rules.
+  - From the repository root, build all workspaces for production with the strict checks and update the shared-package build fingerprints.
 - npm run fmt
   - Format the code with prettier.
 

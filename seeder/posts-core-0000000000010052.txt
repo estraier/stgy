@@ -20,6 +20,8 @@ LSS prepares input images, performs alignment and merging, adjusts tone, and gen
 
 Results are not saved automatically when you close the page. Save any image you need with “Download” before leaving. Processing many high-resolution images can use a large amount of memory and browser temporary storage.
 
+![LSS screen](/data/help-local-stack-studio.webp){grid,size=large}
+
 ## Basic usage
 
 Open [Local Stack Studio](/local-stack-studio). The page shows “Input”, “Merge”, and “Alignment”. Click “Choose files” to select images, or drag and drop them onto the page. Selecting files also starts input preparation in the background: LSS reads image information, develops RAW images where necessary, and prepares reusable image data. This preparation has no separate status message in the Input field, and you can keep adjusting settings while it runs.

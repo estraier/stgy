@@ -493,7 +493,7 @@ POIのlabelへ設定
 
 ## 開発用の画面とコマンド
 
-``packages/track`` には、FITやTrackJSONをブラウザで読み込んで変換結果を確認する ``fit-demo.html`` がある。フロントエンドには、同じ変換機能を使った ``/local-track-studio`` がある。ファイルを選ぶと、経路、メタデータ、グラフ、分析結果、生成されたTrackJSONを確認できる。
+``packages/track`` には、FITやTrackJSONをブラウザで読み込んで変換結果を確認する ``fit-demo.html`` がある。フロントエンドには、同じ変換機能を使った ``/local-track-studio`` がある。ファイルを1個以上選んで ``Convert and preview`` を押すと、加工済みの経路、メタデータ、グラフ、分析結果を確認し、生成されたTrackJSON、GPX、FITをDownloadできる。変換画面には、任意で適用できる座標補正と標高補正も用意されている。
 
 パッケージ単体の主なコマンドは以下である。
 

@@ -168,7 +168,7 @@ Macの開発環境においては、以下のコマンドでDockerホストVNの
 - colima restart
   - Colimaを再起動する
 
-リポジトリルートにて、開発環境の設定が書いてあるenv-dev.txtを.envとしてコピーする。これは忘れがちなので注意。その上で.envの内容を編集する。AI機能を有効化するならSTGY_OPENAI_API_KEYを設定し、メール認証を簡略化するならSTGY_TEST_SIGNUP_CODEを設定する。
+リポジトリルートにて、開発環境の設定が書いてあるenv.dev.txtを.envとしてコピーする。これは忘れがちなので注意。その上で.envの内容を編集する。AI機能を有効化するならSTGY_OPENAI_API_KEYを設定し、メール認証を簡略化するならSTGY_TEST_SIGNUP_CODEを設定する。
 
 ```:small
 cp env.dev.txt .env
@@ -189,7 +189,7 @@ cp env.dev.txt .env
 - npm run docker:remove
   - Dockerコンテナを削除する。
 - npm run docker:up
-  - Dockerイメージの作成、Dockerコンテナの作成、Dockerコンテナの起動を一気に行う。
+  - Docker Compose（`docker compose up -d`）でコンテナを作成・起動する。利用可能なイメージがあれば再利用し、イメージの再ビルドは強制しない。
 - npm run docker:down
   - Dockerコンテナの停止と削除を一気に行う。
 - npm run docker:start
@@ -213,7 +213,8 @@ Docker関係のコマンドを利用目的別に整理する。
 - ビルド設定やTypeScriptコードの変更を強制反映してサービスを再起動する。
   - npm run docker:reset
   - npm run docker:start
-- ビルド設定やTypeScriptコードの変更を差分反映してサービスを再起動する。
+- ビルド設定やTypeScriptコードの変更を反映するためにイメージを再ビルドし、必要に応じてコンテナを再作成・起動する。
+  - npm run docker:build
   - npm run docker:up
 - Docker環境全体とデータを完全初期化する。ストレージ逼迫の場合もこれを使う。
   - npm run docker:init
@@ -222,8 +223,8 @@ Docker関係のコマンドを利用目的別に整理する。
 
 - npm ci
   - ローカル環境に外部依存パッケージをインストールする。
-- npm run packages:build
-  - ローカル環境で内部依存パッケージをビルドして準備する。
+- npm run build
+  - リポジトリルートで全ワークスペースをビルドし、backend/frontendのローカル起動時に検証される共有パッケージのビルド記録を生成する。`packages/*`の変更後は再実行が必要。`npm run packages:build`だけでは不十分。
 - npm run docker:start-dev
   - backendとfrontend以外の依存サービスのDockerコンテナを起動する。
   - 全文検索サーバも一緒にDocker起動するので、止めたいならdocker compose stop tttsを実行。
@@ -249,7 +250,7 @@ Docker関係のコマンドを利用目的別に整理する。
 - npm run reset-search
   - 全文検索サービスのインデクスを初期化して、全ユーザと全投稿を投入する。
 
-バックエンドやフロントエンドのTypeScriptコードを変更すると、それぞれの起動中のサービスは勝手に再起動して変更を取り込む。ただし、tscやlintのチェックが甘いので、そのままだとDockerイメージにした時に動く保証がない。よって、以下のコマンド群で品質管理をする。frontendやbackendの中で実行しても良い。
+backendやfrontendのTypeScriptコードの変更は、通常、起動中の開発サーバに反映される。ただし、共有パッケージ`packages/*`の変更は別であり、開発サーバは共有パッケージを自動で再ビルドしない。変更後はリポジトリルートで`npm run build`を再実行してから、必要なローカルサービスを再起動する。開発時のチェックだけではDockerイメージにした時に動く保証がないので、以下のコマンド群で品質管理をする。test、lint、fmtはfrontendやbackendの中でも実行できるが、全体のbuildはリポジトリルートで実行する。
 
 - npm run test
   - *.test.tsに書かれたユニットテストを実行する。
@@ -257,7 +258,7 @@ Docker関係のコマンドを利用目的別に整理する。
 - npm run lint
   - eslintで静的なコードの検証を行う。
 - npm run build
-  - tscの厳格なルールで本番用にビルドする。
+  - リポジトリルートで、厳格なチェックを伴う全ワークスペースの本番ビルドを行い、共有パッケージのビルド記録を更新する。
 - npm run fmt
   - prettierでコードを整形する。
 

@@ -228,7 +228,7 @@ Externally published posts are managed like entries in a blog, ordered chronolog
 
 ![Externally published site](/data/help-pub-site.png){grid}
 
-Select "Publications" from the navigation menu to open the statistics and settings page for external publication. The "Stats" tab shows access counts for externally published posts over the most recent 10 days. Posts are listed in descending order of access count. Press the "ID", "Date", or "PV" label in the table header to change the sort key.
+Select "Publications" from the navigation menu to open the statistics and settings page for external publication. The "Stats" tab shows access counts for externally published posts over the configured retention period (15 days by default). Posts are listed in descending order of access count. Press the "ID", "Date", or "PV" label in the table header to change the sort key.
 
 ![Published-post list](/data/help-pub-list.png){grid}
 
