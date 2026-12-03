@@ -8,7 +8,7 @@ locale: en-US
 content:<<____EOF____
 # Using Local Stack Studio
 
-This is the help page for Local Stack Studio. It explains the basic workflow for aligning and merging multiple photographs, adjusting their tone, and saving the result as an image, as well as how to choose between the available merge methods.
+This is the help page for Local Stack Studio. It explains how to select images, align and merge them, use the settings of each Merge method (including STF Postprocess and Manual gate), adjust tone, and save the result.
 
 <!TOC!>
 
@@ -16,19 +16,19 @@ This is the help page for Local Stack Studio. It explains the basic workflow for
 
 Local Stack Studio (LSS) is a web application for combining multiple photographs into a single image. You can reduce noise using several shots of the same subject, create HDR images from photographs with different exposures, or perform Focus Stacking on photographs focused at different distances. It also provides simple averaging, median merging, aperture-weighted merging, Panorama stitching for a wider field of view, and Tile modes that arrange several images vertically or horizontally.
 
-LSS performs image loading, alignment, merging, tone adjustment, and final image generation in the browser. After merging, you can make quick Tone adjustments, or click “Edit” to open the [same image editor as Local Image Studio](/posts/0000000000010051) for cropping, white balance, more detailed tone and color adjustments, filters, text, and other editing.
+LSS prepares input images, performs alignment and merging, adjusts tone, and generates final images in the browser. After merging, you can make quick Tone adjustments, or click “Edit” to open the [same image editor as Local Image Studio](/posts/0000000000010051) for cropping, white balance, more detailed tone and color adjustments, filters, text, and other editing.
 
 Results are not saved automatically when you close the page. Save any image you need with “Download” before leaving. Processing many high-resolution images can use a large amount of memory and browser temporary storage.
 
 ## Basic usage
 
-Open [Local Stack Studio](/local-stack-studio). The page shows settings for “Input”, “Merge”, and “Alignment”. Click “Choose files” and select one or more images to combine. You can also select image files by dragging and dropping them onto the Local Stack Studio page.
+Open [Local Stack Studio](/local-stack-studio). The page shows “Input”, “Merge”, and “Alignment”. Click “Choose files” to select images, or drag and drop them onto the page. Selecting files also starts input preparation in the background: LSS reads image information, develops RAW images where necessary, and prepares reusable image data. This preparation has no separate status message in the Input field, and you can keep adjusting settings while it runs.
 
-Next, choose a merge method under “Merge” and an image-alignment method under “Alignment”. In most cases, leaving Alignment at “Auto” lets LSS choose an appropriate method for the selected Merge. Click “Process” to start loading, alignment, and merging.
+Choose a Merge method and its Options, then an Alignment method. “Auto” normally selects a suitable alignment for the chosen Merge. Click “Process” to align and merge the images. If background input preparation is still running, Process waits for the same work rather than starting it again.
 
-When processing finishes, LSS displays a preview of the merged result together with Tone sliders. Adjust Exposure, Midtone, Contrast, Shadow, Highlight, Clarity, Saturation, and Vibrance as needed. For more detailed editing, click “Edit”.
+When processing finishes, LSS displays a preview and eight Tone sliders: Exposure, Midtone, Contrast, Shadow, Highlight, Clarity, Saturation, and Vibrance. Adjust these as needed, or click “Edit” to open the detailed image editor.
 
-Finally, choose JPEG, WebP, TIFF-8, or TIFF-16 as the output format. If the source image is large enough, you can also save a reduced version at 16MP, 8MP, 4MP, 2MP, or 1MP instead of Full-size. Click “Download” to generate the final image and save it as a local file.
+Finally, select JPEG, WebP, TIFF-8, or TIFF-16 and an available output size: Full-size, 16MP, 8MP, 4MP, 2MP, or 1MP. Click “Download” to generate and save the image on your device.
 
 ## Input images
 
@@ -38,79 +38,87 @@ When you select multiple files, LSS sorts them in natural filename order before 
 
 Images with different dimensions can still be processed, but the selected Alignment may crop, rescale, or add margins to them. Merging is most stable when the photographs were taken under similar conditions and with the same angle of view.
 
-You can also select only one image. With HDR1 and HDR2, LSS internally generates dark, medium, and bright source images and performs single-image HDR. Tile creates a framed Tile image even from a single input. Panorama requires at least two input images. For other Merge methods, a single input skips alignment and multi-image merging and passes that image directly to the later Tone adjustments.
+You can also select only one image. With HDR (either Debevec or Mertens), LSS internally generates dark, medium, and bright source images and performs single-image HDR. Tile creates a framed Tile image even from a single input. Panorama requires at least two input images. For other Merge methods, a single input skips alignment and multi-image merging and passes that image directly to the later Tone adjustments.
 
 ## Choosing Merge
 
 “Merge” specifies how multiple images are combined into one. The goal and result can differ greatly depending on the Merge method even when the input images are the same.
 
-### Blend (average)
+### Blend
 
-“Blend (average)” averages all aligned images with equal weight. When you take several photographs with nearly identical composition, such as from a tripod or a burst, random noise is averaged out and the result can be smoother than a single exposure.
+“Blend” averages all aligned images with equal weight. Several photographs with nearly identical composition, taken on a tripod or in a burst, can reduce random noise compared with a single exposure. Moving subjects, however, may appear as translucent ghosts. Blend is useful for static landscapes, night scenes, and product photography.
 
-If the subject moves between frames, however, the moving area may appear as a translucent ghost. This mode is best suited to static landscapes, night scenes, product photography, and similar subjects.
+### Denoise
 
-### Denoise (median)
+“Denoise” uses the median pixel value across the aligned inputs. Compared with Blend, it is less sensitive to outliers in individual frames, such as temporary objects or random noise. Large image sets increase processing and temporary-storage requirements, and poor alignment can damage fine detail.
 
-“Denoise (median)” combines the images by taking the median value at each pixel. Compared with a simple average, it is less affected by outliers that appear in only some frames, making it useful for suppressing random noise or temporary objects.
+### HDR
 
-Median processing must compare all inputs, so using many high-resolution images increases both the processing load and browser temporary-storage usage. If the images are not aligned well enough, fine detail can break down; use Content match Alignment when necessary.
+Select “HDR” under Merge, then choose “Submode”: `Debevec` (the default) or `Mertens`.
 
-### HDR1 (Debevec)
+**Debevec** reconstructs HDR radiance from multiple differently exposed photographs, then maps it to the tonal range of a standard image. Dark exposures can retain highlights, and brighter exposures can retain shadow detail. When available, EXIF exposure information is used; otherwise LSS estimates the exposure relationship from image brightness.
 
-“HDR1 (Debevec)” reconstructs HDR radiance from multiple images with different exposures using the Debevec method, then converts it into a tonal range suitable for viewing as a normal image. It is intended for scenes with a wide brightness range, using highlights preserved in darker exposures and shadows preserved in brighter exposures.
+**Mertens** uses Exposure Fusion. Rather than reconstructing HDR radiance, it blends useful exposure and color regions from the inputs. Its rendering differs from Debevec, so try both on the same bracketed photographs.
 
-When using multiple images, LSS uses EXIF exposure information if the required data is available. If sufficient exposure information is missing, it estimates the relationships needed for merging from image brightness.
+With one input, both HDR submodes create three dark, medium, and bright materials internally. Single-image HDR does not recover information absent from the source, but can produce a different tone rendition.
 
-HDR1 can also be used with only one input image. In that case, LSS internally generates dark, medium, and bright versions of the source before performing Debevec merging. This does not contain the same amount of information as HDR made from genuinely bracketed exposures, but it can be used to create a strong tonal rendition from a single image.
+### STF
 
-### HDR2 (Mertens)
+“STF” (aperture-weighted stacking) combines images taken at different f-numbers. It uses the aperture information and a circle-of-confusion-based weighting profile rather than ordinary equal-weight blending. When f-numbers are unavailable, leave Frame generation Off: the real-image merge falls back to equal weights. Different real frames with usable f-numbers should represent distinct aperture settings.
 
-“HDR2 (Mertens)” combines multiple images using Mertens Exposure Fusion. Rather than first reconstructing HDR radiance itself as HDR1 does, it weights and blends the usable brightness and color regions of each input image.
+#### Radial attenuation and Frame generation
 
-It is useful for producing a natural-looking wide tonal range from bracketed exposures. HDR1 and HDR2 have different rendering tendencies, so you can try both on the same material and choose the result you prefer.
+“Radial attenuation” controls how the aperture-weighted bokeh contribution changes with the circle-of-confusion radius. The available profiles are Power (inverse-sq), Power (inverse), Power (logarithmic), Power (linear), Power (quadratic), Power (cubic), and three S-curve strengths. The default is **Power (logarithmic)**.
 
-With a single input, LSS internally generates dark, medium, and bright material for HDR2 and performs Exposure Fusion.
+“Frame generation” is Off by default. `Interpolation 1` through `Interpolation 4` create one to four virtual intermediate frames between each pair of neighboring real-aperture images. `Extrapolation 1`, `2`, `3`, `4`, `5`, `6`, `9`, or `12` additionally generate virtual frames beyond the widest aperture; these modes also create one frame beyond the narrowest aperture and one intermediate frame between each real pair. Frame generation uses Optical Flow, so the scene's motion and structure can affect the result and processing time. It requires at least two real images with valid, distinct EXIF f-numbers.
 
-### STF (aperture-weighted)
+#### STF Postprocess
 
-“STF (aperture-weighted)” determines merge weights from the aperture value of each image. If the f-number can be read from EXIF for every input, images with larger apertures receive more weight, and exposure differences are compensated before averaging. If any image lacks an available f-number, all images are treated with equal weight.
+“Postprocess” is None by default. Choose `Blur (weak/medium/strong)` to add graded background blur while protecting the detected main subject. `Restore` uses a selected real image to restore the protected, sharp subject area; **Restore alone does not add blur**. `Restore+B(w)`, `Restore+B(m)`, and `Restore+B(s)` combine subject restoration with weak, medium, or strong blur. `Gate (blur)` and `Gate (restore)` display the corresponding protection masks for checking boundaries, rather than a normally rendered photograph.
 
-This mode can be used when you want to combine several images taken at different apertures. Because the weighting differs from ordinary average blending, it can produce a different result from the same source material.
+When Postprocess is enabled, “Subject area” controls the assumed proportion of the principal subject; the default is 30%. Open “Tune” for “Area guard”, “Sigmoid”, and “Manual gate”. Area guard adjusts area-based protection (None, Weak, Medium, Strong; default Medium), while Sigmoid controls mask shaping (0–100%, default 75%). For Restore variants with multiple inputs, “Reference frame” appears in Tune: use Auto or choose `1 (widest)` through the last frame `(narrowest)`. If an eye is closed or the automatically chosen reference is otherwise unsuitable, select another real frame.
 
-### Focus (sharpness-weighted)
+#### Manual gate and Smart brush
 
-“Focus (sharpness-weighted)” is the Focus Stacking mode. It analyzes images photographed with gradually changing focus positions, gives more weight to the sharper image in each area, and creates an image that appears in focus from foreground to background.
+Under STF Postprocess, open “Tune” and set “Manual gate” to `Edit` to display the aligned reference image and paint protection. The red `+` pen protects an area; the blue `−` pen removes protection; the eraser resets painted areas. Choose the radius directly from `R 0.1%`, `0.2%`, `0.5%`, `1%`, `2%`, `4%`, or `8%` (default R 2%, relative to the image diagonal). “Undo”, “Redo”, and “Clear all” manage strokes.
 
-This is useful for macro and product photography where depth of field is insufficient. If the composition shifts between input images, merge boundaries are more likely to become unnatural, so “Auto” or “Content match (ECC)” is normally the appropriate Alignment. In Auto, Focus alignment uses a frame near the middle of the stack as the reference.
+The “Smart” switch beside the radius selector is **Off by default**. When On, it applies the adopted Sliding-window Smart brush to the red and blue pens, selecting colors and textures based on already painted parts of the **current stroke**. The eraser remains a normal brush. Smart is intended to reduce accidental painting across boundaries, but inspect the result, particularly where the subject and background have similar colors.
+
+Below the reference image are two icon-only controls: Exposure (−4 to +4 EV) and Clarity (−100 to +100). They immediately change the **editor's reference display**, and subsequent Smart brush strokes use the adjusted display colors. They do not directly change the merged image, previously committed strokes, or the final Tone settings. Changing STF Postprocess parameters or the Restore reference does not by itself erase completed strokes; changing input images or alignment may invalidate them.
+
+After painting, select `Gamma 1`, `Gamma 2`, `Gamma 3`, or `Dominant` to apply the Manual gate. Gamma modes modify the automatic protection according to the painted areas: at the centers of red strokes, the sharpness ratio is raised to powers 1/2, 1/4, and 1/6 respectively; at blue centers, to powers 2, 4, and 6. Unpainted areas remain unchanged. `Dominant` uses the manual protection mask directly instead of the automatic Sobel-based ratio. If you click Process while Manual gate is still `Edit`, LSS switches it to Gamma 1 automatically.
+
+### Focus
+
+“Focus” is the Focus Stacking mode. It analyzes images taken at different focus distances and combines the sharper parts, aiming for an image that appears in focus from foreground to background. It is useful for macro and product photography. If frames have shifted, “Auto” or “Content Match (ECC)” Alignment is normally suitable; Auto chooses a frame near the middle of the stack as the reference.
+
+The “Softness” option sets the smoothness of transitions between focused regions. Choose from 0 to 0.5 in steps of 0.05; the default is **0.1**. Lower settings make the selection of sharp regions more decisive, while higher settings blend transitions more smoothly.
 
 ### Panorama
 
-“Panorama” analyzes the content of two or more overlapping photographs, estimates their position, rotation, and projection relationship, and stitches them into a single wider view. Panorama performs its own alignment, so the Alignment control is disabled while this Merge mode is selected.
+“Panorama” stitches two or more overlapping photographs into a wider view. It estimates image correspondences and camera geometry internally, so the separate Alignment setting is disabled.
 
-The Panorama Options row includes “Downscale” and “Finish”. For Downscale, `none` keeps the original composition resolution; 4MP, 6MP, 8MP, 12MP, 16MP, 24MP, 32MP, 48MP, and 64MP specify an approximate target pixel count for the final Panorama output. The default is 16MP. With Finish set to `Trim`, LSS combines the spherical projection bounds estimated from OpenCV camera geometry with the effective crop ratio estimated from the low-resolution GraphCut seam masks, so the target refers approximately to the cropped output. With `Fill`, no crop is performed, so the full spherical projection area is used as the target. This remains a memory-use target rather than a strict output limit, and LSS does not resize the final panorama again if it ends up somewhat above the selected value. Finish defaults to `Trim`, which crops to the largest rectangle fully covered by source images. `Fill` keeps the projection bounds and extends the nearest real image colors into the otherwise empty margins.
+The Panorama Options are “Downscale”, “FoV”, and “Finish”. “Downscale” defaults to 16MP; choose None or 4MP, 6MP, 8MP, 12MP, 16MP, 24MP, 32MP, 48MP, or 64MP as an approximate pixel-count target. This is not a strict output-size limit. “FoV” selects the field-of-view input: `EXIF` (default), `Estimate`, or a manually specified 20°–120° in 5° steps. “Finish” defaults to `Trim`, which crops to a large rectangle covered by real photographs. `Fill` keeps the projection bounds and extends adjacent real image colors into uncovered margins.
 
-After stitching, LSS determines coverage from the areas actually occupied by the input images. With Finish set to `Trim`, it crops to the largest rectangle that contains no uncovered margin; with `Fill`, it keeps the original projection bounds and fills only the uncovered margins from adjacent real image colors. It does not identify margins by looking for black pixels in the photograph. Adjacent images need sufficient overlap and image detail; stitching can fail when overlap is too small or reliable correspondences cannot be found.
+Trim uses OpenCV camera geometry and the estimated effective crop ratio of the low-resolution GraphCut seams to target approximately the *cropped* size. Fill targets the full spherical projection. The result is not resized again merely to satisfy the selected Downscale value. Uncovered regions are determined from source-image coverage, not by assuming black pixels are empty. Panorama works best with sufficient overlap and visible detail; stitching can fail when correspondences cannot be found or parallax is large.
 
-### Tile (Vertical) / Tile (Horizontal)
+### Tile
 
-“Tile (Vertical)” and “Tile (Horizontal)” do not mix pixels from the images. Instead, they arrange several images into one larger image. Vertical arranges them vertically, while Horizontal arranges them horizontally. Borders are placed between images and around the outside.
-
-These modes are useful for placing different exposures, different processing results, burst frames, and similar images into one comparison sheet. In Tile, “Auto” Alignment becomes Center fill so that images with different dimensions can still be placed into matching frames.
+“Tile” arranges input images without blending their pixels. Choose “Direction” as `Vertical` (default) or `Horizontal`; borders appear between images and around the outside. With “Folding” set to `None` (default), images form a single column or row. Selecting `2` through `8` wraps the arrangement after that many images along the selected direction, creating multiple columns or rows. Natural filename order determines placement. Auto Alignment uses Center Fill to place different-sized images into matching frames.
 
 ## Choosing Alignment
 
 “Alignment” specifies how the sizes and positions of the input images are made consistent before Merge. In most cases, starting with “Auto” is sufficient.
 
-“Auto” chooses a method according to Merge. Blend normally uses Center crop, Tile uses Center fill, and other ordinary multi-image merges generally use Content match (ECC). Panorama estimates image relationships internally and does not use the Alignment control. Content matching is not performed for a single input.
+“Auto” chooses a method according to Merge. Blend normally uses Center Crop, Tile uses Center Fill, and other ordinary multi-image merges generally use Content Match (ECC). Panorama estimates image relationships internally and does not use the Alignment control. Content matching is not performed for a single input.
 
-“Center crop” uses the center of each image and crops all images to the smallest width and height common to them. It does not resize the images. This is suitable for simply stacking photographs from the same camera, with the same resolution and nearly identical composition.
+“Center Crop” uses the center of each image and crops all images to the smallest width and height common to them. It does not resize the images. This is suitable for simply stacking photographs from the same camera, with the same resolution and nearly identical composition.
 
-“Center fit” uses the dimensions of the largest image as the reference, resizes each image while preserving its aspect ratio, and crops the center so the output frame is filled. It is useful when the input images have different pixel dimensions, but it does not fully reconcile photographs taken with genuinely different fields of view.
+“Center Fit” uses the dimensions of the largest image as the reference, resizes each image while preserving its aspect ratio, and crops the center so the output frame is filled. It is useful when the input images have different pixel dimensions, but it does not fully reconcile photographs taken with genuinely different fields of view.
 
-“Center fill” creates a canvas with the largest width and height and places each image at the center without rescaling it. Areas outside the image are filled with gray. “Top left fill” works similarly but aligns images to the upper-left corner.
+“Center Fill” creates a canvas with the largest width and height and places each image at the center without rescaling it. Areas outside the image are filled with gray. “Top Left Fill” works similarly but aligns images to the upper-left corner.
 
-“Content match (ECC)” and “Content match (ORB)” analyze image content to correct differences in position, rotation, scale, and related geometry. ECC aligns images using overall intensity patterns, while ORB uses corresponding feature points. If alignment fails with the selected method, LSS automatically tries the other method as well.
+“Content Match (ECC)” and “Content Match (ORB)” analyze image content to correct differences in position, rotation, scale, and related geometry. ECC aligns images using overall intensity patterns, while ORB uses corresponding feature points. If alignment fails with the selected method, LSS automatically tries the other method as well.
 
 When using Content match, if image sizes differ, LSS first center-crops them to a size that can be handled in common and then performs alignment. Automatic alignment can fail with very different fields of view, extreme subject movement, or images with little texture. In that case, try another Alignment method or make the compositions more consistent beforehand.
 
@@ -164,11 +172,11 @@ Moving subjects also affect noise reduction with Blend and Median. With averagin
 
 ## Processing time and browser temporary storage
 
-Because LSS handles high-resolution images at full size, processing time and memory requirements vary greatly with the number of inputs, pixel count, and Merge method. Denoise (median), Focus, HDR, and similar modes may store intermediate data in browser temporary storage. Panorama also loads a dedicated OpenCV stitching module and works with multiple input images at once, so memory usage increases with image count and pixel dimensions.
+Because LSS handles high-resolution images at full size, processing time and memory requirements vary with input count, pixel count, and Merge method. Input selection starts Canonical image preparation in the background, including RAW development when needed. This operation is deliberately silent in the Input field. Process and STF Manual gate Edit can reuse the prepared input data; selecting different input files cancels or discards work belonging to the old selection. Input preparation does not pre-run Alignment, Optical Flow, or merging.
 
-Processing may fail if the browser does not have enough free storage or if you select many extremely large images. In that case, try reducing the number or size of the inputs, closing other tabs, or freeing unneeded temporary data before trying again.
+Denoise, Focus, HDR, STF, and similar modes may store intermediate data in browser temporary storage. STF can also cache expensive sharpness and Optical Flow analysis for reuse under matching conditions. Panorama loads its own OpenCV stitching module and may require substantial memory. A first RAW operation can take longer while the decoder or processing modules are loaded.
 
-The first RAW operation and some Merge methods may take longer to start than subsequent runs because LSS needs to load the required decoder or OpenCV processing modules.
+If processing runs out of browser memory or temporary storage, try fewer or smaller inputs, close other tabs, or free unneeded temporary data before trying again. Cached working data is session-related and is not a substitute for saving the final result.
 
 ## Saving
 
