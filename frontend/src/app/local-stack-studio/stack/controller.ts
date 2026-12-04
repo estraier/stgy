@@ -107,7 +107,7 @@ import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreS
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
 import { StfManualGateEditor } from "./stf-manual-gate-editor";
 import { createStfManualPreviewToneSource, renderStfManualPreviewTone } from "./stf-manual-preview-tone";
-import { buildStfManualGateMask, isStfManualMaskSpecified, applyStfManualGammaInPlace } from "./stf-manual-gate";
+import { buildStfManualGateMaskInWorker, applyStfManualGammaInWorker, expandStfManualMaskInWorker } from "./stf-manual-gate-client";
 import { StfRestoreAreaSampleAccumulator, sampleStfRestoreImage, sampleStfRestoreStripe } from "./stf-restore-sampling";
 import {
   DEFAULT_PANORAMA_DOWNSCALE_MEGAPIXELS,
@@ -4231,11 +4231,29 @@ function retainStfRawRatio(cache, values) {
     cache.expanded = null; cache.expandedKey = null;
     cache.base = null; cache.baseKey = null;
     cache.mask = null; cache.maskKey = null; cache.maskInfo = null;
-    cache.manualMask = null; cache.manualMaskKey = null;
+    // Retain the compact, unchanged Manual mask alongside the costly Sobel ratio.
+    if (!canCacheStfBuffer(cache, values)) { cache.manualMask = null; cache.manualMaskKey = null; }
     cache.ratio = null;
   }
   if (!canCacheStfBuffer(cache, values)) return false;
   cache.rawRatio = values;
+  return true;
+}
+
+// Preserve the inexpensive, session-specific Uint8 manual mask over derived
+// gates/source. Raw Sobel is always higher priority than either representation.
+function retainStfManualMask(cache, key, mask) {
+  if (!cache || !(mask instanceof Uint8Array)) return false;
+  if (!canCacheStfBuffer(cache, mask)) {
+    cache.source = null; cache.sourceWeightsKey = null;
+    cache.expanded = null; cache.expandedKey = null;
+    cache.base = null; cache.baseKey = null;
+    cache.mask = null; cache.maskKey = null; cache.maskInfo = null;
+  }
+  if (!canCacheStfBuffer(cache, mask)) cache.ratio = null;
+  if (!canCacheStfBuffer(cache, mask)) return false;
+  cache.manualMask = mask;
+  cache.manualMaskKey = key;
   return true;
 }
 
@@ -4305,12 +4323,9 @@ async function mergeStfWithPostprocess(
     }
     manualMask = cache.manualMask;
     if (!manualMask) {
-      manualMask = buildStfManualGateMask(manualInfo.strokes, width, height);
-      if (!isStfManualMaskSpecified(manualMask)) throw new Error("Manual gate is not set.");
-      if (canCacheStfBuffer(cache, manualMask)) {
-        cache.manualMask = manualMask;
-        cache.manualMaskKey = manualDependencyKey;
-      }
+      setProgress("STF preparing Manual gate...");
+      manualMask = await buildStfManualGateMaskInWorker(manualInfo.strokes, width, height);
+      retainStfManualMask(cache, manualDependencyKey, manualMask);
     }
   }
   // Unlike the Sobel gate, the real-image source explicitly depends on STF weights.
@@ -4379,7 +4394,7 @@ async function mergeStfWithPostprocess(
   try {
     const sharpnessStartedAt = performance.now();
     if (manualMode === "dominant") {
-      activeRatio = manualMask;
+      activeRatio = await expandStfManualMaskInWorker(manualMask);
     } else if (manualMode === "off" && !activeRatio && rawRatio) {
       activeRatio = await closeUnmodifiedRawRatio(rawRatio, true);
       if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
@@ -4471,8 +4486,9 @@ async function mergeStfWithPostprocess(
 
     if (manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3") {
       if (!rawRatio) throw new Error("STF unclosed ratio is missing for Manual gamma.");
-      const adjusted = rawRatio.slice();
-      applyStfManualGammaInPlace(adjusted, manualMask, manualMode === "gamma3" ? 3 : manualMode === "gamma2" ? 2 : 1);
+      setProgress("STF applying Manual gamma...");
+      const adjusted = await applyStfManualGammaInWorker(rawRatio, manualMask,
+        manualMode === "gamma3" ? 3 : manualMode === "gamma2" ? 2 : 1);
       const p = await ensurePool();
       setProgress("STF applying Volume Closing to Manual gamma...");
       activeRatio = (await p.volumeClose(adjusted, width, height, false)).values;

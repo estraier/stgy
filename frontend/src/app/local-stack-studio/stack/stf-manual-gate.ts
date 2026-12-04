@@ -72,92 +72,7 @@ export function rasterizeStfManualGateStripe(
       !Number.isSafeInteger(yStart) || yStart < 0 || !Number.isSafeInteger(stripeHeight) || stripeHeight < 1 ||
       yStart + stripeHeight > fullHeight) throw new Error("STF Manual stripe geometry is invalid.");
   validateStfManualStrokes(strokes);
-  const output = new Float32Array(width * stripeHeight);
-  output.fill(0.5);
-  const diagonal = Math.hypot(width, fullHeight);
-  for (const stroke of strokes) {
-    if (stroke.kind === "smart") {
-      rasterizeSmartStripe(stroke, output, width, fullHeight, yStart, stripeHeight);
-      continue;
-    }
-    const radius = stroke.radius * diagonal;
-    const ink = stroke.tool === "plus" ? 1 : stroke.tool === "minus" ? 0 : 0.5;
-    // Use pixel-center coordinates for both source points and output pixels.
-    const coords = stroke.points.map((p) => ({ x: p.x * width, y: p.y * fullHeight }));
-    for (let seg = 0; seg < coords.length; seg++) {
-      const p0 = coords[Math.max(0, seg - 1)], p1 = coords[seg];
-      const xa = Math.max(0, Math.floor(Math.min(p0.x, p1.x) - radius - 1));
-      const xb = Math.min(width - 1, Math.ceil(Math.max(p0.x, p1.x) + radius + 1));
-      const ya = Math.max(yStart, Math.floor(Math.min(p0.y, p1.y) - radius - 1));
-      const yb = Math.min(yStart + stripeHeight - 1, Math.ceil(Math.max(p0.y, p1.y) + radius + 1));
-      if (xb < xa || yb < ya) continue;
-      const vx = p1.x - p0.x, vy = p1.y - p0.y;
-      const denom = vx * vx + vy * vy;
-      for (let y = ya; y <= yb; y++) {
-        const cy = y + 0.5;
-        for (let x = xa; x <= xb; x++) {
-          const cx = x + 0.5;
-          const t = denom > 0 ? Math.max(0, Math.min(1, ((cx - p0.x) * vx + (cy - p0.y) * vy) / denom)) : 0;
-          const distance = Math.hypot(cx - (p0.x + t * vx), cy - (p0.y + t * vy));
-          const coverage = Math.max(0, Math.min(1, radius + 0.5 - distance));
-          if (coverage <= 0) continue;
-          const index = (y - yStart) * width + x;
-          // Last stroke wins, including antialiased edge pixels. Mixing with
-          // the previous value would leave a colored fringe after erasing.
-          output[index] = Math.fround(0.5 + (ink - 0.5) * coverage);
-        }
-      }
-    }
-  }
-  return output;
-}
-
-/** Smart coverage is fixed at aligned preview resolution. Resample the same
- * selected pixels at output pixel centers; never re-evaluate color here. */
-function rasterizeSmartStripe(
-  stroke: Extract<StfManualStroke, { kind: "smart" }>, output: Float32Array,
-  width: number, fullHeight: number, yStart: number, stripeHeight: number,
-): void {
-  const smart = stroke.smart;
-  const sourceTiles = new Map<number, Uint8Array>();
-  const stride = Math.ceil(smart.width / STF_SMART_TILE_SIZE);
-  let minTx = Infinity, maxTx = -Infinity, minTy = Infinity, maxTy = -Infinity;
-  for (const tile of smart.tiles) {
-    sourceTiles.set(tile.y * stride + tile.x, tile.coverage);
-    minTx = Math.min(minTx, tile.x); maxTx = Math.max(maxTx, tile.x);
-    minTy = Math.min(minTy, tile.y); maxTy = Math.max(maxTy, tile.y);
-  }
-  if (maxTx < minTx) return;
-  const left = Math.max(0, Math.floor(((minTx * 32 - 1) * width / smart.width) - 1));
-  const right = Math.min(width - 1, Math.ceil((((maxTx + 1) * 32 + 1) * width / smart.width) + 1));
-  const top = Math.max(yStart, Math.floor(((minTy * 32 - 1) * fullHeight / smart.height) - 1));
-  const bottom = Math.min(yStart + stripeHeight - 1,
-    Math.ceil((((maxTy + 1) * 32 + 1) * fullHeight / smart.height) + 1));
-  if (bottom < top || right < left) return;
-  const coverageAt = (x: number, y: number): number => {
-    if (x < 0 || x >= smart.width || y < 0 || y >= smart.height) return 0;
-    const tile = sourceTiles.get((y >> 5) * stride + (x >> 5));
-    return tile ? tile[(y & 31) * 32 + (x & 31)] / 255 : 0;
-  };
-  const ink = stroke.tool === "plus" ? 1 : 0;
-  for (let y = top; y <= bottom; y++) {
-    const sy = (y + 0.5) * smart.height / fullHeight - 0.5;
-    const iy = Math.floor(sy), fy = sy - iy;
-    for (let x = left; x <= right; x++) {
-      const sx = (x + 0.5) * smart.width / width - 0.5;
-      const ix = Math.floor(sx), fx = sx - ix;
-      const a = coverageAt(ix, iy) * (1 - fx) + coverageAt(ix + 1, iy) * fx;
-      const b = coverageAt(ix, iy + 1) * (1 - fx) + coverageAt(ix + 1, iy + 1) * fx;
-      const weight = a * (1 - fy) + b * fy;
-      if (weight > 0) {
-        const index = (y - yStart) * width + x;
-        // Smart's color confidence is an opacity over the *existing* mask.
-        // Replacing the pixel with neutral + ink*weight would erase a fully
-        // painted Normal stroke whenever Smart's confidence is weak.
-        output[index] = Math.fround(output[index] + (ink - output[index]) * weight);
-      }
-    }
-  }
+  return rasterizeStfManualGateRegion(strokes, width, fullHeight, 0, yStart, width, stripeHeight);
 }
 
 /** Gaussian mask with replicated boundaries; compute in stripes to limit transient memory. */
@@ -224,23 +139,234 @@ export function buildStfManualGateMask(
   return result;
 }
 
+
+// The cached/exported Manual gate is a unit-valued *mask*, not a raw Sobel ratio.
+// Encode neutral 0.5 exactly as 128; the standard q/255 mapping cannot do so.
+export type StfManualGateMask8 = Uint8Array;
+export function decodeStfManualGate8(code: number): number {
+  return code <= 128 ? code / 256 : 0.5 + (code - 128) / 254;
+}
+function encodeStfManualGate8(value: number): number {
+  return value <= 0.5 ? Math.round(value * 256) : 128 + Math.round((value - 0.5) * 254);
+}
+
+/** Rasterize a cropped rectangle, retaining global pixel-center coordinates and
+ * last-stroke-wins compositing. The crop includes the Gaussian halo. */
+function rasterizeStfManualGateRegion(
+  strokes: readonly StfManualStroke[], width: number, height: number,
+  x0: number, y0: number, regionWidth: number, regionHeight: number,
+): Float32Array {
+  const output = new Float32Array(regionWidth * regionHeight);
+  output.fill(0.5);
+  const x1 = x0 + regionWidth - 1, y1 = y0 + regionHeight - 1;
+  const diagonal = Math.hypot(width, height);
+  for (const stroke of strokes) {
+    if (stroke.kind === "smart") {
+      const smart = stroke.smart;
+      const tiles = new Map<number, Uint8Array>();
+      const stride = Math.ceil(smart.width / STF_SMART_TILE_SIZE);
+      let minTx = Infinity, maxTx = -Infinity, minTy = Infinity, maxTy = -Infinity;
+      for (const tile of smart.tiles) {
+        tiles.set(tile.y * stride + tile.x, tile.coverage);
+        minTx = Math.min(minTx, tile.x); maxTx = Math.max(maxTx, tile.x);
+        minTy = Math.min(minTy, tile.y); maxTy = Math.max(maxTy, tile.y);
+      }
+      if (maxTx < minTx) continue;
+      const left = Math.max(x0, Math.floor(((minTx * 32 - 1) * width / smart.width) - 1));
+      const right = Math.min(x1, Math.ceil((((maxTx + 1) * 32 + 1) * width / smart.width) + 1));
+      const top = Math.max(y0, Math.floor(((minTy * 32 - 1) * height / smart.height) - 1));
+      const bottom = Math.min(y1, Math.ceil((((maxTy + 1) * 32 + 1) * height / smart.height) + 1));
+      if (bottom < top || right < left) continue;
+      const coverageAt = (x: number, y: number): number => {
+        if (x < 0 || x >= smart.width || y < 0 || y >= smart.height) return 0;
+        const tile = tiles.get((y >> 5) * stride + (x >> 5));
+        return tile ? tile[(y & 31) * 32 + (x & 31)] / 255 : 0;
+      };
+      const ink = stroke.tool === "plus" ? 1 : 0;
+      for (let y = top; y <= bottom; y++) {
+        const sy = (y + 0.5) * smart.height / height - 0.5;
+        const iy = Math.floor(sy), fy = sy - iy;
+        for (let x = left; x <= right; x++) {
+          const sx = (x + 0.5) * smart.width / width - 0.5;
+          const ix = Math.floor(sx), fx = sx - ix;
+          const a = coverageAt(ix, iy) * (1 - fx) + coverageAt(ix + 1, iy) * fx;
+          const b = coverageAt(ix, iy + 1) * (1 - fx) + coverageAt(ix + 1, iy + 1) * fx;
+          const weight = a * (1 - fy) + b * fy;
+          if (weight > 0) {
+            const index = (y - y0) * regionWidth + x - x0;
+            output[index] = Math.fround(output[index] + (ink - output[index]) * weight);
+          }
+        }
+      }
+      continue;
+    }
+    const radius = stroke.radius * diagonal;
+    const ink = stroke.tool === "plus" ? 1 : stroke.tool === "minus" ? 0 : 0.5;
+    const coords = stroke.points.map((point) => ({ x: point.x * width, y: point.y * height }));
+    for (let segment = 0; segment < coords.length; segment++) {
+      const a = coords[Math.max(0, segment - 1)], b = coords[segment];
+      const xa = Math.max(x0, Math.floor(Math.min(a.x, b.x) - radius - 1));
+      const xb = Math.min(x1, Math.ceil(Math.max(a.x, b.x) + radius + 1));
+      const ya = Math.max(y0, Math.floor(Math.min(a.y, b.y) - radius - 1));
+      const yb = Math.min(y1, Math.ceil(Math.max(a.y, b.y) + radius + 1));
+      if (xa > xb || ya > yb) continue;
+      const vx = b.x - a.x, vy = b.y - a.y;
+      const denom = vx * vx + vy * vy;
+      for (let y = ya; y <= yb; y++) {
+        const cy = y + 0.5;
+        for (let x = xa; x <= xb; x++) {
+          const cx = x + 0.5;
+          const t = denom > 0 ? Math.max(0, Math.min(1, ((cx - a.x) * vx + (cy - a.y) * vy) / denom)) : 0;
+          const distance = Math.hypot(cx - (a.x + t * vx), cy - (a.y + t * vy));
+          const coverage = Math.max(0, Math.min(1, radius + 0.5 - distance));
+          if (coverage <= 0) continue;
+          output[(y - y0) * regionWidth + x - x0] = Math.fround(0.5 + (ink - 0.5) * coverage);
+        }
+      }
+    }
+  }
+  return output;
+}
+
+/** Affected output tiles include the full brush support plus Gaussian halo.
+ * This is deliberately conservative; the actual blend remains pixel-identical
+ * before the final 8-bit quantization even across tile boundaries. */
+export function buildStfManualGateMask8(
+  strokes: readonly StfManualStroke[], width: number, height: number,
+): StfManualGateMask8 {
+  validateStfManualStrokes(strokes);
+  if (strokes.length === 0) throw new Error("STF Manual gate is not set.");
+  if (!Number.isSafeInteger(width) || width < 1 || !Number.isSafeInteger(height) || height < 1 ||
+      !Number.isSafeInteger(width * height)) throw new Error("STF Manual gate dimensions are invalid.");
+  const result = new Uint8Array(width * height);
+  result.fill(128);
+  const radius = resolveStfManualGateRadius(width, height);
+  const sigma = Math.max(0.5, radius / 2);
+  const weights = new Float64Array(radius * 2 + 1);
+  let sum = 0;
+  for (let k = -radius; k <= radius; k++) {
+    weights[k + radius] = Math.exp(-0.5 * (k / sigma) ** 2);
+    sum += weights[k + radius];
+  }
+  for (let i = 0; i < weights.length; i++) weights[i] /= sum;
+  // Preserve the legacy final support bounds (also for Smart strokes). The
+  // original full-frame implementation never wrote outside this rectangle.
+  const diagonal = Math.hypot(width, height);
+  let legacyLeft = width, legacyRight = -1, legacyTop = height, legacyBottom = -1;
+  for (const stroke of strokes) {
+    const extent = stroke.radius * diagonal + radius + 2;
+    for (const point of stroke.points) {
+      legacyLeft = Math.min(legacyLeft, Math.floor(point.x * width - extent));
+      legacyRight = Math.max(legacyRight, Math.ceil(point.x * width + extent));
+      legacyTop = Math.min(legacyTop, Math.floor(point.y * height - extent));
+      legacyBottom = Math.max(legacyBottom, Math.ceil(point.y * height + extent));
+    }
+  }
+  legacyLeft = Math.max(0, legacyLeft); legacyRight = Math.min(width - 1, legacyRight);
+  legacyTop = Math.max(0, legacyTop); legacyBottom = Math.min(height - 1, legacyBottom);
+  const tileSize = 256;
+  const columns = Math.ceil(width / tileSize);
+  const affected = new Set<number>();
+  const addAffected = (left: number, top: number, right: number, bottom: number) => {
+    left = Math.max(0, Math.floor(left - radius - 2));
+    right = Math.min(width - 1, Math.ceil(right + radius + 2));
+    top = Math.max(0, Math.floor(top - radius - 2));
+    bottom = Math.min(height - 1, Math.ceil(bottom + radius + 2));
+    if (left > right || top > bottom) return;
+    for (let ty = Math.floor(top / tileSize); ty <= Math.floor(bottom / tileSize); ty++) {
+      for (let tx = Math.floor(left / tileSize); tx <= Math.floor(right / tileSize); tx++) {
+        affected.add(ty * columns + tx);
+      }
+    }
+  };
+  for (const stroke of strokes) {
+    if (stroke.kind === "smart") {
+      const smart = stroke.smart;
+      for (const tile of smart.tiles) {
+        const left = (tile.x * STF_SMART_TILE_SIZE - 1) * width / smart.width - 1;
+        const right = ((tile.x + 1) * STF_SMART_TILE_SIZE + 1) * width / smart.width + 1;
+        const top = (tile.y * STF_SMART_TILE_SIZE - 1) * height / smart.height - 1;
+        const bottom = ((tile.y + 1) * STF_SMART_TILE_SIZE + 1) * height / smart.height + 1;
+        addAffected(left, top, right, bottom);
+      }
+      continue;
+    }
+    const brushRadius = stroke.radius * diagonal + 1;
+    for (let i = 0; i < stroke.points.length; i++) {
+      const a = stroke.points[Math.max(0, i - 1)], b = stroke.points[i];
+      addAffected(Math.min(a.x, b.x) * width - brushRadius,
+        Math.min(a.y, b.y) * height - brushRadius,
+        Math.max(a.x, b.x) * width + brushRadius,
+        Math.max(a.y, b.y) * height + brushRadius);
+    }
+  }
+  for (const tile of affected) {
+    const x0 = (tile % columns) * tileSize, y0 = Math.floor(tile / columns) * tileSize;
+    const coreWidth = Math.min(tileSize, width - x0);
+    const coreHeight = Math.min(tileSize, height - y0);
+    const rawX = Math.max(0, x0 - radius), rawY = Math.max(0, y0 - radius);
+    const rawEndX = Math.min(width, x0 + coreWidth + radius);
+    const rawEndY = Math.min(height, y0 + coreHeight + radius);
+    const rawWidth = rawEndX - rawX, rawHeight = rawEndY - rawY;
+    const raw = rasterizeStfManualGateRegion(strokes, width, height, rawX, rawY, rawWidth, rawHeight);
+    // Only horizontal pixels in the core tile are needed for the vertical pass.
+    const horizontal = new Float32Array(coreWidth * rawHeight);
+    for (let y = 0; y < rawHeight; y++) {
+      const row = y * rawWidth;
+      for (let dx = 0; dx < coreWidth; dx++) {
+        const x = x0 + dx;
+        let value = 0;
+        for (let k = -radius; k <= radius; k++) {
+          const sampleX = Math.max(0, Math.min(width - 1, x + k));
+          value += raw[row + sampleX - rawX] * weights[k + radius];
+        }
+        horizontal[y * coreWidth + dx] = value;
+      }
+    }
+    for (let dy = 0; dy < coreHeight; dy++) {
+      const y = y0 + dy;
+      for (let dx = 0; dx < coreWidth; dx++) {
+        let value = 0;
+        for (let k = -radius; k <= radius; k++) {
+          const sampleY = Math.max(0, Math.min(height - 1, y + k));
+          value += horizontal[(sampleY - rawY) * coreWidth + dx] * weights[k + radius];
+        }
+        if (y >= legacyTop && y <= legacyBottom &&
+            x0 + dx >= legacyLeft && x0 + dx <= legacyRight) {
+          const floatValue = Math.fround(Math.max(0, Math.min(1, value)));
+          result[y * width + x0 + dx] = encodeStfManualGate8(floatValue);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+export function stfManualGateMask8ToFloat32(mask: StfManualGateMask8): Float32Array {
+  return Float32Array.from(mask, (code) => decodeStfManualGate8(code));
+}
+
 /** Log-interpolated gamma by manual-mask coverage (M=red 1, neutral .5, blue 0).
  * Gamma 1: exponents 1/2 to 2; Gamma 2: 1/4 to 4; Gamma 3: 1/6 to 6.
  * All modes preserve the original ratio at M=.5. */
-export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Array, strength: 1 | 2 | 3 = 1): void {
+export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Array | StfManualGateMask8, strength: 1 | 2 | 3 = 1): void {
   if (strength !== 1 && strength !== 2 && strength !== 3) throw new Error("STF Manual gamma strength is invalid.");
   if (ratio.length !== mask.length) throw new Error("STF Manual gamma geometry is invalid.");
   for (let index = 0; index < ratio.length; index++) {
-    const s = ratio[index], m = mask[index];
+    const s = ratio[index], m = mask instanceof Uint8Array ? decodeStfManualGate8(mask[index]) : mask[index];
     if (!Number.isFinite(s) || s < 0 || s > 1 || !Number.isFinite(m) || m < 0 || m > 1) {
       throw new Error("STF Manual gamma requires finite unit inputs.");
     }
+    // A neutral mask is the identity even for Gamma 3. Avoid millions of
+    // unnecessary exponentiations for sparse Manual edits.
+    if (m === 0.5) continue;
     // Keep Gamma 1/2's original power-of-two arithmetic bit-exact.
     const exponent = strength === 3 ? 6 ** (1 - 2 * m) : 2 ** (strength * (1 - 2 * m));
     ratio[index] = Math.fround(s ** exponent);
   }
 }
 
-export function isStfManualMaskSpecified(mask: Float32Array): boolean {
-  return mask.some((value) => value !== 0.5);
+export function isStfManualMaskSpecified(mask: Float32Array | StfManualGateMask8): boolean {
+  const neutral = mask instanceof Uint8Array ? 128 : 0.5;
+  return mask.some((value) => value !== neutral);
 }

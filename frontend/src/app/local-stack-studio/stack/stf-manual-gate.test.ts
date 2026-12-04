@@ -1,7 +1,9 @@
+import { STF_SMART_BRUSH_VERSION } from "./stf-smart-brush";
 import {
   rasterizeStfManualGateStripe, buildStfManualGateMask, resolveStfManualGateRadius,
   applyStfManualGammaInPlace, isStfManualMaskSpecified,
-  validateStfManualStrokes, STF_MANUAL_BRUSH_RADII, STF_MANUAL_DEFAULT_BRUSH_RADIUS, type StfManualStroke,
+  validateStfManualStrokes, STF_MANUAL_BRUSH_RADII, STF_MANUAL_DEFAULT_BRUSH_RADIUS,
+  buildStfManualGateMask8, decodeStfManualGate8, stfManualGateMask8ToFloat32, type StfManualStroke,
 } from "./stf-manual-gate";
 
 const dab = (tool: StfManualStroke["tool"], x: number, y: number, radius = 0.02): StfManualStroke =>
@@ -57,6 +59,71 @@ describe("STF Manual gate", () => {
     const mask = buildStfManualGateMask(strokes, 101, 91, 15);
     expect(Array.from(mask).every((v) => Math.abs(v - 0.5) <= 1e-6)).toBe(true);
     expect(isStfManualMaskSpecified(mask)).toBe(false);
+  });
+
+  test("Uint8 manual mask preserves exact endpoints and neutral code", () => {
+    const mask = buildStfManualGateMask8([dab("plus", 0.3, 0.3), dab("minus", 0.7, 0.7)], 160, 120);
+    expect(mask).toBeInstanceOf(Uint8Array);
+    expect(mask.byteLength).toBe(160 * 120);
+    expect(mask[0]).toBe(128);
+    expect(decodeStfManualGate8(0)).toBe(0);
+    expect(decodeStfManualGate8(128)).toBe(0.5);
+    expect(decodeStfManualGate8(255)).toBe(1);
+    expect(stfManualGateMask8ToFloat32(new Uint8Array([0, 128, 255]))).toEqual(
+      new Float32Array([0, 0.5, 1]));
+  });
+
+  test("sparse tiled Uint8 mask matches the legacy Gaussian across tile boundaries", () => {
+    const width = 601, height = 421;
+    const strokes: StfManualStroke[] = [
+      dab("plus", 0.1, 0.15), dab("minus", 0.9, 0.85),
+      { tool: "erase", radius: 0.008, points: [{ x: 0.27, y: 0.32 }, { x: 0.89, y: 0.79 }] },
+    ];
+    const original = buildStfManualGateMask(strokes, width, height, 79);
+    const compact = buildStfManualGateMask8(strokes, width, height);
+    let maximumError = 0;
+    for (let i = 0; i < compact.length; i++) {
+      maximumError = Math.max(maximumError, Math.abs(decodeStfManualGate8(compact[i]) - original[i]));
+    }
+    expect(maximumError).toBeLessThanOrEqual(0.002);
+    expect(compact[Math.floor(height / 2) * width + Math.floor(width / 2)]).toBe(128);
+  });
+
+  test("Uint8 tiled raster preserves Smart coverage and legacy support bounds", () => {
+    const coverage = new Uint8Array(32 * 32);
+    for (let y = 4; y < 26; y++) for (let x = 3; x < 29; x++) coverage[y * 32 + x] = 200;
+    const smart: StfManualStroke = { kind: "smart", tool: "plus", radius: 0.02,
+      points: [{ x: 0.3, y: 0.3 }], smart: {
+        smartVersion: STF_SMART_BRUSH_VERSION, referenceIdentity: "test:aligned",
+        width: 96, height: 64, tiles: [{ x: 0, y: 0, coverage }],
+      } };
+    const width = 384, height = 260;
+    const original = buildStfManualGateMask([smart], width, height);
+    const compact = buildStfManualGateMask8([smart], width, height);
+    let maximumError = 0;
+    for (let i = 0; i < compact.length; i++) {
+      maximumError = Math.max(maximumError, Math.abs(decodeStfManualGate8(compact[i]) - original[i]));
+    }
+    expect(maximumError).toBeLessThanOrEqual(0.002);
+    expect(compact[0]).toBe(128);
+  });
+
+  test("Uint8 mask supports Gamma 1-3 without changing cached raw Sobel values", () => {
+    const mask = new Uint8Array([0, 64, 128, 192, 255]);
+    const ratio = new Float32Array([0.25, 0.25, 0.25, 0.25, 0.25]);
+    for (const strength of [1, 2, 3] as const) {
+      const expected = ratio.slice();
+      const actual = ratio.slice();
+      applyStfManualGammaInPlace(expected, stfManualGateMask8ToFloat32(mask), strength);
+      applyStfManualGammaInPlace(actual, mask, strength);
+      for (let i = 0; i < ratio.length; i++) {
+        expect(Math.abs(actual[i] - expected[i])).toBeLessThan(1e-7);
+      }
+      expect(actual[2]).toBe(ratio[2]);
+    }
+    expect(Array.from(ratio)).toEqual([0.25, 0.25, 0.25, 0.25, 0.25]);
+    expect(isStfManualMaskSpecified(new Uint8Array([128, 128]))).toBe(false);
+    expect(isStfManualMaskSpecified(new Uint8Array([128, 127]))).toBe(true);
   });
 
   test("Gamma exponent endpoints and neutrality", () => {
