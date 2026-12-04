@@ -53,10 +53,7 @@ const guardedBlurWorkspace = createStfGuardedGaussianBlurWorkspace();
 // If unsupported, use the same LUT normalization in the JavaScript fallback.
 let fineWasmPromise: Promise<StfFineSobelWasm | null> | null = null;
 function getFineWasm(): Promise<StfFineSobelWasm | null> {
-  if (!fineWasmPromise) fineWasmPromise = StfFineSobelWasm.load().catch((error: unknown) => {
-    console.warn("[LSS STF] Fine Sobel WASM unavailable; using JS reciprocal-LUT fallback.", error);
-    return null;
-  });
+  if (!fineWasmPromise) fineWasmPromise = StfFineSobelWasm.load().catch(() => null);
   return fineWasmPromise;
 }
 
@@ -329,8 +326,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean):
       try {
         fineWasm.run(fineLinear, width, fineRegionHeight, fineScale, fineMap,
           fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
-      } catch (error) {
-        console.warn("[LSS STF] Fine Sobel WASM failed; using JS reciprocal-LUT fallback.", error);
+      } catch {
         fineWasmPromise = Promise.resolve(null);
         calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
       }

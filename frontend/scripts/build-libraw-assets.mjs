@@ -45,12 +45,33 @@ execFileSync(process.execPath, [join(scriptDir, "build-libraw-wasm.mjs")], {
 
 for (const { sourceDir, destinationDir } of variants) {
   await mkdir(dirname(destinationDir), { recursive: true });
-  const stagingDir = `${destinationDir}.stgy-stage-${process.pid}-${randomUUID()}`;
+  const replacementId = `${process.pid}-${randomUUID()}`;
+  const stagingDir = `${destinationDir}.stgy-stage-${replacementId}`;
+  const backupDir = `${destinationDir}.stgy-backup-${replacementId}`;
   try {
-    // Copy everything before touching the previously deployed assets.
+    // Prepare the complete replacement without disturbing working assets.
     await copyTree(sourceDir, stagingDir);
-    await rm(destinationDir, { recursive: true, force: true });
-    await rename(stagingDir, destinationDir);
+    let hadPrevious = false;
+    try {
+      await rename(destinationDir, backupDir);
+      hadPrevious = true;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    try {
+      await rename(stagingDir, destinationDir);
+    } catch (error) {
+      if (hadPrevious) {
+        try {
+          await rename(backupDir, destinationDir);
+        } catch (restoreError) {
+          throw new AggregateError([error, restoreError],
+            `LibRaw asset replacement and rollback failed: ${destinationDir}`);
+        }
+      }
+      throw error;
+    }
+    if (hadPrevious) await rm(backupDir, { recursive: true, force: true });
   } finally {
     await rm(stagingDir, { recursive: true, force: true });
   }

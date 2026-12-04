@@ -4324,7 +4324,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-silent-console-20261204-v3");
+  workerUrl.searchParams.set("revision", "stf-fine-p50-lut-production-20261204-v1");
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
