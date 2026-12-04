@@ -1,5 +1,5 @@
 
-export type OpticalFlowOpeningVariant = "ext1" | `ext1-${2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12}`;
+export type OpticalFlowOpeningVariant = "ext1" | `ext1-${2 | 3 | 4 | 5 | 6}`;
 export type OpticalFlowVariant = "mid" | OpticalFlowOpeningVariant | "ext2";
 export type OpticalFlowWarpMethod = "inverse-warp" | "forward-splat";
 export type OpticalFlowWorkerInterpolateRequest = {
@@ -84,7 +84,7 @@ export type OpticalFlowWorkerWarpOpeningAverageRequest = {
   sourceImageId: number;
   warpMethod?: OpticalFlowWarpMethod;
   // The first request provides the opening-side source RGB16; subsequent
-  // ext1-2..12 requests reuse the retained buffer.
+  // ext1-2..6 requests reuse the retained buffer.
   sourceGamma2Buffer?: ArrayBuffer;
   variant: OpticalFlowOpeningVariant;
   variantScale: number;

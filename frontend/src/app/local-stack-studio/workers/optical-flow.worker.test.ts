@@ -668,13 +668,13 @@ test("STF inverse-warp extrapolation expands a synthetic CoC at the geometricall
     } } as MessageEvent<OpticalFlowWorkerRequest>);
 
     const results: number[] = [];
-    for (const step of [1, 2, 3, 10]) {
+    for (const step of [1, 2, 3, 6]) {
       const virtualF = firstF * 2 ** (-step / 12);
       const inverseScale = (virtualF / firstF - 1) / (firstF / nextF - 1);
       await scope.onmessage({ data: { type: "warp-opening-average", requestId: 300 + step,
         sourceImageId: 8,
         ...(step === 1 ? { sourceGamma2Buffer: disc(radius).buffer } : {}),
-        variant: step === 1 ? "ext1" : `ext1-${step}` as "ext1-2" | "ext1-3" | "ext1-10",
+        variant: step === 1 ? "ext1" : `ext1-${step}` as "ext1-2" | "ext1-3" | "ext1-6",
         variantScale: inverseScale,
       } } as MessageEvent<OpticalFlowWorkerRequest>);
       const response = responseMessages.find((entry) =>
@@ -686,7 +686,8 @@ test("STF inverse-warp extrapolation expands a synthetic CoC at the geometricall
       expect(Math.abs(measured - target)).toBeLessThanOrEqual(1.5);
       results.push(measured);
     }
-    expect(results).toEqual([42, 45, 48, 72]);
+    expect(results).toHaveLength(4);
+    expect(results.every((radius, i) => i === 0 || radius > results[i - 1])).toBe(true);
     // The closing half-step uses the *last* real RGB16 frame with the
     // backward (last -> previous) Flow; its radius must shrink, not expand.
     const closingF = nextF * Math.sqrt(nextF / firstF);
@@ -711,9 +712,9 @@ test("STF inverse-warp extrapolation expands a synthetic CoC at the geometricall
   }
 });
 
-test("STF opening extrapolation 12 expands a synthetic disc to its 1/F target radius", async () => {
+test("STF opening extrapolation 6 expands a synthetic disc to its 1/F target radius", async () => {
   // Keep the target disc entirely in frame: for a 1/3-stop real pair, the
-  // 12th virtual half-step doubles the source disc radius.
+  // Sixth virtual half-step scales the source disc radius by sqrt(2).
   jest.resetModules();
   const oldWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -795,12 +796,12 @@ test("STF opening extrapolation 12 expands a synthetic disc to its 1/F target ra
     } } as MessageEvent<OpticalFlowWorkerRequest>);
     // The first real-pair request computes exactly one bidirectional Flow.
     expect(bidirectionalComputations).toBe(2);
-    for (const step of [4, 9, 12]) {
+    for (const step of [2, 4, 6]) {
       const virtualF = firstF * 2 ** (-step / 12);
       const inverseWarpScale = (1 - virtualF / firstF) / (1 - firstF / nextF);
       await scope.onmessage({ data: {
         type: "warp-opening-average", requestId: 500 + step, sourceImageId: 9,
-        ...(step === 4 ? { sourceGamma2Buffer: disc(radius).buffer } : {}),
+        ...(step === 2 ? { sourceGamma2Buffer: disc(radius).buffer } : {}),
         variant: `ext1-${step}` as OpticalFlowOpeningVariant, variantScale: inverseWarpScale,
       } } as MessageEvent<OpticalFlowWorkerRequest>);
       const response = responses.find((item) => item.requestId === 500 + step);
@@ -817,14 +818,14 @@ test("STF opening extrapolation 12 expands a synthetic disc to its 1/F target ra
     }
     // Opening-side warps must reuse that Flow without recomputation.
     expect(bidirectionalComputations).toBe(2);
-    const frameSet = buildStfFrameSet([firstF, nextF], 1, "extrapolation-12");
-    const outer = frameSet.outerFrames.find((item) => item.variant === "ext1-12");
+    const frameSet = buildStfFrameSet([firstF, nextF], 1, "extrapolation-6");
+    const outer = frameSet.outerFrames.find((item) => item.variant === "ext1-6");
     const closing = frameSet.outerFrames.find((item) => item.variant === "ext2");
-    if (!outer || !closing) throw new Error("Missing ext12/closing variants");
+    if (!outer || !closing) throw new Error("Missing ext6/closing variants");
     for (const [i, method] of (["forward-splat"] as const).entries()) {
       await scope.onmessage({ data: {
         type: "warp-opening-average", requestId: 540 + i, sourceImageId: 9,
-        variant: "ext1-12", variantScale: outer.inverseWarpScale,
+        variant: "ext1-6", variantScale: outer.inverseWarpScale,
         forwardVariantScale: outer.forwardSplatScale, warpMethod: method,
       } } as MessageEvent<OpticalFlowWorkerRequest>);
       const result = responses.find((entry) => entry.requestId === 540 + i);
@@ -835,7 +836,7 @@ test("STF opening extrapolation 12 expands a synthetic disc to its 1/F target ra
       for (let x = center; x < width; x++) {
         if (pixels[(center * width + x) * 3] > gamma2Value / 2) measuredRadius = x - center;
       }
-      expect(Math.abs(measuredRadius - 2 * radius)).toBeLessThanOrEqual(3);
+      expect(Math.abs(measuredRadius - Math.SQRT2 * radius)).toBeLessThanOrEqual(3);
       expect(result.warpScratchBytes).toBeGreaterThan(width * height * 16);
       expect(result.estimatedPeakBytes).toBeGreaterThan(result.warpScratchBytes!);
 
@@ -983,7 +984,7 @@ test("FS streamed midpoint, closing and opening stripes match full RGB16", async
 
 
 test("FS destination-band streaming preserves RGB16 across tile and hole-halo boundaries", async () => {
-  const variants = ["ext1", "ext1-12"] as OpticalFlowOpeningVariant[];
+  const variants = ["ext1", "ext1-6"] as OpticalFlowOpeningVariant[];
   const scales = { additional: 0.47, opening: [0.58, 12.83] };
   const height = 1205;
   const width = 11;

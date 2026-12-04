@@ -48,7 +48,7 @@ test("STF Flow client passes geometric inverse-warp scales through active Worker
       const next = new Uint16Array(width * height * 3);
       await client.generate(width, height, 0, 1, prev, next,
         "mid", undefined, "ext2", inverseScale, true, "session-a", 1700000000000, "align-1", undefined, 31);
-      await client.warpOpeningAverage(width, height, 0, "ext1-12", inverseScale, prev);
+      await client.warpOpeningAverage(width, height, 0, "ext1-6", inverseScale, prev);
       expect(sent).toHaveLength(2);
       expect(sent[0]).toMatchObject({
         type: "interpolate", variant: "mid", additionalVariant: "ext2",
@@ -56,7 +56,7 @@ test("STF Flow client passes geometric inverse-warp scales through active Worker
         sessionId: "session-a", sessionCreatedAt: 1700000000000, alignmentKey: "align-1",
       });
       expect(sent[1]).toMatchObject({
-        type: "warp-opening-average", variant: "ext1-12", variantScale: inverseScale,
+        type: "warp-opening-average", variant: "ext1-6", variantScale: inverseScale,
         sourceImageId: 0,
       });
       const openingRequest = sent[1];
@@ -78,7 +78,7 @@ test("STF Flow client passes geometric inverse-warp scales through active Worker
         "mid", undefined, "ext2", closingInverse,
         true, "session-a", 1700000000000, "align-1", undefined, 31, {},
         "forward-splat", undefined, closingForward);
-      await client.warpOpeningAverage(width, height, 0, "ext1-12", inverseScale,
+      await client.warpOpeningAverage(width, height, 0, "ext1-6", inverseScale,
         prev, false, "forward-splat", openingForward);
       expect(sent).toHaveLength(4);
       expect(sent[2]).toMatchObject({
@@ -88,7 +88,7 @@ test("STF Flow client passes geometric inverse-warp scales through active Worker
       });
       expect(sent[3]).toMatchObject({
         type: "warp-opening-average", warpMethod: "forward-splat",
-        variant: "ext1-12", variantScale: inverseScale, forwardVariantScale: openingForward,
+        variant: "ext1-6", variantScale: inverseScale, forwardVariantScale: openingForward,
       });
     } finally {
       client.terminate();

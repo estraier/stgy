@@ -53,7 +53,7 @@ describe("STF MergePlan typed-array tone conversion regression", () => {
 });
 
 describe("STF independent edge-density preparation", () => {
-  test.each(["off", "interpolation", "extrapolation-1", "extrapolation-4", "extrapolation-12"] as const)(
+  test.each(["off", "interpolation", "extrapolation-1", "extrapolation-4", "extrapolation-6"] as const)(
     "%s propagates gamma2 midpoint and source-preserving extrapolation densities", (mode) => {
       const frames = buildStfFrameSet(realF, 1, mode);
       const prepared = prepareStfFrameSetForTone(frames, realF, identity, 0.8, 1);
@@ -106,7 +106,7 @@ describe("STF independent edge-density preparation", () => {
   test("real-source tone plan is inherited exactly by opening and closing extrapolations", () => {
     const plans = realF.map((_, i) => ({ gain: 1 + i * 0.12, scaledLog: (i - 3) * 0.05 }));
     const prepared = prepareStfFrameSetForTone(
-      buildStfFrameSet(realF, 1, "extrapolation-12"), realF, plans, 0.8, 1);
+      buildStfFrameSet(realF, 1, "extrapolation-6"), realF, plans, 0.8, 1);
     for (const [i, frame] of prepared.outerFrames.entries()) {
       const parent = frame.variant === "ext2" ? frame.nextIndex : frame.previousIndex;
       expect(prepared.virtualTonePlans.outer[i]).toEqual(plans[parent]);
@@ -132,7 +132,7 @@ describe("STF independent edge-density preparation", () => {
 
   test("density changes alter weights but preserve the normalized radial luminance target", () => {
     const f = [2, 2.5, 4];
-    const frames = buildStfFrameSet(f, 1, "extrapolation-12");
+    const frames = buildStfFrameSet(f, 1, "extrapolation-6");
     const base = prepareStfFrameSetForTone(frames, f, [{ gain: 1, scaledLog: 0 },
       { gain: 1, scaledLog: 0 }, { gain: 1, scaledLog: 0 }], 0.8, 1);
     const altered = prepareStfFrameSetForTone(frames, f, [{ gain: 2, scaledLog: 0 },
@@ -174,7 +174,7 @@ describe("STF independent edge-density preparation", () => {
 });
 
 describe("STF sparse reference density calibration", () => {
-  test.each(["off", "interpolation", "extrapolation-1", "extrapolation-12"] as const)(
+  test.each(["off", "interpolation", "extrapolation-1", "extrapolation-6"] as const)(
     "%s accepts P95=0 with a positive sample mean and preserves neutral relative weights", (mode) => {
       const frames = buildStfFrameSet(realF, 1, mode);
       const sparse = prepareStfFrameSetForTone(frames, realF, identity, 0, 1, 0.00012);
@@ -214,7 +214,7 @@ describe("STF sparse reference density calibration", () => {
 
 test.each([-2, -1, 0, 1, 2, 3, "smoothstep-weak", "smoothstep-medium", "smoothstep-strong"] as const)(
   "neutral tone matching preserves all pre-existing ideal-disc frame weights at %s", (q) => {
-    for (const mode of ["off", "interpolation", "extrapolation-1", "extrapolation-4", "extrapolation-12"] as const) {
+    for (const mode of ["off", "interpolation", "extrapolation-1", "extrapolation-4", "extrapolation-6"] as const) {
       const original = buildStfFrameSet(realF, q, mode);
       const prepared = prepareStfFrameSetForTone(original, realF, identity, 0.6, q);
       expect(prepared.allWeights).toHaveLength(original.allWeights.length);
