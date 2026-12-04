@@ -4324,7 +4324,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-fine-p50-reciprocal-lut-production-v1");
+  workerUrl.searchParams.set("revision", "stf-silent-console-20261204-v3");
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
@@ -4334,12 +4334,7 @@ async function mergeStfWithPostprocess(
     // Independent of Subject area, sigmoid and manual strokes. A disk hit
     // skips RGB sampling, all Sobel workers and the ratio normalization.
     rawRatio = await restoreStfRawRatio(rawRatioIdentity);
-    if (rawRatio) {
-      retainStfRawRatio(cache, rawRatio);
-      console.debug("STF Sobel rawRatio cache: IndexedDB HIT");
-    }
-  } else if (rawRatio && manualMode !== "dominant") {
-    console.debug("STF Sobel rawRatio cache: memory HIT");
+    if (rawRatio) retainStfRawRatio(cache, rawRatio);
   }
   const ensurePool = async () => {
     if (pool) return pool;
@@ -4370,7 +4365,6 @@ async function mergeStfWithPostprocess(
     const cachedDelta = allowDiskRead ? await restoreStfVolumeDelta(volumeDeltaIdentity) : null;
     const p = await ensurePool();
     if (cachedDelta) {
-      console.debug("STF Volume Closing delta cache: IndexedDB HIT");
       return p.applyVolumeDelta(values.slice(), width, height, cachedDelta);
     }
     setProgress("STF applying Volume Closing 2...");
@@ -4378,11 +4372,8 @@ async function mergeStfWithPostprocess(
     // the ordinary closed map. Keep rawRatio itself untransferred and reusable.
     const closed = await p.volumeClose(values.slice(), width, height, true);
     if (closed.delta) {
-      void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta).then((saved) => {
-        if (!saved) console.debug("STF Volume Closing delta cache: IndexedDB unavailable or quota exceeded");
-      });
+      void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta);
     }
-    console.debug("STF Volume Closing delta cache: MISS (computed; IndexedDB write requested)");
     return closed.values;
   };
   try {
@@ -4462,10 +4453,7 @@ async function mergeStfWithPostprocess(
       retainStfRawRatio(cache, rawRatio);
       // Save to the canonical-session-owned IndexedDB scratch store without
       // blocking Process. Reads await an unfinished write for this exact key.
-      void persistStfRawRatio(rawRatioIdentity, rawRatio).then((saved) => {
-        if (!saved) console.debug("STF Sobel rawRatio cache: IndexedDB unavailable or quota exceeded");
-      });
-      console.debug("STF Sobel rawRatio cache: MISS (computed; IndexedDB write requested)");
+      void persistStfRawRatio(rawRatioIdentity, rawRatio);
       if (manualMode === "off") {
         // Newly computed Sobel has no matching delta; do not incur an IDB miss.
         activeRatio = await closeUnmodifiedRawRatio(rawRatio, false);
