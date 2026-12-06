@@ -12,7 +12,7 @@ import {
 } from "../stack/stf-additional-blur";
 import { createStfMixedDirectionEvidence, accumulateStfMixedFrameCore,
   mixStfFineWithCoherenceInPlace } from "../stack/stf-mixed-coherence";
-import { STF_COHERENCE_WEIGHT_VALUES } from "../stack/stf-postprocess-mode";
+import { STF_COHERENCE_WEIGHT_VALUES, type StfCoherenceWeight } from "../stack/stf-postprocess-mode";
 import { WorkerCanonicalReader } from "../stack/worker-canonical-reader";
 import { StfFineSobelWasm } from "../stack/stf-fine-sobel-wasm";
 import { buildStfFineBrightnessLut, type StfFineBrightnessLut } from "../stack/stf-fine-brightness-lut";
@@ -267,7 +267,7 @@ async function sampleBrightnessStripe(
 
 
 async function analyzeStripe(y: number, height: number, includeSource: boolean,
-  coherenceWeight: number): Promise<{
+  coherenceWeight: StfCoherenceWeight): Promise<{
   linear: Float32Array;
   fine: Float32Array;
   coarse: Float32Array;

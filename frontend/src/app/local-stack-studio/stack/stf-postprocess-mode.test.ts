@@ -19,7 +19,7 @@ describe("STF Postprocess production option specification", () => {
     expect(STF_POSTPROCESS_SIGMOID_VALUES[0]).toBe(0);
     expect(STF_POSTPROCESS_SIGMOID_VALUES[20]).toBe(100);
     expect(DEFAULT_STF_POSTPROCESS_OPTIONS).toEqual({
-      mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75, coherenceWeight: 0.8,
+      mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75, coherenceWeight: 0.7,
     });
   });
 
@@ -181,21 +181,21 @@ describe("STF Manual gate selection", () => {
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
       manualGate: "unrecognized" as never })).toThrow();
   });
-  test("Coherence weight defaults to 0.8 and is validated for every Postprocess mode", () => {
-    expect(STF_COHERENCE_WEIGHT_VALUES).toEqual([0, 0.6, 0.8, 1, 1.2, 1.4]);
+  test("Coherence defaults to 0.7 and is validated for every Postprocess mode", () => {
+    expect(STF_COHERENCE_WEIGHT_VALUES).toEqual([0, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5]);
     for (const mode of STF_POSTPROCESS_MODE_VALUES) {
       const implicit = buildStfPostprocessPlan({
         mode, subjectArea: 0.3, areaGuard: "medium", sigmoid: 75,
       });
-      expect(implicit.coherenceWeight).toBe(0.8);
+      expect(implicit.coherenceWeight).toBe(0.7);
       for (const value of STF_COHERENCE_WEIGHT_VALUES) {
         const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
           mode, coherenceWeight: value });
         expect(plan.coherenceWeight).toBe(value);
       }
-      for (const value of [-0.1, 0.2, 0.9, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      for (const value of [-0.1, 0.1, 0.4, 1.6, Number.NaN, Number.POSITIVE_INFINITY, "gm:0.7", "0.7", "gm:1.4"]) {
         expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
-          mode, coherenceWeight: value })).toThrow();
+          mode, coherenceWeight: value as never })).toThrow();
       }
     }
   });
@@ -213,7 +213,7 @@ describe("STF Manual gate selection", () => {
   test("positive weights select coherence analysis with mode-independent cache keys", () => {
     const keys: string[] = [];
     const modes = STF_POSTPROCESS_MODE_VALUES.filter((mode) => mode !== "none");
-    for (const weight of [0.6, 0.8, 1, 1.2, 1.4] as const) {
+    for (const weight of STF_COHERENCE_WEIGHT_VALUES.filter((value) => value > 0)) {
       const profiles = modes.map((mode) => resolveStfFineAnalysisProfile(buildStfPostprocessPlan({
         ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, coherenceWeight: weight,
       })));
@@ -232,7 +232,7 @@ describe("STF Manual gate selection", () => {
       const baseline = buildStfPostprocessPlan({
         ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, coherenceWeight: 0,
       });
-      for (const weight of [0.6, 0.8, 1, 1.2, 1.4] as const) {
+      for (const weight of STF_COHERENCE_WEIGHT_VALUES.filter((value) => value > 0)) {
         const coherent = buildStfPostprocessPlan({
           ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, coherenceWeight: weight,
         });
@@ -241,4 +241,18 @@ describe("STF Manual gate selection", () => {
     }
   });
 
+});
+
+
+describe("STF Coherence cache version isolation", () => {
+  test("geometric weights cannot reuse previous arithmetic or gm diagnostic caches", () => {
+    for (const weight of STF_COHERENCE_WEIGHT_VALUES.filter((value) => value > 0)) {
+      const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+        mode: "gate-blur", coherenceWeight: weight });
+      const key = resolveStfFineAnalysisProfile(plan).cacheSuffix;
+      expect(key).toContain(":fine-coherence-gm-wasm-v2:");
+      expect(key).not.toBe(`:fine-coherence-wasm-v1:coherence-weight-${weight}`);
+      expect(key).not.toBe(`:fine-coherence-wasm-v1:coherence-weight-gm-${weight.toFixed(1)}`);
+    }
+  });
 });

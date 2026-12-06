@@ -1,5 +1,6 @@
+import type { StfCoherenceWeight } from "../../stack/stf-postprocess-mode";
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-fused-coherence-v29-production-20261206";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-fused-coherence-v31-gm-only-20261206";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -23,7 +24,7 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "sample-brightness-stripe"; requestId: number; y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "configure-relative-floors"; requestId: number;
       fineFloors: [number, number, number][]; coarseFloors: [number, number, number][] }
-  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean; coherenceWeight: number }
+  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean; coherenceWeight: StfCoherenceWeight }
   | { type: "volume-close"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; captureDelta?: boolean }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;

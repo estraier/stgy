@@ -624,7 +624,7 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
-      settings.push({ label: "Coherence weight", value: Number(stfCoherenceWeight.value).toFixed(1) });
+      settings.push({ label: "Coherence", value: stfCoherenceWeight.selectedOptions[0]?.textContent || stfCoherenceWeight.value });
       settings.push({ label: "Manual gate", value: stfManualGate.selectedOptions[0]?.textContent || stfManualGate.value });
       if (isStfRestoreModeSelected() && inputFiles.files?.length > 1) {
         settings.push({ label: "Reference frame", value: stfReferenceFrame.selectedOptions[0]?.textContent || stfReferenceFrame.value });
@@ -4355,7 +4355,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-coherence-fused-p50-lut-20261206-production-v1");
+  workerUrl.searchParams.set("revision", "stf-coherence-fused-p50-lut-20261206-production-v3-gm-only");
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;

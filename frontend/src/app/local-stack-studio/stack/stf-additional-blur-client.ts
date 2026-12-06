@@ -14,6 +14,7 @@ import {
 } from "../workers/protocols/stf-additional-blur-protocol";
 import type { LinearMergeStripeJob } from "./linear-merge-pool";
 import type { StfPerImageChannelFloors, StfSampleGrid } from "./stf-additional-blur";
+import type { StfCoherenceWeight } from "./stf-postprocess-mode";
 import type { StfRestoreSampleStripe } from "./stf-restore-sampling";
 
 export type StfAdditionalBlurAnalyzeResult = {
@@ -64,7 +65,7 @@ export class StfAdditionalBlurWorkerClient {
     });
   }
   analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean,
-    coherenceWeight: number): Promise<StfAdditionalBlurAnalyzeResult> {
+    coherenceWeight: StfCoherenceWeight): Promise<StfAdditionalBlurAnalyzeResult> {
     return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height,
       includeSource, coherenceWeight }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeStripeResponse;

@@ -76,8 +76,8 @@ export function accumulateStfMixedFrameCore(
   evidence.imageCount++;
 }
 
-/** Combine conventional group-averaged Sobel with coherent signed-gradient
- * groups directly into normalFine, avoiding a second G*N coherent buffer.
+/** Geometrically combine conventional group-averaged Sobel with coherent
+ * signed-gradient groups directly into normalFine without a second map.
  * Group sums (not averages) are used for agreement across REAL frames.
  * The normal map must already be the official group-weighted geometric mean.
  */
@@ -133,6 +133,10 @@ export function mixStfFineWithCoherenceInPlace(
     if (!(Number.isFinite(normal) && normal >= 0 && Number.isFinite(coherent) && coherent >= 0)) {
       throw new Error("Nonfinite mixed sharpness.");
     }
-    normalFine[p] = Math.fround((normal + coherenceWeight * coherent) / (1 + coherenceWeight));
+    // Preserve F-group geometric suppression of unstable bokeh: a zero C16
+    // suppresses the product; only UI weight=0 bypasses coherence entirely.
+    normalFine[p] = normal > 0 && coherent > 0
+      ? Math.fround(Math.exp((Math.log(normal) + coherenceWeight * Math.log(coherent)) / (1 + coherenceWeight)))
+      : 0;
   }
 }

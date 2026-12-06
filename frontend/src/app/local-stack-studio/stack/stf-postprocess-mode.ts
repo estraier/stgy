@@ -7,7 +7,9 @@ export const STF_POSTPROCESS_MODE_VALUES = [
 export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
 export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
 export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
-export const STF_COHERENCE_WEIGHT_VALUES = [0, 0.6, 0.8, 1, 1.2, 1.4] as const;
+export const STF_COHERENCE_WEIGHT_VALUES = [
+  0, 0.5, 0.6, 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4, 1.5,
+] as const;
 export type StfCoherenceWeight = (typeof STF_COHERENCE_WEIGHT_VALUES)[number];
 export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
 export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
@@ -20,7 +22,7 @@ export type StfPostprocessOptions = {
   subjectArea: number;
   areaGuard: StfPostprocessAreaGuard;
   sigmoid: number;
-  coherenceWeight?: number;
+  coherenceWeight?: StfCoherenceWeight;
 };
 
 export type StfPostprocessPlan = StfPostprocessOptions & {
@@ -38,8 +40,10 @@ export type StfPostprocessPlan = StfPostprocessOptions & {
 };
 
 export const DEFAULT_STF_POSTPROCESS_OPTIONS: StfPostprocessOptions = {
-  mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75, coherenceWeight: 0.8,
+  mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75, coherenceWeight: 0.7,
 };
+
+
 
 export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPostprocessPlan {
   const coherenceWeight = options.coherenceWeight ?? DEFAULT_STF_POSTPROCESS_OPTIONS.coherenceWeight!;
@@ -74,17 +78,17 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
     blurStrengthMultiplier, areaExponent, effectiveSubjectArea };
 }
 
-/** The 16MP analysis is shared by every enabled STF Postprocess mode.
- * Coherence weight 0 reuses the unmodified Sobel analysis and cache, without
- * signed-gradient allocations or coherence arithmetic. Positive weights use
- * the fused WASM kernel and cache separately by weight (independent of mode).
+/** All enabled Postprocess modes share the same Fine map. Coherence 0 uses
+ * the original Sobel fast path and cache; positive weights use the fused
+ * Coherent kernel and the geometric blend, separately cached by weight.
+ * Version 2 intentionally isolates old arithmetic and gm:* diagnostic caches.
  */
 export function resolveStfFineAnalysisProfile(plan: StfPostprocessPlan): {
   coherenceWeight: StfCoherenceWeight; cacheSuffix: string;
 } {
   if (plan.coherenceWeight === 0) return { coherenceWeight: 0, cacheSuffix: "" };
   return { coherenceWeight: plan.coherenceWeight,
-    cacheSuffix: `:fine-coherence-wasm-v1:coherence-weight-${plan.coherenceWeight}` };
+    cacheSuffix: `:fine-coherence-gm-wasm-v2:coherence-${plan.coherenceWeight}` };
 }
 
 /** Gate (blur) uses medium-strength expansion without a Gaussian source blur. */
