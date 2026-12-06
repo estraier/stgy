@@ -425,6 +425,18 @@ export default function PageBody() {
                         <option value="strong">Strong</option>
                       </select>
                     </label>
+                    <label id="stf-coherence-weight-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">Coherence weight</span>
+                      <select id="stf-coherence-weight" defaultValue="0.8"
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
+                        <option value="0">0</option>
+                        <option value="0.6">0.6</option>
+                        <option value="0.8">0.8</option>
+                        <option value="1">1.0</option>
+                        <option value="1.2">1.2</option>
+                        <option value="1.4">1.4</option>
+                      </select>
+                    </label>
                     <label id="stf-postprocess-sigmoid-option" className="hidden flex-col items-start gap-1.5">
                       <span className="text-xs font-medium text-gray-500">Sigmoid</span>
                       <select

@@ -2,10 +2,11 @@ import {
   buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS,
   STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES,
   STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES, STF_MANUAL_GATE_MODES,
+  STF_COHERENCE_WEIGHT_VALUES, resolveStfFineAnalysisProfile,
 } from "./stf-postprocess-mode";
 
 describe("STF Postprocess production option specification", () => {
-  test("has exactly ten production modes", () => {
+  test("retains ten STF Postprocess modes with Coherence weight shared by all", () => {
     expect([...STF_POSTPROCESS_MODE_VALUES]).toEqual([
       "none", "blur-weak", "blur-medium", "blur-strong", "restore",
       "restore-blur-weak", "restore-blur-medium", "restore-blur-strong", "gate-blur", "gate-restore",
@@ -18,7 +19,7 @@ describe("STF Postprocess production option specification", () => {
     expect(STF_POSTPROCESS_SIGMOID_VALUES[0]).toBe(0);
     expect(STF_POSTPROCESS_SIGMOID_VALUES[20]).toBe(100);
     expect(DEFAULT_STF_POSTPROCESS_OPTIONS).toEqual({
-      mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75,
+      mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75, coherenceWeight: 0.8,
     });
   });
 
@@ -50,6 +51,14 @@ describe("STF Postprocess production option specification", () => {
     expect(gate.areaExponent).toBe(0.85);
     expect(gate.effectiveSubjectArea).toBe(0.3);
     expect(() => resolveStfGateExpansionMultiplier(gate)).toThrow();
+  });
+
+  test("obsolete Mixed gate values are rejected rather than silently aliased", () => {
+    for (const mode of ["mixed-gate-blur", "mixed-gate-restore"]) {
+      expect(() => buildStfPostprocessPlan({
+        ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: mode as never,
+      })).toThrow();
+    }
   });
 
   test("blur strength and area-guard exponent are unchanged", () => {
@@ -172,4 +181,64 @@ describe("STF Manual gate selection", () => {
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
       manualGate: "unrecognized" as never })).toThrow();
   });
+  test("Coherence weight defaults to 0.8 and is validated for every Postprocess mode", () => {
+    expect(STF_COHERENCE_WEIGHT_VALUES).toEqual([0, 0.6, 0.8, 1, 1.2, 1.4]);
+    for (const mode of STF_POSTPROCESS_MODE_VALUES) {
+      const implicit = buildStfPostprocessPlan({
+        mode, subjectArea: 0.3, areaGuard: "medium", sigmoid: 75,
+      });
+      expect(implicit.coherenceWeight).toBe(0.8);
+      for (const value of STF_COHERENCE_WEIGHT_VALUES) {
+        const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+          mode, coherenceWeight: value });
+        expect(plan.coherenceWeight).toBe(value);
+      }
+      for (const value of [-0.1, 0.2, 0.9, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+          mode, coherenceWeight: value })).toThrow();
+      }
+    }
+  });
+
+  test("zero weight selects the original Sobel path and cache for all enabled modes", () => {
+    for (const mode of STF_POSTPROCESS_MODE_VALUES) {
+      if (mode === "none") continue;
+      const profile = resolveStfFineAnalysisProfile(buildStfPostprocessPlan({
+        ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, coherenceWeight: 0,
+      }));
+      expect(profile).toEqual({ coherenceWeight: 0, cacheSuffix: "" });
+    }
+  });
+
+  test("positive weights select coherence analysis with mode-independent cache keys", () => {
+    const keys: string[] = [];
+    const modes = STF_POSTPROCESS_MODE_VALUES.filter((mode) => mode !== "none");
+    for (const weight of [0.6, 0.8, 1, 1.2, 1.4] as const) {
+      const profiles = modes.map((mode) => resolveStfFineAnalysisProfile(buildStfPostprocessPlan({
+        ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, coherenceWeight: weight,
+      })));
+      for (const profile of profiles) {
+        expect(profile.coherenceWeight).toBe(weight);
+        expect(profile.cacheSuffix.length).toBeGreaterThanOrEqual(1);
+        expect(profile).toEqual(profiles[0]);
+      }
+      keys.push(profiles[0].cacheSuffix);
+    }
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  test("all positive weight modes retain existing blur/Restore and Gate output semantics", () => {
+    for (const mode of STF_POSTPROCESS_MODE_VALUES) {
+      const baseline = buildStfPostprocessPlan({
+        ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, coherenceWeight: 0,
+      });
+      for (const weight of [0.6, 0.8, 1, 1.2, 1.4] as const) {
+        const coherent = buildStfPostprocessPlan({
+          ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, coherenceWeight: weight,
+        });
+        expect({ ...coherent, coherenceWeight: 0 }).toEqual(baseline);
+      }
+    }
+  });
+
 });

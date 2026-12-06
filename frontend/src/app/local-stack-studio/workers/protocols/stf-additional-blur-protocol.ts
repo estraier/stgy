@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-volume-morphclose-v26-20261201";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-fused-coherence-v29-production-20261206";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -23,7 +23,7 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "sample-brightness-stripe"; requestId: number; y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "configure-relative-floors"; requestId: number;
       fineFloors: [number, number, number][]; coarseFloors: [number, number, number][] }
-  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean }
+  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean; coherenceWeight: number }
   | { type: "volume-close"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; captureDelta?: boolean }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;
@@ -41,6 +41,14 @@ export type StfAdditionalBlurWorkerAnalyzeStripeResponse = {
   type: "analyze-stripe-result"; requestId: number; y: number; height: number; groupCount: number;
   linearBuffer: ArrayBuffer; fineBuffer: ArrayBuffer; coarseBuffer: ArrayBuffer; coarseSamplesBuffer: ArrayBuffer;
   restoreSampleY?: number; restoreSampleBuffer?: ArrayBuffer;
+  timings?: StfFineAnalysisTimings;
+};
+/** Durations per Worker stripe, in milliseconds. Not console logging; callers
+ * can aggregate into the existing Process trace. */
+export type StfFineAnalysisTimings = {
+  readMs: number; fineComputeMs: number; fineCopyMs: number;
+  coarseMs: number; accumulateMs: number; aggregateMs: number; totalMs: number;
+  wasmCalls: number; jsCalls: number;
 };
 export type StfAdditionalBlurWorkerBrightnessSampleResponse = {
   type: "sample-brightness-stripe-result"; requestId: number; samplesBuffer: ArrayBuffer; // image-major, interleaved RGB (no STF-weighted mixing)

@@ -24,6 +24,7 @@
     "build:local-stack-workers": "node scripts/build-local-stack-workers.mjs",
     "build:stf-fine-sobel-wasm": "node scripts/build-stf-fine-sobel-wasm.mjs",
     "check:stf-fine-sobel-wasm": "node scripts/check-stf-fine-sobel-wasm.mjs",
+    "benchmark:stf-mixed-wasm": "node scripts/benchmark-stf-fine-mixed-wasm.mjs",
     "prestart": "node ../scripts/check-workspace-builds.mjs"
   },
   "dependencies": {

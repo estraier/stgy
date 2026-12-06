@@ -102,7 +102,7 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
+import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES, STF_COHERENCE_WEIGHT_VALUES, resolveStfFineAnalysisProfile } from "./stf-postprocess-mode";
 import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
 import { StfManualGateEditor } from "./stf-manual-gate-editor";
@@ -243,6 +243,8 @@ const stfPostprocessAreaGuardOption = getElement("stf-postprocess-area-guard-opt
 const stfPostprocessAreaGuard = getElement("stf-postprocess-area-guard");
 const stfPostprocessSigmoidOption = getElement("stf-postprocess-sigmoid-option");
 const stfPostprocessSigmoid = getElement("stf-postprocess-sigmoid");
+const stfCoherenceWeightOption = getElement("stf-coherence-weight-option");
+const stfCoherenceWeight = getElement("stf-coherence-weight");
 const stfManualGateOption = getElement("stf-manual-gate-option");
 const stfManualGate = getElement("stf-manual-gate");
 const stfManualEditorPanel = getElement("stf-manual-editor");
@@ -622,6 +624,7 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
+      settings.push({ label: "Coherence weight", value: Number(stfCoherenceWeight.value).toFixed(1) });
       settings.push({ label: "Manual gate", value: stfManualGate.selectedOptions[0]?.textContent || stfManualGate.value });
       if (isStfRestoreModeSelected() && inputFiles.files?.length > 1) {
         settings.push({ label: "Reference frame", value: stfReferenceFrame.selectedOptions[0]?.textContent || stfReferenceFrame.value });
@@ -1161,6 +1164,9 @@ function updateStfPostprocessOptionsVisibility() {
   }
   stfPostprocessAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
+  stfCoherenceWeightOption.classList.toggle("hidden", !tuningVisible);
+  stfCoherenceWeightOption.classList.toggle("flex", tuningVisible);
+  stfCoherenceWeight.disabled = processingActive || !tuningVisible;
   stfManualGateOption.classList.toggle("hidden", !tuningVisible);
   stfManualGateOption.classList.toggle("flex", tuningVisible);
   stfManualGate.disabled = processingActive || !tuningVisible;
@@ -1229,6 +1235,7 @@ function selectedStfPostprocessPlan() {
   const subjectArea = Number(stfSubjectArea.value);
   const areaGuard = stfPostprocessAreaGuard.value;
   const sigmoid = Number(stfPostprocessSigmoid.value);
+  const coherenceWeight = Number(stfCoherenceWeight.value);
   return buildStfPostprocessPlan({
     mode,
     manualGate: STF_MANUAL_GATE_MODES.includes(stfManualGate.value) ? stfManualGate.value : "off",
@@ -1236,6 +1243,8 @@ function selectedStfPostprocessPlan() {
       ? subjectArea : DEFAULT_STF_POSTPROCESS_OPTIONS.subjectArea,
     areaGuard: STF_POSTPROCESS_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.areaGuard,
     sigmoid: STF_POSTPROCESS_SIGMOID_VALUES.includes(sigmoid) ? sigmoid : DEFAULT_STF_POSTPROCESS_OPTIONS.sigmoid,
+    coherenceWeight: STF_COHERENCE_WEIGHT_VALUES.some((value) => value === coherenceWeight)
+      ? coherenceWeight : DEFAULT_STF_POSTPROCESS_OPTIONS.coherenceWeight,
   });
 }
 
@@ -1274,6 +1283,7 @@ listen(stfPostprocessTune, "click", () => {
 });
 listen(stfPostprocessAreaGuard, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessSigmoid, "change", updateStfPostprocessOptionsVisibility);
+listen(stfCoherenceWeight, "change", updateStfPostprocessOptionsVisibility);
 listen(stfManualGate, "change", () => {
   if (stfManualGate.value !== "edit") {
     manualGatePendingAlignedPreview = null;
@@ -4294,10 +4304,16 @@ async function mergeStfWithPostprocess(
   ]);
   // Only real-image pixels and their tone matching determine the Sobel gate.
   // STF radial attenuation and generated frame count must not invalidate it.
-  const gateKey = algorithm.buildStfRealGateCacheKey({
+  const fineAnalysis = resolveStfFineAnalysisProfile(plan);
+  const coherentFine = fineAnalysis.coherenceWeight > 0;
+  const standardGateKey = algorithm.buildStfRealGateCacheKey({
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
+  // Each coherence weight shares one analysis across all Postprocess modes;
+  // weight zero reuses the original Sobel cache. Raw ratios and Closing deltas
+  // remain isolated when the user changes the weight.
+  const gateKey = `${standardGateKey}${fineAnalysis.cacheSuffix}`;
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
     stfGateCache = { key: gateKey, rawRatio: null, ratio: null,
@@ -4339,7 +4355,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-fine-p50-lut-production-20261204-v1");
+  workerUrl.searchParams.set("revision", "stf-coherence-fused-p50-lut-20261206-production-v1");
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
@@ -4425,7 +4441,12 @@ async function mergeStfWithPostprocess(
       const sampleParts = restoreReferenceCapture && !stfRestoreReferenceSamples.has(restoreReferenceCapture.key)
         ? new Array(jobs.length).fill(null) : null;
       if (includeSource) source = new Float32Array(width * height * 3);
-      setProgress(`STF analyzing Sobel sharpness 0/${jobs.length}...`);
+      // Sum per-stripe Worker CPU times (can exceed wall time with 4 Workers).
+      const analysisTimings = { readMs: 0, fineComputeMs: 0, fineCopyMs: 0,
+        coarseMs: 0, accumulateMs: 0, aggregateMs: 0, totalMs: 0, wasmCalls: 0, jsCalls: 0 };
+      const analysisStartedAt = performance.now();
+      const analysisLabel = coherentFine ? "Coherent" : "Sobel";
+      setProgress(`STF analyzing ${analysisLabel} sharpness 0/${jobs.length}...`);
       await p.runAnalysisJobs(jobs, includeSource, async (job, result, completed, total) => {
         const pixels = width * job.height;
         if (result.linear.length !== (includeSource ? pixels * 3 : 0) ||
@@ -4443,8 +4464,21 @@ async function mergeStfWithPostprocess(
         for (let index = 0; index < result.coarseSamples.length; index++) {
           sharpnessSamples.push(result.coarseSamples[index]);
         }
-        setProgress(`STF analyzing Sobel sharpness ${completed}/${total}...`);
-      });
+        if (result.timings) for (const metric of Object.keys(analysisTimings)) {
+          analysisTimings[metric] += result.timings[metric] || 0;
+        }
+        setProgress(`STF analyzing ${analysisLabel} sharpness ${completed}/${total}...`);
+      }, fineAnalysis.coherenceWeight);
+      // Wall and summed Worker CPU times are separately labeled in the trace;
+      // no noisy console output is emitted during normal Process.
+      if (infoTrace) {
+        infoTrace.add(`STF ${analysisLabel} analysis wall`, performance.now() - analysisStartedAt, "STF sharpness analysis");
+        infoTrace.add(`STF ${analysisLabel} Fine compute Worker-CPU sum`, analysisTimings.fineComputeMs, "STF sharpness analysis");
+        infoTrace.add(`STF ${analysisLabel} Fine WASM copying Worker-CPU sum`, analysisTimings.fineCopyMs, "STF sharpness analysis");
+        infoTrace.add(`STF ${analysisLabel} Coarse Worker-CPU sum`, analysisTimings.coarseMs, "STF sharpness analysis");
+        infoTrace.add(`STF ${analysisLabel} Fine group accumulation Worker-CPU sum`, analysisTimings.accumulateMs, "STF sharpness analysis");
+        infoTrace.add(`STF ${analysisLabel} aggregation Worker-CPU sum`, analysisTimings.aggregateMs, "STF sharpness analysis");
+      }
       if (sampleParts && restoreReferenceCapture) {
         const samples = new StfRestoreAreaSampleAccumulator(width, height);
         for (const part of sampleParts) {
@@ -6646,6 +6680,7 @@ function setProcessing(processing) {
   stfSubjectArea.disabled = processing;
   stfPostprocessAreaGuard.disabled = processing;
   stfPostprocessSigmoid.disabled = processing;
+  stfCoherenceWeight.disabled = processing;
   stfManualGate.disabled = processing;
   stfManualEditor.setEnabled(!processing && stfManualGate.value === "edit" && stfManualOverlay.width > 0);
   stfReferenceFrame.disabled = processing;

@@ -204,6 +204,64 @@ export function buildStfRelativeFineSharpnessMapAtScaleInto(
   buildStfFineSharpnessMapAtScaleInternal(linear, width, height, scale, output, scratch, floors, brightnessLut);
 }
 
+
+/** Numerical JS fallback and oracle for the fused Mixed Fine WASM entry point.
+ * Returns the ORIGINAL normal 16MP magnitude and the signed, RGB-weighted
+ * brightness-normalized gradients using the same [1,2,1] smoothing and LUT.
+ * This function never calculates cross-frame agreement (which requires all
+ * real frames and is handled after frame/F-group accumulation). */
+export function buildStfRelativeFineMixedMapsAtScaleInto(
+  linear: Float32Array, width: number, height: number, scale: number,
+  normal: Float32Array, gx: Float32Array, gy: Float32Array,
+  scratch: StfSharpnessScratch, floors: StfRelativeChannelFloors,
+  brightnessLut?: StfFineBrightnessLut,
+): void {
+  validateStfRelativeChannelFloors(floors);
+  const pixels = width * height;
+  if (linear.length !== pixels * 3 || normal.length !== pixels || gx.length !== pixels || gy.length !== pixels ||
+      normal === gx || normal === gy || gx === gy ||
+      scratch.a.length !== pixels || scratch.b.length !== pixels || scratch.c.length !== pixels ||
+      !(Number.isFinite(scale) && scale > 0)) {
+    throw new Error("STF Mixed Sobel buffer geometry is invalid.");
+  }
+  if (brightnessLut && (brightnessLut.values.length !== STF_FINE_LUT_CHANNEL_LENGTH * 3 ||
+      brightnessLut.floors.some((floor, channel) => floor !== floors[channel]))) {
+    throw new Error("STF Mixed Sobel brightness LUT does not match RGB floors.");
+  }
+  normal.fill(0); gx.fill(0); gy.fill(0);
+  const step = Math.floor(scale), fraction = scale - step;
+  const floatScratch = new Float32Array(1);
+  const bitsScratch = new Uint32Array(floatScratch.buffer);
+  for (let channel = 0; channel < 3; channel++) {
+    for (let pixel = 0, i = channel; pixel < pixels; pixel++, i += 3) scratch.a[pixel] = linear[i];
+    binomialBlurHorizontalScaledInto(scratch.a, width, height, scale, scratch.b);
+    binomialBlurVerticalScaledInto(scratch.b, width, height, scale, scratch.c);
+    binomialBlurVerticalScaledInto(scratch.c, width, height, scale, scratch.a);
+    binomialBlurHorizontalScaledInto(scratch.c, width, height, scale, scratch.b);
+    const weight = SHARPNESS_RGB_WEIGHTS[channel];
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const pixel = row + x;
+        const dx = (sampleHorizontalScaled(scratch.a, row, width, x, 1, step, fraction) -
+          sampleHorizontalScaled(scratch.a, row, width, x, -1, step, fraction)) * 0.5;
+        const dy = (sampleVerticalScaled(scratch.b, x, width, height, y, 1, step, fraction) -
+          sampleVerticalScaled(scratch.b, x, width, height, y, -1, step, fraction)) * 0.5;
+        const magnitude = Math.fround(Math.sqrt(dx * dx + dy * dy));
+        const brightness = Math.max(0, (scratch.a[pixel] + scratch.b[pixel]) * 0.5);
+        const reciprocal = brightnessLut
+          ? lookupStfFineBrightnessReciprocal(brightnessLut, channel, brightness, floatScratch, bitsScratch)
+          : 1 / (Math.pow(brightness, STF_FINE_BRIGHTNESS_GAMMA) + floors[channel]);
+        const normalized = magnitude * reciprocal;
+        normal[pixel] += normalized * normalized * weight;
+        gx[pixel] += dx * reciprocal * weight;
+        gy[pixel] += dy * reciprocal * weight;
+      }
+    }
+  }
+  for (let pixel = 0; pixel < pixels; pixel++) normal[pixel] = Math.fround(Math.sqrt(Math.max(0, normal[pixel])));
+}
+
 export function deriveStfRelativeChannelFloorsFromSamples(
   samples: readonly [ArrayLike<number>, ArrayLike<number>, ArrayLike<number>],
   divisor = STF_RELATIVE_BRIGHTNESS_P50_DIVISOR,

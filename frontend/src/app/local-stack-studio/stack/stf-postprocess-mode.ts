@@ -7,6 +7,8 @@ export const STF_POSTPROCESS_MODE_VALUES = [
 export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
 export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
 export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
+export const STF_COHERENCE_WEIGHT_VALUES = [0, 0.6, 0.8, 1, 1.2, 1.4] as const;
+export type StfCoherenceWeight = (typeof STF_COHERENCE_WEIGHT_VALUES)[number];
 export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
 export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
 export const STF_MANUAL_GATE_MODES = ["off", "edit", "gamma", "gamma2", "gamma3", "dominant"] as const;
@@ -18,10 +20,12 @@ export type StfPostprocessOptions = {
   subjectArea: number;
   areaGuard: StfPostprocessAreaGuard;
   sigmoid: number;
+  coherenceWeight?: number;
 };
 
 export type StfPostprocessPlan = StfPostprocessOptions & {
   manualGate: StfManualGateMode;
+  coherenceWeight: StfCoherenceWeight;
   manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2" | "gamma3";
   enabled: boolean;
   blurEnabled: boolean;
@@ -34,11 +38,13 @@ export type StfPostprocessPlan = StfPostprocessOptions & {
 };
 
 export const DEFAULT_STF_POSTPROCESS_OPTIONS: StfPostprocessOptions = {
-  mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75,
+  mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75, coherenceWeight: 0.8,
 };
 
 export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPostprocessPlan {
-  if (!STF_POSTPROCESS_MODE_VALUES.includes(options.mode) ||
+  const coherenceWeight = options.coherenceWeight ?? DEFAULT_STF_POSTPROCESS_OPTIONS.coherenceWeight!;
+  if (!STF_COHERENCE_WEIGHT_VALUES.some((value) => value === coherenceWeight) ||
+      !STF_POSTPROCESS_MODE_VALUES.includes(options.mode) ||
       !STF_POSTPROCESS_AREA_GUARD_VALUES.includes(options.areaGuard) ||
       (options.manualGate !== undefined && !STF_MANUAL_GATE_MODES.includes(options.manualGate)) ||
       !STF_SUBJECT_AREA_VALUES.some((value) => Math.abs(value - options.subjectArea) < 1e-9) ||
@@ -63,8 +69,22 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
   // Subject area only affects Graph Cut and sigmoid, not blur radius.
   const effectiveSubjectArea = enabled && (areaExponent !== null || options.sigmoid !== 0)
     ? options.subjectArea : null;
-  return { ...options, manualGate, manualGateProcessMode, enabled, blurEnabled, gateOnly, restoreGateOnly, restoreEnabled,
+  return { ...options, coherenceWeight: coherenceWeight as StfCoherenceWeight,
+    manualGate, manualGateProcessMode, enabled, blurEnabled, gateOnly, restoreGateOnly, restoreEnabled,
     blurStrengthMultiplier, areaExponent, effectiveSubjectArea };
+}
+
+/** The 16MP analysis is shared by every enabled STF Postprocess mode.
+ * Coherence weight 0 reuses the unmodified Sobel analysis and cache, without
+ * signed-gradient allocations or coherence arithmetic. Positive weights use
+ * the fused WASM kernel and cache separately by weight (independent of mode).
+ */
+export function resolveStfFineAnalysisProfile(plan: StfPostprocessPlan): {
+  coherenceWeight: StfCoherenceWeight; cacheSuffix: string;
+} {
+  if (plan.coherenceWeight === 0) return { coherenceWeight: 0, cacheSuffix: "" };
+  return { coherenceWeight: plan.coherenceWeight,
+    cacheSuffix: `:fine-coherence-wasm-v1:coherence-weight-${plan.coherenceWeight}` };
 }
 
 /** Gate (blur) uses medium-strength expansion without a Gaussian source blur. */

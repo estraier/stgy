@@ -4,6 +4,7 @@ import {
   type StfAdditionalBlurWorkerRequest,
   type StfAdditionalBlurWorkerResponse,
   type StfAdditionalBlurWorkerReadyResponse,
+  type StfFineAnalysisTimings,
   type StfAdditionalBlurWorkerAnalyzeStripeResponse,
   type StfAdditionalBlurWorkerGraphCutResponse,
   type StfAdditionalBlurWorkerVolumeClosingResponse,
@@ -19,6 +20,7 @@ export type StfAdditionalBlurAnalyzeResult = {
   linear: Float32Array; fine: Float32Array;
   coarse: Float32Array; coarseSamples: Float64Array; groupCount: number;
   referenceSample?: StfRestoreSampleStripe;
+  timings?: StfFineAnalysisTimings;
 };
 export type StfAdditionalBlurExpandGateRequest = {
   regionHeight: number; coreOffsetY: number; coreHeight: number; radius: number; gate: Float32Array;
@@ -61,14 +63,17 @@ export class StfAdditionalBlurWorkerClient {
       return response;
     });
   }
-  analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean): Promise<StfAdditionalBlurAnalyzeResult> {
-    return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height, includeSource }, []).then((value) => {
+  analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean,
+    coherenceWeight: number): Promise<StfAdditionalBlurAnalyzeResult> {
+    return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height,
+      includeSource, coherenceWeight }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeStripeResponse;
       return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
         fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
         coarse: new Float32Array(asBuffer(r.coarseBuffer, "coarse sharpness")),
         coarseSamples: new Float64Array(asBuffer(r.coarseSamplesBuffer, "coarse P50 samples")),
         groupCount: Number(r.groupCount),
+        ...(r.timings ? { timings: r.timings } : {}),
         ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
           firstSampleY: Number(r.restoreSampleY),
           sums: new Float64Array(asBuffer(r.restoreSampleBuffer, "Restore sample")),

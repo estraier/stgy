@@ -72,17 +72,22 @@ static void blur_v(const float *src, float *dst, int width, int height, int step
   }
 }
 
-/* Caller supplies input (3*N), output (N), scratch (3*N), and LUT (3*L).
- * Offsets are byte pointers into exported linear memory. */
-__attribute__((visibility("default")))
-int stf_fine_sobel(int inputPtr, int outputPtr, int scratchPtr, int lutPtr,
-    int width, int height, double scale, double floor0, double floor1, double floor2) {
+/* Both exports share exactly the same smoothing, RGB weighting and LUT
+ * sampling. The mixed variant writes raw signed normalized Gx/Gy in addition
+ * to the conventional magnitude; no second image traversal is required.
+ * Output buffers must not alias the input, each other or scratch. */
+static int stf_fine_sobel_core(int inputPtr, int outputPtr, int gxPtr, int gyPtr,
+    int scratchPtr, int lutPtr, int width, int height, double scale,
+    double floor0, double floor1, double floor2, int mixed) {
   if (width <= 0 || height <= 0 || width > 20000 || height > 20000 ||
       !(scale > 0.0) || width * (double)height > 10000000.0 ||
-      inputPtr < 0 || outputPtr < 0 || scratchPtr < 0 || lutPtr < 0) return 0;
+      inputPtr < 0 || outputPtr < 0 || scratchPtr < 0 || lutPtr < 0 ||
+      (mixed && (gxPtr < 0 || gyPtr < 0))) return 0;
   const int count = width * height;
   const float *input = (const float *)(uintptr_t)inputPtr;
   float *output = (float *)(uintptr_t)outputPtr;
+  float *signedX = mixed ? (float *)(uintptr_t)gxPtr : (float *)0;
+  float *signedY = mixed ? (float *)(uintptr_t)gyPtr : (float *)0;
   const float *lookup = (const float *)(uintptr_t)lutPtr;
   float *a = (float *)(uintptr_t)scratchPtr;
   float *b = a + count;
@@ -91,7 +96,10 @@ int stf_fine_sobel(int inputPtr, int outputPtr, int scratchPtr, int lutPtr,
   const double frac = scale - (double)step;
   const double weights[3] = {0.3, 0.4, 0.3};
   const double floors[3] = {floor0, floor1, floor2};
-  for (int pixel = 0; pixel < count; pixel++) output[pixel] = 0.0f;
+  for (int pixel = 0; pixel < count; pixel++) {
+    output[pixel] = 0.0f;
+    if (mixed) { signedX[pixel] = 0.0f; signedY[pixel] = 0.0f; }
+  }
   for (int channel = 0; channel < 3; channel++) {
     for (int pixel = 0; pixel < count; pixel++) a[pixel] = input[pixel * 3 + channel];
     const float *lut = lookup + channel * LUT_CHANNEL_LENGTH;
@@ -110,8 +118,14 @@ int stf_fine_sobel(int inputPtr, int outputPtr, int scratchPtr, int lutPtr,
         const double magnitude = (float)__builtin_sqrt(gx * gx + gy * gy);
         double brightness = ((double)a[pixel] + (double)b[pixel]) * 0.5;
         if (brightness < 0.0) brightness = 0.0;
-        const double normalized = magnitude * brightness_reciprocal(lut, brightness, floors[channel]);
+        const double reciprocal = brightness_reciprocal(lut, brightness, floors[channel]);
+        const double normalized = magnitude * reciprocal;
         output[pixel] = (float)((double)output[pixel] + normalized * normalized * weights[channel]);
+        if (mixed) {
+          const double factor = reciprocal * weights[channel];
+          signedX[pixel] = (float)((double)signedX[pixel] + gx * factor);
+          signedY[pixel] = (float)((double)signedY[pixel] + gy * factor);
+        }
       }
     }
   }
@@ -120,6 +134,22 @@ int stf_fine_sobel(int inputPtr, int outputPtr, int scratchPtr, int lutPtr,
     output[pixel] = (float)__builtin_sqrt(v > 0.0 ? v : 0.0);
   }
   return 1;
+}
+
+/* Legacy numerical reference: keep the old export unchanged for A/B tests. */
+__attribute__((visibility("default")))
+int stf_fine_sobel(int inputPtr, int outputPtr, int scratchPtr, int lutPtr,
+    int width, int height, double scale, double floor0, double floor1, double floor2) {
+  return stf_fine_sobel_core(inputPtr, outputPtr, 0, 0, scratchPtr, lutPtr,
+      width, height, scale, floor0, floor1, floor2, 0);
+}
+
+__attribute__((visibility("default")))
+int stf_fine_sobel_mixed(int inputPtr, int outputPtr, int gxPtr, int gyPtr,
+    int scratchPtr, int lutPtr, int width, int height, double scale,
+    double floor0, double floor1, double floor2) {
+  return stf_fine_sobel_core(inputPtr, outputPtr, gxPtr, gyPtr, scratchPtr, lutPtr,
+      width, height, scale, floor0, floor1, floor2, 1);
 }
 /* Standalone WebAssembly has no libc; this provides a simple compiler helper. */
 __attribute__((optnone)) void *memset(void *destination, int value, unsigned long size) {
