@@ -11,8 +11,7 @@ import {
   createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale,
 } from "../stack/stf-additional-blur";
 import { createStfMixedDirectionEvidence, accumulateStfMixedFrameCore,
-  mixStfFineWithCoherenceInPlace } from "../stack/stf-mixed-coherence";
-import { STF_COHERENCE_WEIGHT_VALUES, type StfCoherenceWeight } from "../stack/stf-postprocess-mode";
+  buildStfCoherenceAgreementMap } from "../stack/stf-mixed-coherence";
 import { WorkerCanonicalReader } from "../stack/worker-canonical-reader";
 import { StfFineSobelWasm } from "../stack/stf-fine-sobel-wasm";
 import { buildStfFineBrightnessLut, type StfFineBrightnessLut } from "../stack/stf-fine-brightness-lut";
@@ -134,11 +133,12 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         throw new Error("STF Additional blur requires configured RGB floors at both scales.");
       }
       if (typeof message.includeSource !== "boolean" ||
-          !STF_COHERENCE_WEIGHT_VALUES.some((weight) => weight === message.coherenceWeight)) {
-        throw new Error("STF Worker received invalid source flag or Coherence weight.");
+          (message.analysisMode !== "normal" && message.analysisMode !== "coherence")) {
+        throw new Error("STF Worker received invalid analysis mode.");
       }
-      const result = await analyzeStripe(y, height, message.includeSource, message.coherenceWeight);
+      const result = await analyzeStripe(y, height, message.includeSource, message.analysisMode);
       const sampleBuffer = result.referenceSample?.sums.buffer as ArrayBuffer | undefined;
+      const coherenceBuffer = result.coherence?.buffer as ArrayBuffer | undefined;
       post({ type: "analyze-stripe-result", requestId, y, height, groupCount: groupImageCounts!.length,
         ...(sampleBuffer ? { restoreSampleY: result.referenceSample!.firstSampleY,
           restoreSampleBuffer: sampleBuffer } : {}),
@@ -146,9 +146,10 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         fineBuffer: result.fine.buffer as ArrayBuffer,
         coarseBuffer: result.coarse.buffer as ArrayBuffer,
         coarseSamplesBuffer: result.coarseSamples.buffer as ArrayBuffer,
+        ...(coherenceBuffer ? { coherenceBuffer } : {}),
         timings: result.timings,
       }, [...[result.linear.buffer, result.fine.buffer, result.coarse.buffer, result.coarseSamples.buffer],
-        ...(sampleBuffer ? [sampleBuffer] : [])] as ArrayBuffer[]);
+        ...(sampleBuffer ? [sampleBuffer] : []), ...(coherenceBuffer ? [coherenceBuffer] : [])] as ArrayBuffer[]);
       return;
     }
     if (message.type === "volume-close") {
@@ -267,10 +268,11 @@ async function sampleBrightnessStripe(
 
 
 async function analyzeStripe(y: number, height: number, includeSource: boolean,
-  coherenceWeight: StfCoherenceWeight): Promise<{
+  analysisMode: "normal" | "coherence"): Promise<{
   linear: Float32Array;
   fine: Float32Array;
   coarse: Float32Array;
+  coherence?: Float32Array;
   coarseSamples: Float64Array;
   referenceSample: StfRestoreSampleStripe | null;
   timings: StfFineAnalysisTimings;
@@ -281,7 +283,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     readMs: 0, fineComputeMs: 0, fineCopyMs: 0, coarseMs: 0,
     accumulateMs: 0, aggregateMs: 0, totalMs: 0, wasmCalls: 0, jsCalls: 0,
   };
-  const coherentEnabled = coherenceWeight > 0;
+  const coherentEnabled = analysisMode === "coherence";
   const width = reader!.width;
   const regionY = Math.max(0, y - analysisHalo);
   const regionEnd = Math.min(reader!.height, y + height + analysisHalo);
@@ -305,7 +307,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     : new Float32Array(corePixels));
   const coarseGroups = new Float32Array(corePixels * groupCount);
   // Signed group sums and direction evidence are stripe-local, and allocated
-  // only when Coherence weight is positive. Weight 0 avoids this work entirely.
+  // only in EXP (coherence). Production Gate avoids this work entirely.
   const signedGroupX = coherentEnabled ? new Float32Array(corePixels * groupCount) : null;
   const signedGroupY = coherentEnabled ? new Float32Array(corePixels * groupCount) : null;
   const agreementEvidence = coherentEnabled ? createStfMixedDirectionEvidence(corePixels) : null;
@@ -429,15 +431,16 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
   // Preserve the original per-group Float32 averaging and the unswizzled
   // Float64 P50 sampling values; only move the geometric mean into this Worker.
   const fine = buildStfFineGeometricMeanFromDerived(packedFineGroups, groupCount, groupWeights!);
-  if (coherentEnabled) mixStfFineWithCoherenceInPlace(fine, signedGroupX!, signedGroupY!,
-    groupImageCounts!, groupWeights!, agreementEvidence!, coherenceWeight);
+  const coherence = coherentEnabled
+    ? buildStfCoherenceAgreementMap(signedGroupX!, signedGroupY!, agreementEvidence!, groupCount)
+    : undefined;
   const coarse = buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights!);
   const coarseSampleValues: number[] = [];
   appendPersistentCoarseSamplesFromStripe(coarseSampleValues, coarseGroups, groupCount,
     width, y, height, buildStfSampleGrid(width, reader!.height), groupWeights!);
   timings.aggregateMs = performance.now() - aggregateStart;
   timings.totalMs = performance.now() - startedAt;
-  return { linear: linearAccumulator, fine, coarse,
+  return { linear: linearAccumulator, fine, coarse, coherence,
     coarseSamples: Float64Array.from(coarseSampleValues), referenceSample, timings };
 }
 

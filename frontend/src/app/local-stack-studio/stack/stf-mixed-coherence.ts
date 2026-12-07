@@ -140,3 +140,33 @@ export function mixStfFineWithCoherenceInPlace(
       : 0;
   }
 }
+
+/** Pure real-frame signed-gradient direction agreement, independent of
+ * 16MP magnitude and of production Gate. This is the EXP (coherence) signal.
+ */
+export function buildStfCoherenceAgreementMap(
+  groupedX: Float32Array, groupedY: Float32Array,
+  evidence: StfMixedDirectionEvidence, groupCount: number,
+): Float32Array {
+  const pixels = evidence.sumSquared.length;
+  if (!Number.isInteger(groupCount) || groupCount < 2 || evidence.imageCount < 2 ||
+      groupedX.length !== pixels * groupCount || groupedY.length !== groupedX.length ||
+      evidence.sumMagnitude.length !== pixels) {
+    throw new Error("Invalid Coherence EXP geometry.");
+  }
+  const out = new Float32Array(pixels);
+  for (let i = 0; i < pixels; i++) {
+    let x = 0, y = 0;
+    for (let group = 0; group < groupCount; group++) {
+      x += groupedX[group * pixels + i];
+      y += groupedY[group * pixels + i];
+    }
+    const squared = evidence.sumSquared[i];
+    const magnitude = evidence.sumMagnitude[i];
+    const denominator = magnitude * magnitude - squared;
+    const value = denominator > 0 ? (x * x + y * y - squared) / denominator : 0;
+    if (!Number.isFinite(value)) throw new Error("Nonfinite Coherence EXP agreement.");
+    out[i] = Math.fround(Math.max(0, Math.min(1, value)));
+  }
+  return out;
+}

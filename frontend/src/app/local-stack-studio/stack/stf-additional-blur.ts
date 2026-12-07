@@ -734,6 +734,23 @@ function dilateMaxSeparable(source: Float32Array, width: number, height: number,
   return output;
 }
 
+/** The exact unclosed production Gate map. EXP (raw ratio) returns this
+ * output directly; normal Gate sends the same values to Volume Closing.
+ * The fine and coarse buffers are overwritten in-place to avoid copies. */
+export function buildStfPreVolumeClosingRatioInto(
+  fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,
+  width: number, height: number,
+): Float32Array {
+  const coarseP50 = deriveStfMedianSharpnessC(coarseSamples);
+  const epsilon = deriveStfRatioEpsilon(coarseP50);
+  const dilatedFine = dilateStfSharpnessAbovePercentile(
+    fine, width, height, STF_SHARPNESS_DILATED_PERCENTILE,
+    resolveStfDilatedFineRadius(width, height), fine);
+  buildStfDilatedLogRatioInto(dilatedFine, coarse, epsilon, coarse);
+  normalizeStfLogRatioBufferInPlace(coarse);
+  return coarse;
+}
+
 /** Determine the adaptive quantiles and steepness from unit-interval samples. */
 export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, subjectArea: number): StfSigmoidPlan {
   // Preserve the original sigmoid arithmetic exactly: its percentile follows

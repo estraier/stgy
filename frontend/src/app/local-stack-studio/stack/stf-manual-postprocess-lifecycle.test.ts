@@ -26,6 +26,20 @@ function handlerFor(element: string): string {
   }).outputText;
 }
 
+/** Run the real controller helper in the same VM as the extracted event handlers. */
+function helperFor(name: string): string {
+  let declaration: ts.FunctionDeclaration | null = null;
+  const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === name) declaration = node;
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  if (!declaration) throw new Error(`Cannot find controller helper ${name}`);
+  return ts.transpileModule((declaration as ts.FunctionDeclaration).getText(file), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
+}
+
 function setup() {
   let discarded = 0;
   let preparations = 0;
@@ -44,6 +58,7 @@ function setup() {
     updateStfPostprocessOptionsVisibility: () => { visibilityUpdates++; },
     prepareStfManualEditorBackground: () => { preparations++; return Promise.resolve(); },
   });
+  vm.runInContext(helperFor("isStfExperimentModeSelected"), context);
   return {
     context, stfPostprocessMode, stfManualGate,
     get discarded() { return discarded; },
@@ -91,3 +106,23 @@ test("Reference frame selection preserves baked Smart masks", () => {
   expect(state.discarded).toBe(0);
   expect(state.preparations).toBe(1);
 });
+
+for (const mode of ["exp-raw-ratio", "exp-coherence"]) {
+  test(`EXP mode ${mode} skips Manual Edit background preparation`, () => {
+    const state = setup();
+    // Even if no aligned editor background exists, EXP does not use it.
+    state.context.manualGateAlignmentKey = null;
+    vm.runInContext(handlerFor("stfPostprocessMode"), state.context);
+    state.stfPostprocessMode.value = mode;
+    vm.runInContext("handler()", state.context);
+    expect(state.preparations).toBe(0);
+    expect(state.discarded).toBe(0);
+    expect(state.visibilityUpdates).toBe(1);
+
+    const referenceState = setup();
+    referenceState.stfPostprocessMode.value = mode;
+    vm.runInContext(handlerFor("stfReferenceFrame"), referenceState.context);
+    vm.runInContext("handler()", referenceState.context);
+    expect(referenceState.preparations).toBe(0);
+  });
+}

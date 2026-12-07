@@ -8,6 +8,7 @@ import {
   validateStfPerImageChannelFloors, buildStfRealGateCacheKey,
   deriveStfRatioEpsilon, STF_SHARPNESS_RATIO_P50_DIVISOR, STF_SHARPNESS_RATIO_FINE_EXPONENT,
   normalizeStfLogRatioBufferInPlace, buildStfDilatedLogRatioInto,
+  buildStfPreVolumeClosingRatioInto,
   normalizeStfLogRatioValue, buildStfLogRatioNormalizationPlan,
   buildStfSigmoidPlan, applyStfSigmoidGateInPlace,
   resolveStfAdditionalBlurRadius, applyStfGateExpansion, applyGuardedGaussianBlurRegion,
@@ -249,6 +250,35 @@ describe("STF production sharpness and protection gate", () => {
     expect(zeroOut[1]).toBeCloseTo(-Math.log(epsilon), 5);
     expect(() => buildStfDilatedLogRatioInto(fine, coarse, 0, out)).toThrow();
     expect(() => buildStfDilatedLogRatioInto(fine, new Float32Array(1), epsilon, out)).toThrow();
+  });
+
+  test("EXP (raw ratio) exactly matches the production map immediately before Volume Closing", () => {
+    // Both Postprocess modes call buildStfPreVolumeClosingRatioInto on the
+    // same 16MP Fine and 1MP Coarse maps; the Worker is fixed to 1MP.
+    expect(STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS).toBe(1_000_000);
+    const width = 19, height = 13, pixels = width * height;
+    const fine = Float32Array.from({ length: pixels }, (_, i) =>
+      i % 17 === 0 ? 0 : Math.fround(0.2 + (i * 7 % 31) / 9));
+    const coarse = Float32Array.from({ length: pixels }, (_, i) =>
+      Math.fround(0.1 + (i * 11 % 43) / 13));
+    const coarseSamples = [0, 0.1, 0.5, 1, 1.5, 3, 5, 8, 13];
+
+    // An independent assembly of the historic production pre-close pipeline.
+    const expectedFine = fine.slice();
+    const expectedCoarse = coarse.slice();
+    dilateStfSharpnessAbovePercentile(expectedFine, width, height,
+      0.8, resolveStfDilatedFineRadius(width, height), expectedFine);
+    buildStfDilatedLogRatioInto(expectedFine, expectedCoarse,
+      deriveStfRatioEpsilon(deriveStfMedianSharpnessC(coarseSamples)), expectedCoarse);
+    normalizeStfLogRatioBufferInPlace(expectedCoarse);
+
+    const production = buildStfPreVolumeClosingRatioInto(
+      fine.slice(), coarse.slice(), coarseSamples, width, height);
+    const experiment = buildStfPreVolumeClosingRatioInto(
+      fine.slice(), coarse.slice(), coarseSamples, width, height);
+    expect(production).toEqual(expectedCoarse);
+    expect(experiment).toEqual(production); // exact Float32 element equality
+    expect(production.some((value) => value > 0 && value < 1)).toBe(true);
   });
 
   test("P3/P97 normalization happens once on log ratio, including stable flat fallback", () => {

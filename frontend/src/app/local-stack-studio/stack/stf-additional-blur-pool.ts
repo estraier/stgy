@@ -9,7 +9,6 @@ import {
   STF_ADDITIONAL_BLUR_MAX_WORKERS, type StfPerImageChannelFloors,
   type StfSampleGrid, validateStfPerImageChannelFloors,
 } from "./stf-additional-blur";
-import type { StfCoherenceWeight } from "./stf-postprocess-mode";
 
 export type StfAdditionalBlurPoolReady = {
   workerCount: number; imageCount: number; width: number; height: number;
@@ -44,8 +43,8 @@ export class StfAdditionalBlurWorkerPool {
   }
   runAnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean,
     onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>,
-    coherenceWeight: StfCoherenceWeight) {
-    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource, coherenceWeight), onComplete);
+    analysisMode: "normal" | "coherence") {
+    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource, analysisMode), onComplete);
   }
   runGateExpansionJobs(jobs: readonly LinearMergeStripeJob[],
     buildRequest: (job: LinearMergeStripeJob) => StfAdditionalBlurExpandGateRequest,

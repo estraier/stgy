@@ -358,6 +358,8 @@ export default function PageBody() {
                     <option value="restore-blur-strong">Restore+B(s)</option>
                     <option value="gate-blur">Gate (blur)</option>
                     <option value="gate-restore">Gate (restore)</option>
+                    <option value="exp-raw-ratio">EXP (raw ratio)</option>
+                    <option value="exp-coherence">EXP (coherence)</option>
                   </select>
                 </label>
                 <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">
@@ -412,24 +414,6 @@ export default function PageBody() {
                 </div>
                 <div id="stf-postprocess-tuning-row" className="hidden w-full basis-full">
                   <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-4">
-                    <label id="stf-coherence-weight-option" className="hidden flex-col items-start gap-1.5">
-                      <span className="text-xs font-medium text-gray-500">Coherence</span>
-                      <select id="stf-coherence-weight" defaultValue="0.7"
-                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
-                        <option value="0">0 (off)</option>
-                        <option value="0.5">0.5</option>
-                        <option value="0.6">0.6</option>
-                        <option value="0.7">0.7</option>
-                        <option value="0.8">0.8</option>
-                        <option value="0.9">0.9</option>
-                        <option value="1">1.0</option>
-                        <option value="1.1">1.1</option>
-                        <option value="1.2">1.2</option>
-                        <option value="1.3">1.3</option>
-                        <option value="1.4">1.4</option>
-                        <option value="1.5">1.5</option>
-                      </select>
-                    </label>
                     <label id="stf-postprocess-area-guard-option" className="hidden flex-col items-start gap-1.5">
                       <span className="text-xs font-medium text-gray-500">Area guard</span>
                       <select

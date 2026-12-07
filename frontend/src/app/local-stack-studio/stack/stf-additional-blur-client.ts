@@ -14,12 +14,12 @@ import {
 } from "../workers/protocols/stf-additional-blur-protocol";
 import type { LinearMergeStripeJob } from "./linear-merge-pool";
 import type { StfPerImageChannelFloors, StfSampleGrid } from "./stf-additional-blur";
-import type { StfCoherenceWeight } from "./stf-postprocess-mode";
 import type { StfRestoreSampleStripe } from "./stf-restore-sampling";
 
 export type StfAdditionalBlurAnalyzeResult = {
   linear: Float32Array; fine: Float32Array;
   coarse: Float32Array; coarseSamples: Float64Array; groupCount: number;
+  coherence?: Float32Array;
   referenceSample?: StfRestoreSampleStripe;
   timings?: StfFineAnalysisTimings;
 };
@@ -65,15 +65,16 @@ export class StfAdditionalBlurWorkerClient {
     });
   }
   analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean,
-    coherenceWeight: StfCoherenceWeight): Promise<StfAdditionalBlurAnalyzeResult> {
+    analysisMode: "normal" | "coherence"): Promise<StfAdditionalBlurAnalyzeResult> {
     return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height,
-      includeSource, coherenceWeight }, []).then((value) => {
+      includeSource, analysisMode }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeStripeResponse;
       return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
         fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
         coarse: new Float32Array(asBuffer(r.coarseBuffer, "coarse sharpness")),
         coarseSamples: new Float64Array(asBuffer(r.coarseSamplesBuffer, "coarse P50 samples")),
         groupCount: Number(r.groupCount),
+        ...(r.coherenceBuffer ? { coherence: new Float32Array(asBuffer(r.coherenceBuffer, "coherence")) } : {}),
         ...(r.timings ? { timings: r.timings } : {}),
         ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
           firstSampleY: Number(r.restoreSampleY),

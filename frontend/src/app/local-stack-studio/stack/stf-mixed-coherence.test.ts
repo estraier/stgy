@@ -1,7 +1,7 @@
 import {
   createStfMixedDirectionEvidence, accumulateStfMixedDirectionEvidence,
   accumulateStfMixedFrameCore,
-  mixStfFineWithCoherenceInPlace,
+  mixStfFineWithCoherenceInPlace, buildStfCoherenceAgreementMap,
 } from "./stf-mixed-coherence";
 
 function mix(frames: Array<{ x: number; y: number; group: number }>, weights: number[], coherenceWeight = 1): number {
@@ -119,4 +119,25 @@ describe("STF Coherence cross-real-frame directional agreement", () => {
     }
   });
 
+});
+
+describe("STF Coherence EXP standalone agreement", () => {
+  test("aligned, opposite, and perpendicular real-frame gradients", () => {
+    const evidence = createStfMixedDirectionEvidence(3);
+    accumulateStfMixedDirectionEvidence(evidence, Float32Array.of(1, 1, 1), Float32Array.of(0, 0, 0));
+    accumulateStfMixedDirectionEvidence(evidence, Float32Array.of(2, -2, 0), Float32Array.of(0, 0, 2));
+    const map = buildStfCoherenceAgreementMap(
+      Float32Array.of(1, 1, 1, 2, -2, 0),
+      Float32Array.of(0, 0, 0, 0, 0, 2), evidence, 2);
+    expect(map[0]).toBeCloseTo(1);
+    expect(map[1]).toBeCloseTo(0);
+    expect(map[2]).toBeCloseTo(0);
+  });
+  test("zero gradients are finite zero and invalid sizes fail", () => {
+    const evidence = createStfMixedDirectionEvidence(1);
+    accumulateStfMixedDirectionEvidence(evidence, Float32Array.of(0), Float32Array.of(0));
+    accumulateStfMixedDirectionEvidence(evidence, Float32Array.of(0), Float32Array.of(0));
+    expect(buildStfCoherenceAgreementMap(Float32Array.of(0, 0), Float32Array.of(0, 0), evidence, 2)[0]).toBe(0);
+    expect(() => buildStfCoherenceAgreementMap(Float32Array.of(0), Float32Array.of(0), evidence, 2)).toThrow();
+  });
 });

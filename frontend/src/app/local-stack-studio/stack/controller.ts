@@ -102,7 +102,7 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES, STF_COHERENCE_WEIGHT_VALUES, resolveStfFineAnalysisProfile } from "./stf-postprocess-mode";
+import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
 import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
 import { StfManualGateEditor } from "./stf-manual-gate-editor";
@@ -243,8 +243,6 @@ const stfPostprocessAreaGuardOption = getElement("stf-postprocess-area-guard-opt
 const stfPostprocessAreaGuard = getElement("stf-postprocess-area-guard");
 const stfPostprocessSigmoidOption = getElement("stf-postprocess-sigmoid-option");
 const stfPostprocessSigmoid = getElement("stf-postprocess-sigmoid");
-const stfCoherenceWeightOption = getElement("stf-coherence-weight-option");
-const stfCoherenceWeight = getElement("stf-coherence-weight");
 const stfManualGateOption = getElement("stf-manual-gate-option");
 const stfManualGate = getElement("stf-manual-gate");
 const stfManualEditorPanel = getElement("stf-manual-editor");
@@ -620,11 +618,10 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
     settings.push({ label: "Radial attenuation", value: stfRadialAttenuation.selectedOptions[0]?.textContent || stfRadialAttenuation.value });
     settings.push({ label: "Frame generation", value: stfFrameGeneration.selectedOptions[0]?.textContent || stfFrameGeneration.value });
     settings.push({ label: "Postprocess", value: stfPostprocessMode.selectedOptions[0]?.textContent || stfPostprocessMode.value });
-    if (stfPostprocessMode.value !== "none") {
+    if (stfPostprocessMode.value !== "none" && !stfPostprocessMode.value.startsWith("exp-")) {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
-      settings.push({ label: "Coherence", value: stfCoherenceWeight.selectedOptions[0]?.textContent || stfCoherenceWeight.value });
       settings.push({ label: "Manual gate", value: stfManualGate.selectedOptions[0]?.textContent || stfManualGate.value });
       if (isStfRestoreModeSelected() && inputFiles.files?.length > 1) {
         settings.push({ label: "Reference frame", value: stfReferenceFrame.selectedOptions[0]?.textContent || stfReferenceFrame.value });
@@ -1122,6 +1119,10 @@ function updateMergeOptionsVisibility() {
   updateAlignmentAvailability();
 }
 
+function isStfExperimentModeSelected() {
+  return stfPostprocessMode.value.startsWith("exp-");
+}
+
 function isStfRestoreModeSelected() {
   return stfPostprocessMode.value === "restore" || stfPostprocessMode.value.startsWith("restore-blur-");
 }
@@ -1147,7 +1148,7 @@ function selectedStfReferenceRank(): number | null {
 function updateStfPostprocessOptionsVisibility() {
   const isStf = mergeMode.value === "stf";
   const postprocessActive = isStf && stfPostprocessMode.value !== "none";
-  const shapingActive = postprocessActive;
+  const shapingActive = postprocessActive && !isStfExperimentModeSelected();
   const tuningVisible = shapingActive && stfPostprocessTuneExpanded;
 
   stfPostprocessPrimaryOptions.classList.toggle("hidden", !shapingActive);
@@ -1164,9 +1165,6 @@ function updateStfPostprocessOptionsVisibility() {
   }
   stfPostprocessAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
-  stfCoherenceWeightOption.classList.toggle("hidden", !tuningVisible);
-  stfCoherenceWeightOption.classList.toggle("flex", tuningVisible);
-  stfCoherenceWeight.disabled = processingActive || !tuningVisible;
   stfManualGateOption.classList.toggle("hidden", !tuningVisible);
   stfManualGateOption.classList.toggle("flex", tuningVisible);
   stfManualGate.disabled = processingActive || !tuningVisible;
@@ -1235,7 +1233,6 @@ function selectedStfPostprocessPlan() {
   const subjectArea = Number(stfSubjectArea.value);
   const areaGuard = stfPostprocessAreaGuard.value;
   const sigmoid = Number(stfPostprocessSigmoid.value);
-  const coherenceWeight = Number(stfCoherenceWeight.value);
   return buildStfPostprocessPlan({
     mode,
     manualGate: STF_MANUAL_GATE_MODES.includes(stfManualGate.value) ? stfManualGate.value : "off",
@@ -1243,8 +1240,6 @@ function selectedStfPostprocessPlan() {
       ? subjectArea : DEFAULT_STF_POSTPROCESS_OPTIONS.subjectArea,
     areaGuard: STF_POSTPROCESS_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.areaGuard,
     sigmoid: STF_POSTPROCESS_SIGMOID_VALUES.includes(sigmoid) ? sigmoid : DEFAULT_STF_POSTPROCESS_OPTIONS.sigmoid,
-    coherenceWeight: STF_COHERENCE_WEIGHT_VALUES.some((value) => value === coherenceWeight)
-      ? coherenceWeight : DEFAULT_STF_POSTPROCESS_OPTIONS.coherenceWeight,
   });
 }
 
@@ -1272,7 +1267,7 @@ listen(stfPostprocessMode, "change", () => {
   // Ordinary Postprocess changes only affect downstream processing. Do not
   // rebuild the aligned editor background (or discard its strokes) for them.
   // Only a change of the actual Restore display reference needs new colors.
-  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" &&
+  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" && !isStfExperimentModeSelected() &&
       (restoreReferenceChanged || (!manualGateAlignmentKey && !manualGateBackgroundPreparing))) {
     void prepareStfManualEditorBackground();
   }
@@ -1283,7 +1278,6 @@ listen(stfPostprocessTune, "click", () => {
 });
 listen(stfPostprocessAreaGuard, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessSigmoid, "change", updateStfPostprocessOptionsVisibility);
-listen(stfCoherenceWeight, "change", updateStfPostprocessOptionsVisibility);
 listen(stfManualGate, "change", () => {
   if (stfManualGate.value !== "edit") {
     manualGatePendingAlignedPreview = null;
@@ -1304,7 +1298,7 @@ listen(stfReferenceFrame, "change", () => {
   // The reference photograph supplies the colors for FUTURE strokes. Existing
   // Smart strokes already contain their committed coverage in the unchanged
   // aligned output coordinates, and must not be discarded here.
-  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none") {
+  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" && !isStfExperimentModeSelected()) {
     void prepareStfManualEditorBackground();
   }
 });
@@ -4304,16 +4298,16 @@ async function mergeStfWithPostprocess(
   ]);
   // Only real-image pixels and their tone matching determine the Sobel gate.
   // STF radial attenuation and generated frame count must not invalidate it.
-  const fineAnalysis = resolveStfFineAnalysisProfile(plan);
-  const coherentFine = fineAnalysis.coherenceWeight > 0;
+  const experimentMode = plan.experimentMode;
   const standardGateKey = algorithm.buildStfRealGateCacheKey({
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  // Each coherence weight shares one analysis across all Postprocess modes;
-  // weight zero reuses the original Sobel cache. Raw ratios and Closing deltas
-  // remain isolated when the user changes the weight.
-  const gateKey = `${standardGateKey}${fineAnalysis.cacheSuffix}`;
+  // The production gate always uses the original 16MP Sobel map, without
+  // Coherence. Isolate diagnostic maps and never reuse old coherent gate caches.
+  const gateVariant = experimentMode === "raw-ratio" ? "exp-raw-ratio-production-preclose-v3"
+    : experimentMode === "coherence" ? "exp-coherence-v1" : "sobel-only-v1";
+  const gateKey = `${standardGateKey}:${gateVariant}`;
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
     stfGateCache = { key: gateKey, rawRatio: null, ratio: null,
@@ -4355,7 +4349,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-coherence-fused-p50-lut-20261206-production-v3-gm-only");
+  workerUrl.searchParams.set("revision", "stf-exp-raw-ratio-production-preclose-20261208-v2");
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
@@ -4388,6 +4382,9 @@ async function mergeStfWithPostprocess(
     });
     return pool;
   };
+  if (experimentMode && rawRatio) {
+    return finalizeStfBasicGate(rawRatio, width, height, outputColorSpace);
+  }
   // Manual Off uses the stable raw Sobel map, so its 2MP Closing uplift is
   // independent of Manual strokes/Subject area/Gamma/Graph Cut. Cache only the
   // uplift, keeping the unclosed rawRatio for a subsequent Manual Gamma Process.
@@ -4436,6 +4433,7 @@ async function mergeStfWithPostprocess(
       // Virtual frames, when present, are already included in sourceOverride.
       const includeSource = !sourceOverride && !plan.gateOnly;
       const sharpnessSamples: number[] = [];
+      const coherenceMap = experimentMode === "coherence" ? new Float32Array(width * height) : null;
       const fineMap = new Float32Array(width * height);
       const coarseMap = new Float32Array(width * height);
       const sampleParts = restoreReferenceCapture && !stfRestoreReferenceSamples.has(restoreReferenceCapture.key)
@@ -4445,7 +4443,7 @@ async function mergeStfWithPostprocess(
       const analysisTimings = { readMs: 0, fineComputeMs: 0, fineCopyMs: 0,
         coarseMs: 0, accumulateMs: 0, aggregateMs: 0, totalMs: 0, wasmCalls: 0, jsCalls: 0 };
       const analysisStartedAt = performance.now();
-      const analysisLabel = coherentFine ? "Coherent" : "Sobel";
+      const analysisLabel = coherenceMap ? "Coherence EXP" : "Sobel";
       setProgress(`STF analyzing ${analysisLabel} sharpness 0/${jobs.length}...`);
       await p.runAnalysisJobs(jobs, includeSource, async (job, result, completed, total) => {
         const pixels = width * job.height;
@@ -4461,6 +4459,12 @@ async function mergeStfWithPostprocess(
         }
         fineMap.set(result.fine, job.y * width);
         coarseMap.set(result.coarse, job.y * width);
+        if (coherenceMap) {
+          if (!result.coherence || result.coherence.length !== pixels) {
+            throw new Error("STF Coherence EXP stripe is missing.");
+          }
+          coherenceMap.set(result.coherence, job.y * width);
+        }
         for (let index = 0; index < result.coarseSamples.length; index++) {
           sharpnessSamples.push(result.coarseSamples[index]);
         }
@@ -4468,7 +4472,7 @@ async function mergeStfWithPostprocess(
           analysisTimings[metric] += result.timings[metric] || 0;
         }
         setProgress(`STF analyzing ${analysisLabel} sharpness ${completed}/${total}...`);
-      }, fineAnalysis.coherenceWeight);
+      }, coherenceMap ? "coherence" : "normal");
       // Wall and summed Worker CPU times are separately labeled in the trace;
       // no noisy console output is emitted during normal Process.
       if (infoTrace) {
@@ -4487,15 +4491,18 @@ async function mergeStfWithPostprocess(
         }
         cacheStfRestoreReferenceSample(restoreReferenceCapture.key, samples.finish());
       }
-      const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
-      const epsilon = algorithm.deriveStfRatioEpsilon(coarseP50);
-      const dilatedFine = algorithm.dilateStfSharpnessAbovePercentile(
-        fineMap, width, height, algorithm.STF_SHARPNESS_DILATED_PERCENTILE,
-        algorithm.resolveStfDilatedFineRadius(width, height), fineMap);
-      // Reuse the coarse buffer for the normalized log ratio after each input is read.
-      algorithm.buildStfDilatedLogRatioInto(dilatedFine, coarseMap, epsilon, coarseMap);
-      algorithm.normalizeStfLogRatioBufferInPlace(coarseMap);
-      const gateBuffer = coarseMap;
+      if (coherenceMap) {
+        // Already [0,1]: directional agreement across all real frames.
+        rawRatio = coherenceMap;
+        retainStfRawRatio(cache, rawRatio);
+        void persistStfRawRatio(rawRatioIdentity, rawRatio);
+        return finalizeStfBasicGate(rawRatio, width, height, outputColorSpace);
+      }
+      // Production and EXP (raw ratio) share the exact same 16MP/1MP
+      // pre-Volume-Closing pipeline, including P80 dilation, 1.3 ratio,
+      // P50/64 epsilon, logarithm, and P3-P97 normalization.
+      const gateBuffer = algorithm.buildStfPreVolumeClosingRatioInto(
+        fineMap, coarseMap, sharpnessSamples, width, height);
       // Always keep the pre-Volume-Closing ratio. This is also required for
       // a later Edit -> Gamma run after the user's first Process was Off.
       rawRatio = gateBuffer;
@@ -4503,6 +4510,9 @@ async function mergeStfWithPostprocess(
       // Save to the canonical-session-owned IndexedDB scratch store without
       // blocking Process. Reads await an unfinished write for this exact key.
       void persistStfRawRatio(rawRatioIdentity, rawRatio);
+      if (experimentMode === "raw-ratio") {
+        return finalizeStfBasicGate(rawRatio, width, height, outputColorSpace);
+      }
       if (manualMode === "off") {
         // Newly computed Sobel has no matching delta; do not incur an IDB miss.
         activeRatio = await closeUnmodifiedRawRatio(rawRatio, false);
@@ -6680,7 +6690,6 @@ function setProcessing(processing) {
   stfSubjectArea.disabled = processing;
   stfPostprocessAreaGuard.disabled = processing;
   stfPostprocessSigmoid.disabled = processing;
-  stfCoherenceWeight.disabled = processing;
   stfManualGate.disabled = processing;
   stfManualEditor.setEnabled(!processing && stfManualGate.value === "edit" && stfManualOverlay.width > 0);
   stfReferenceFrame.disabled = processing;
