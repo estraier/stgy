@@ -1,22 +1,18 @@
 import {
   buildStfSpatialCoherenceFromLinear,
   buildStfSpatialCoherenceFromLuminance,
-  buildStfGrainMaskFromLinear,
   buildStfNoiseMaskB,
   buildStfNoiseMaskC,
   applyStfNoiseMaskSubjectAreaLinearInPlace,
   invertStfNoiseMaskInPlace,
-  buildStfNoiseMaskD,
   downsampleStfNoiseCInputs,
-  benchmarkStfNoiseCResolutions,
-  buildStfInverseNoiseCAtResolution,
   buildStfNoiseCFromLinearAt4MP,
   buildStfInverseNoiseCFromLuminanceAt4MP,
   upsampleStfNoiseCUnitMask,
 } from "./stf-noise-mask";
 
 describe("STF noise masks", () => {
-  test("noise C Full selection reproduces the independent original calculation", () => {
+  test("noise C with at most 4MP preserves the original full-size formula for small images", () => {
     const width = 17, height = 13;
     const luminance = Float32Array.from({ length: width * height }, (_, i) =>
       ((i * 13 + Math.floor(i / width) * 5) % 67) / 67);
@@ -27,12 +23,12 @@ describe("STF noise masks", () => {
     expected = buildStfNoiseMaskC(expected, coarse, spatial, width, height, 0.4, expected);
     applyStfNoiseMaskSubjectAreaLinearInPlace(expected, 0.3);
     invertStfNoiseMaskInPlace(expected);
-    const actual = buildStfInverseNoiseCAtResolution(luminance, coarse, width, height, 0.4, 0.3, "full");
+    const actual = buildStfInverseNoiseCFromLuminanceAt4MP(luminance, coarse, width, height, 0.4, 0.3);
     expect(Array.from(actual)).toEqual(Array.from(expected));
   });
 
   test("fixed 4MP noise C interpolates the normalized mask and inverse mask", () => {
-    const width = 2400, height = 2000; // 4.8MP: 8MP is exact Full, 4MP requires resize.
+    const width = 2400, height = 2000; // 4.8MP: fixed 4MP requires resize.
     const pixels = width * height;
     const luminance = new Float32Array(pixels);
     const coarse = new Float32Array(pixels);
@@ -59,7 +55,25 @@ describe("STF noise masks", () => {
     for (let i = 0; i < pixels; i++) {
       expect(inverse[i]).toBeCloseTo(1 - four[i], 5);
     }
-    expect(() => buildStfInverseNoiseCAtResolution(luminance, coarse, width, height, 0.2, 0.3, "unknown" as "full")).toThrow();
+  });
+
+  test("raw noise C skips Subject area remap and preserves its original 4MP map", () => {
+    const width = 17, height = 13, pixels = width * height;
+    const rgb = new Float32Array(pixels * 3);
+    const coarse = new Float32Array(pixels);
+    for (let i = 0; i < pixels; i++) {
+      rgb[3 * i] = (i % 17) / 17;
+      rgb[3 * i + 1] = (i % 13) / 13;
+      rgb[3 * i + 2] = (i % 11) / 11;
+      coarse[i] = (i % 19) / 19;
+    }
+    const spatial = buildStfSpatialCoherenceFromLinear(rgb, width, height);
+    const expected = buildStfNoiseMaskB(spatial);
+    buildStfNoiseMaskC(expected, coarse, spatial, width, height, 0.2, expected);
+    const raw = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3, false);
+    const adjusted = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3, true);
+    expect(Array.from(raw)).toEqual(Array.from(expected));
+    expect(Array.from(raw)).not.toEqual(Array.from(adjusted));
   });
 
   test("noise C bilinear mask enlargement respects pixel centers and preserves constants", () => {
@@ -205,38 +219,6 @@ describe("STF noise masks", () => {
     expect(c[center + 2]).toBeGreaterThan(0.9);
   });
 
-  test("grain mask distinguishes speckle from a nearby smooth flat region", () => {
-    const width = 15;
-    const height = 15;
-    const mixed = new Float32Array(width * height * 3);
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const v = x < width / 2 ? 0.5 : ((x + y) & 1) === 0 ? 0.45 : 0.55;
-        const i = (y * width + x) * 3;
-        mixed[i] = mixed[i + 1] = mixed[i + 2] = v;
-      }
-    }
-    const mask = buildStfGrainMaskFromLinear(mixed, width, height);
-    const centerY = Math.floor(height / 2) * width;
-    expect(mask[centerY + 2]).toBeLessThan(0.05);
-    expect(mask[centerY + width - 3]).toBeGreaterThan(0.6);
-  });
-
-  test("mask D keeps only the grainy subset of mask C", () => {
-    const c = Float32Array.from([1, 0.8, 0.2, 0]);
-    const grain = Float32Array.from([0, 0.5, 1, 1]);
-    const d = buildStfNoiseMaskD(c, grain);
-    expect(d[0]).toBe(0);
-    expect(d[1]).toBeCloseTo(0.4, 7);
-    expect(d[2]).toBeCloseTo(0.2, 7);
-    expect(d[3]).toBe(0);
-    for (const value of d) {
-      expect(value).toBeGreaterThanOrEqual(0);
-      expect(value).toBeLessThanOrEqual(1);
-    }
-  });
-
-
   test("noise C subject-area remap maps [P(1-s), P100] linearly to [0,1]", () => {
     const values = Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const mapped = applyStfNoiseMaskSubjectAreaLinearInPlace(values.slice(), 0.3);
@@ -275,32 +257,7 @@ describe("STF noise masks", () => {
     expect(() => downsampleStfNoiseCInputs(rgb, 1, coarse, width, height, 24)).toThrow();
   });
 
-  test("noise C benchmark times reduced maps but does not alter full-resolution inputs", () => {
-    const width = 32, height = 24, pixels = width * height;
-    const luma = new Float32Array(pixels);
-    const coarse = new Float32Array(pixels);
-    for (let i = 0; i < pixels; i += 1) {
-      luma[i] = Math.fround(0.15 + 0.1 * (i % 9) / 8);
-      coarse[i] = Math.fround(0.03 + 0.01 * ((i * 7) % 11));
-    }
-    const luminanceBefore = luma.slice(), coarseBefore = coarse.slice();
-    const timings = benchmarkStfNoiseCResolutions(luma, 1, coarse, width, height, 0.05, 0.3, 12.5,
-      [["8MP", 300], ["4MP", 150]]);
-    expect(timings).toHaveLength(3);
-    expect(timings[0].resolution).toBe("Full");
-    expect(timings[0].noiseCMs).toBe(12.5);
-    for (const result of timings.slice(1)) {
-      expect(result.width * result.height).toBeGreaterThan(0);
-      expect(result.width * result.height).toBeLessThanOrEqual(result.resolution === "8MP" ? 300 : 150);
-      expect(result.noiseCMs).toBeGreaterThanOrEqual(0);
-      expect(result.totalMs).toBeGreaterThanOrEqual(result.noiseCMs);
-    }
-    expect(Array.from(luma)).toEqual(Array.from(luminanceBefore));
-    expect(Array.from(coarse)).toEqual(Array.from(coarseBefore));
-    expect(benchmarkStfNoiseCResolutions(luma, 1, coarse, width, height, 0.05, 0.3, 3)).toHaveLength(1);
-  });
-
-  test("EXP (1-noise C) is the exact complement after P70-P100 linear mapping", () => {
+  test("EXP (denoise) is the exact complement after P70-P100 linear mapping", () => {
     const structural = Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const original = applyStfNoiseMaskSubjectAreaLinearInPlace(structural, 0.3);
     const inverse = invertStfNoiseMaskInPlace(original.slice());

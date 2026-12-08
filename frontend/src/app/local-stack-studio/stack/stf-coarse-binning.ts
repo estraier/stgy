@@ -241,12 +241,12 @@ export function upsampleStfAreaBinSharpnessInto(
 export function buildStfAreaBinnedCoarseSharpnessInto(
   linear: Float32Array, width: number, fullHeight: number, regionY: number,
   targetPixels: number, output: Float32Array, floors: StfRelativeChannelFloors,
-  geometry?: StfAreaBinGeometry, outputY = regionY, accumulate = false,
+  geometry?: StfAreaBinGeometry, outputY = regionY, accumulate = false, naive = false,
 ): void {
   const binned = binStfLinearRegionArea(linear, width, fullHeight, regionY, targetPixels, geometry);
   const coarse = new Float32Array(binned.width * binned.height);
   buildStfRelativeCoarseSharpnessMapInto(
-    binned.linear, binned.width, binned.height, coarse, floors,
+    binned.linear, binned.width, binned.height, coarse, floors, naive,
   );
   upsampleStfAreaBinSharpnessInto(
     coarse, binned.width, binned.firstBinY, binned.fullBinHeight,

@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-exp-coc2-rms-v37-20261208";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-exp-cleanup-sharpness-v38-20261208";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -23,12 +23,13 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "sample-brightness-stripe"; requestId: number; y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "configure-relative-floors"; requestId: number;
       fineFloors: [number, number, number][]; coarseFloors: [number, number, number][] }
-  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean; analysisMode: "normal" | "coherence" }
-  | { type: "analyze-raw-coc2-stripe"; requestId: number; y: number; height: number; includeSource: boolean; includeLuminance?: boolean; analysisMode: "normal" | "coherence"; tau: number; weightMode: "linear" | "squared" }
+  | { type: "analyze-sharpness-exp-stripe"; requestId: number; y: number; height: number;
+      variant: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse" }
+  | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean; includeLuminance?: boolean; analysisMode: "normal" }
+  | { type: "analyze-raw-coc2-stripe"; requestId: number; y: number; height: number; includeSource: boolean; includeLuminance?: boolean; analysisMode: "normal"; tau: number }
   | { type: "sample-coc-rms-baseline-stripe"; requestId: number;
       y: number; height: number; stride: number; offsetX: number; offsetY: number }
-  | { type: "analyze-coc-rms-stripe"; requestId: number; y: number; height: number; tau: number;
-      weightMode: "linear" | "squared" }
+  | { type: "analyze-coc-rms-stripe"; requestId: number; y: number; height: number; tau: number }
   | { type: "volume-close"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; captureDelta?: boolean }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;
@@ -45,7 +46,7 @@ export type StfAdditionalBlurWorkerReadyResponse = {
 export type StfAdditionalBlurWorkerAnalyzeStripeResponse = {
   type: "analyze-stripe-result"; requestId: number; y: number; height: number; groupCount: number;
   linearBuffer: ArrayBuffer; fineBuffer: ArrayBuffer; coarseBuffer: ArrayBuffer; coarseSamplesBuffer: ArrayBuffer;
-  coherenceBuffer?: ArrayBuffer;
+  luminanceBuffer?: ArrayBuffer;
   restoreSampleY?: number; restoreSampleBuffer?: ArrayBuffer;
   timings?: StfFineAnalysisTimings;
 };
@@ -61,9 +62,12 @@ export type StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse = {
   linearBuffer: ArrayBuffer; fineBuffer: ArrayBuffer; coarseBuffer: ArrayBuffer; coarseSamplesBuffer: ArrayBuffer;
   coc2Buffer: ArrayBuffer;
   luminanceBuffer?: ArrayBuffer;
-  coherenceBuffer?: ArrayBuffer;
   restoreSampleY?: number; restoreSampleBuffer?: ArrayBuffer;
   timings?: StfFineAnalysisTimings;
+};
+export type StfAdditionalBlurWorkerSharpnessExpResponse = {
+  type: "analyze-sharpness-exp-stripe-result"; requestId: number;
+  y: number; height: number; sharpnessBuffer: ArrayBuffer;
 };
 export type StfAdditionalBlurWorkerCoCRmsBaselineResponse = {
   type: "sample-coc-rms-baseline-stripe-result"; requestId: number; samplesBuffer: ArrayBuffer;
@@ -106,6 +110,7 @@ export type StfAdditionalBlurWorkerResponse =
   | StfAdditionalBlurWorkerAnalyzeStripeResponse
   | StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse
   | StfAdditionalBlurWorkerBrightnessSampleResponse
+  | StfAdditionalBlurWorkerSharpnessExpResponse
   | StfAdditionalBlurWorkerCoCRmsBaselineResponse
   | StfAdditionalBlurWorkerCoCRmsAnalyzeResponse
   | StfAdditionalBlurWorkerConfigureFloorsResponse

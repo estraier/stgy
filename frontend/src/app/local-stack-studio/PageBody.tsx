@@ -358,16 +358,17 @@ export default function PageBody() {
                     <option value="restore-blur-strong">Restore+B(s)</option>
                     <option value="gate-blur">Gate (blur)</option>
                     <option value="gate-restore">Gate (restore)</option>
+                    <option value="exp-naive-fine">EXP (naive 16MP sharpness)</option>
+                    <option value="exp-adjusted-fine">EXP (adjusted 16MP sharpness)</option>
+                    <option value="exp-naive-coarse">EXP (naive 1MP sharpness)</option>
+                    <option value="exp-adjusted-coarse">EXP (adjusted 1MP sharpness)</option>
                     <option value="exp-raw-ratio">EXP (raw ratio)</option>
-                    <option value="exp-coherence">EXP (coherence)</option>
                     <option value="exp-coc2">EXP (CoC)</option>
-                    <option value="exp-raw-coc2">EXP (raw/CoC)</option>
-                    <option value="exp-raw-coherence-coc2">EXP (raw*coherence/CoC)</option>
-                    <option value="exp-raw-inverse-noise-c-coc2">EXP (raw*(1-noise C)/CoC)</option>
-                    <option value="exp-noise-b">EXP (noise B)</option>
-                    <option value="exp-noise-c">EXP (noise C)</option>
-                    <option value="exp-inverse-noise-c">EXP (1-noise C)</option>
-                    <option value="exp-noise-d">EXP (noise D)</option>
+                    <option value="exp-raw-noise">EXP (raw noise)</option>
+                    <option value="exp-denoise">EXP (denoise)</option>
+                    <option value="exp-raw-coc2">EXP (raw / CoC)</option>
+                    <option value="exp-raw-denoise">EXP (raw * denoise)</option>
+                    <option value="exp-raw-inverse-noise-c-coc2">EXP (raw * denoise / CoC)</option>
                   </select>
                 </label>
                 <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">

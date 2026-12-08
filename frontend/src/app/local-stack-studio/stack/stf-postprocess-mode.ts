@@ -2,7 +2,7 @@
 export const STF_POSTPROCESS_MODE_VALUES = [
   "none", "blur-weak", "blur-medium", "blur-strong", "restore",
   "restore-blur-weak", "restore-blur-medium", "restore-blur-strong",
-  "gate-blur", "gate-restore", "exp-raw-ratio", "exp-coherence", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d",
+  "gate-blur", "gate-restore", "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-noise", "exp-denoise", "exp-raw-coc2", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2",
 ] as const;
 export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
 export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
@@ -22,7 +22,7 @@ export type StfPostprocessOptions = {
 
 export type StfPostprocessPlan = StfPostprocessOptions & {
   manualGate: StfManualGateMode;
-  experimentMode: "raw-ratio" | "coherence" | "coc2" | "raw-over-coc2" | "raw-sqrt-coherence-over-coc2" | "raw-inverse-noise-c-over-coc2" | "noise-b" | "noise-c" | "inverse-noise-c" | "noise-d" | null;
+  experimentMode: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse" | "raw-ratio" | "coc2" | "raw-noise" | "denoise" | "raw-over-coc2" | "raw-denoise" | "raw-inverse-noise-c-over-coc2" | null;
   manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2" | "gamma3";
   enabled: boolean;
   blurEnabled: boolean;
@@ -48,16 +48,18 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
       !STF_POSTPROCESS_SIGMOID_VALUES.includes(options.sigmoid)) {
     throw new Error("STF Postprocess options are invalid.");
   }
-  const experimentMode = options.mode === "exp-raw-ratio" ? "raw-ratio"
-    : options.mode === "exp-coherence" ? "coherence"
+  const experimentMode = options.mode === "exp-naive-fine" ? "naive-fine"
+    : options.mode === "exp-adjusted-fine" ? "adjusted-fine"
+    : options.mode === "exp-naive-coarse" ? "naive-coarse"
+    : options.mode === "exp-adjusted-coarse" ? "adjusted-coarse"
+    : options.mode === "exp-raw-ratio" ? "raw-ratio"
     : options.mode === "exp-coc2" ? "coc2"
+    : options.mode === "exp-raw-noise" ? "raw-noise"
+    : options.mode === "exp-denoise" ? "denoise"
     : options.mode === "exp-raw-coc2" ? "raw-over-coc2"
-    : options.mode === "exp-raw-coherence-coc2" ? "raw-sqrt-coherence-over-coc2"
+    : options.mode === "exp-raw-denoise" ? "raw-denoise"
     : options.mode === "exp-raw-inverse-noise-c-coc2" ? "raw-inverse-noise-c-over-coc2"
-    : options.mode === "exp-noise-b" ? "noise-b"
-    : options.mode === "exp-noise-c" ? "noise-c"
-    : options.mode === "exp-inverse-noise-c" ? "inverse-noise-c"
-    : options.mode === "exp-noise-d" ? "noise-d" : null;
+    : null;
   const manualGate = experimentMode ? "off" : options.manualGate ?? "off";
   const manualGateProcessMode = manualGate === "edit" ? "gamma" : manualGate;
   const restoreGateOnly = options.mode === "gate-restore";

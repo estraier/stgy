@@ -6,12 +6,10 @@ import {
   buildStfApertureGroups, buildStfApertureGroupWeights, buildStfSampleGrid,
   buildStfFineGeometricMeanFromDerived, buildStfCoarseGeometricMeanFromDerived,
   appendPersistentCoarseSamplesFromStripe, buildStfRelativeFineSharpnessMapAtScaleInto,
-  buildStfRelativeFineMixedMapsAtScaleInto,
+  buildStfNaiveFineSharpnessMapAtScaleInto,
   type StfPerImageChannelFloors, validateStfPerImageChannelFloors,
   createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale,
 } from "../stack/stf-additional-blur";
-import { createStfMixedDirectionEvidence, accumulateStfMixedFrameCore,
-  buildStfCoherenceAgreementMap } from "../stack/stf-mixed-coherence";
 import { buildStfCoCRmsScoreInto, buildStfFineAndCoC2FromGroupsInto, sampleStfCoCRmsBaselineCore } from "../stack/stf-coc-rms";
 import { WorkerCanonicalReader } from "../stack/worker-canonical-reader";
 import { StfFineSobelWasm } from "../stack/stf-fine-sobel-wasm";
@@ -136,17 +134,16 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         throw new Error("STF Additional blur requires configured RGB floors at both scales.");
       }
       if (typeof message.includeSource !== "boolean" ||
-          (message.analysisMode !== "normal" && message.analysisMode !== "coherence")) {
+          message.analysisMode !== "normal") {
         throw new Error("STF Worker received invalid analysis mode.");
       }
       const wantsCoC2 = message.type === "analyze-raw-coc2-stripe";
-      const includeLuminance = wantsCoC2 && message.includeLuminance === true;
+      const includeLuminance = message.includeLuminance === true;
       if (includeLuminance && message.includeSource) throw new Error("STF cannot request both RGB and luminance source.");
       const result = await analyzeStripe(y, height, message.includeSource, message.analysisMode,
-        wantsCoC2 ? message.tau : undefined, wantsCoC2 ? message.weightMode : undefined,
-        includeLuminance);
+        wantsCoC2 ? message.tau : undefined, includeLuminance);
       const sampleBuffer = result.referenceSample?.sums.buffer as ArrayBuffer | undefined;
-      const coherenceBuffer = result.coherence?.buffer as ArrayBuffer | undefined;
+      const luminanceBuffer = result.luminance?.buffer as ArrayBuffer | undefined;
       const sharedFields = {
         requestId, y, height, groupCount: groupImageCounts!.length,
         ...(sampleBuffer ? { restoreSampleY: result.referenceSample!.firstSampleY,
@@ -155,23 +152,32 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         fineBuffer: result.fine.buffer as ArrayBuffer,
         coarseBuffer: result.coarse.buffer as ArrayBuffer,
         coarseSamplesBuffer: result.coarseSamples.buffer as ArrayBuffer,
-        ...(coherenceBuffer ? { coherenceBuffer } : {}),
+        ...(luminanceBuffer ? { luminanceBuffer } : {}),
         timings: result.timings,
       };
       const transfer = [result.linear.buffer, result.fine.buffer,
         result.coarse.buffer, result.coarseSamples.buffer,
         ...(sampleBuffer ? [sampleBuffer] : []),
-        ...(coherenceBuffer ? [coherenceBuffer] : [])] as ArrayBuffer[];
+        ...(luminanceBuffer ? [luminanceBuffer] : [])] as ArrayBuffer[];
       if (wantsCoC2) {
         const coc2Buffer = result.coc2?.buffer as ArrayBuffer | undefined;
         if (!coc2Buffer) throw new Error("STF Additional blur Worker did not compute CoC2.");
-        const luminanceBuffer = result.luminance?.buffer as ArrayBuffer | undefined;
-        post({ type: "analyze-raw-coc2-stripe-result", ...sharedFields, coc2Buffer,
-          ...(luminanceBuffer ? { luminanceBuffer } : {}) },
-          [...transfer, coc2Buffer, ...(luminanceBuffer ? [luminanceBuffer] : [])]);
+        post({ type: "analyze-raw-coc2-stripe-result", ...sharedFields, coc2Buffer },
+          [...transfer, coc2Buffer]);
       } else {
         post({ type: "analyze-stripe-result", ...sharedFields }, transfer);
       }
+      return;
+    }
+    if (message.type === "analyze-sharpness-exp-stripe") {
+      const { y, height, variant } = message;
+      if (variant !== "naive-fine" && variant !== "adjusted-fine" &&
+          variant !== "naive-coarse" && variant !== "adjusted-coarse") {
+        throw new Error("STF sharpness EXP variant is invalid.");
+      }
+      const sharpness = await analyzeSharpnessExpStripe(y, height, variant);
+      post({ type: "analyze-sharpness-exp-stripe-result", requestId, y, height,
+        sharpnessBuffer: sharpness.buffer as ArrayBuffer }, [sharpness.buffer as ArrayBuffer]);
       return;
     }
     if (message.type === "sample-coc-rms-baseline-stripe") {
@@ -184,13 +190,10 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       return;
     }
     if (message.type === "analyze-coc-rms-stripe") {
-      const { y, height, tau, weightMode } = message;
-      if (weightMode !== "linear" && weightMode !== "squared") {
-        throw new Error("STF CoC RMS Worker received an invalid F-number weight mode.");
-      }
+      const { y, height, tau } = message;
       const groups = await buildStfCoCRmsGroupMaps(y, height, false);
       const score = new Float32Array(reader!.width * height);
-      buildStfCoCRmsScoreInto(groups, groupFNumbers!, tau, score, weightMode);
+      buildStfCoCRmsScoreInto(groups, groupFNumbers!, tau, score);
       post({ type: "analyze-coc-rms-stripe-result", requestId, y, height,
         scoreBuffer: score.buffer as ArrayBuffer }, [score.buffer as ArrayBuffer]);
       return;
@@ -342,6 +345,74 @@ async function buildStfCoCRmsGroupMaps(y: number, height: number, baselineOnly: 
   return grouped;
 }
 
+/** Isolated diagnostics: RGB Sobel RMS before (naive) or after (adjusted)
+ * per-channel luminance normalization. Preserve the normal production path. */
+async function analyzeSharpnessExpStripe(
+  y: number, height: number,
+  variant: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse",
+): Promise<Float32Array> {
+  ensureInitialized();
+  if (!fineChannelFloors || !fineBrightnessLuts || !coarseChannelFloors ||
+      !Number.isInteger(y) || y < 0 || !Number.isInteger(height) || height < 1 ||
+      y + height > reader!.height) {
+    throw new Error("STF sharpness EXP geometry or RGB floors are invalid.");
+  }
+  const width = reader!.width;
+  const fine = variant.endsWith("fine");
+  const naive = variant.startsWith("naive");
+  const halo = fine ? fineAnalysisHalo : analysisHalo;
+  const regionY = Math.max(0, y - halo);
+  const regionEnd = Math.min(reader!.height, y + height + halo);
+  const regionHeight = regionEnd - regionY;
+  const corePixels = width * height;
+  const regionPixels = width * regionHeight;
+  const packed = new Float32Array(corePixels * groupImageCounts!.length);
+  const fineMap = fine ? new Float32Array(regionPixels) : null;
+  const scratch = fine ? createStfSharpnessScratch(regionPixels) : null;
+  const coarseMap = fine ? null : new Float32Array(corePixels);
+  let fineWasm = !naive && fine ? await getFineWasm() : null;
+  for (let imageIndex = 0; imageIndex < reader!.imageCount; imageIndex++) {
+    const linear = await reader!.readLinearRegion(imageIndex, 0, regionY, width, regionHeight);
+    const lut = toneMatchLuts![imageIndex];
+    if (lut) applyStfToneMatchInPlace(linear, gains![imageIndex], scaledLogs![imageIndex], lut);
+    const groupStart = imageGroupIndexes![imageIndex] * corePixels;
+    if (fine) {
+      let done = false;
+      if (fineWasm) {
+        try {
+          fineWasm.run(linear, width, regionHeight, fineScale, fineMap!,
+            fineChannelFloors[imageIndex], fineBrightnessLuts[imageIndex]);
+          done = true;
+        } catch {
+          fineWasmPromise = Promise.resolve(null);
+          fineWasm = null;
+        }
+      }
+      if (!done) {
+        if (naive) buildStfNaiveFineSharpnessMapAtScaleInto(linear, width, regionHeight, fineScale,
+          fineMap!, scratch!, fineChannelFloors[imageIndex]);
+        else buildStfRelativeFineSharpnessMapAtScaleInto(linear, width, regionHeight, fineScale,
+          fineMap!, scratch!, fineChannelFloors[imageIndex], fineBrightnessLuts[imageIndex]);
+      }
+      const coreStart = (y - regionY) * width;
+      for (let pixel = 0; pixel < corePixels; pixel++) packed[groupStart + pixel] += fineMap![coreStart + pixel];
+    } else {
+      buildStfAreaBinnedCoarseSharpnessInto(linear, width, reader!.height, regionY,
+        STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS, coarseMap!, coarseChannelFloors[imageIndex],
+        areaBinGeometry!, y, false, naive);
+      for (let pixel = 0; pixel < corePixels; pixel++) packed[groupStart + pixel] += coarseMap![pixel];
+    }
+  }
+  for (let group = 0; group < groupImageCounts!.length; group++) {
+    const offset = group * corePixels;
+    const count = groupImageCounts![group];
+    for (let pixel = 0; pixel < corePixels; pixel++) {
+      packed[offset + pixel] = Math.fround(packed[offset + pixel] / count);
+    }
+  }
+  return buildStfFineGeometricMeanFromDerived(packed, groupImageCounts!.length, groupWeights!);
+}
+
 async function sampleBrightnessStripe(
   y: number, height: number, stride: number, offsetX: number, offsetY: number,
 ): Promise<Float32Array> {
@@ -371,12 +442,10 @@ async function sampleBrightnessStripe(
 
 
 async function analyzeStripe(y: number, height: number, includeSource: boolean,
-  analysisMode: "normal" | "coherence",
-  cocTau?: number, cocWeightMode?: "linear" | "squared", includeLuminance = false): Promise<{
+  analysisMode: "normal", cocTau?: number, includeLuminance = false): Promise<{
   linear: Float32Array;
   fine: Float32Array;
   coarse: Float32Array;
-  coherence?: Float32Array;
   coc2?: Float32Array;
   luminance?: Float32Array;
   coarseSamples: Float64Array;
@@ -389,7 +458,6 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     readMs: 0, fineComputeMs: 0, fineCopyMs: 0, coarseMs: 0,
     accumulateMs: 0, aggregateMs: 0, totalMs: 0, wasmCalls: 0, jsCalls: 0,
   };
-  const coherentEnabled = analysisMode === "coherence";
   const width = reader!.width;
   const regionY = Math.max(0, y - analysisHalo);
   const regionEnd = Math.min(reader!.height, y + height + analysisHalo);
@@ -405,25 +473,17 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
   const groupCount = groupImageCounts!.length;
 
   const linearAccumulator = new Float32Array(includeSource || includeLuminance ? corePixels * 3 : 0);
-  // Integrated CoC2 needs the per-F group samples. Accumulate directly into
-  // the packed final buffer instead of allocating G separate maps followed by
-  // a second packed G*N copy. The coherent path shares the same optimization.
-  const coherentPackedFine = coherentEnabled || cocTau !== undefined
+  // Integrated CoC needs the per-F group samples. Allocate the final packed
+  // group buffer directly instead of copying G additional frame-sized maps.
+  const coherentPackedFine = cocTau !== undefined
     ? new Float32Array(corePixels * groupCount) : null;
   const fineGroups = Array.from({ length: groupCount }, (_, group) => coherentPackedFine
     ? coherentPackedFine.subarray(group * corePixels, (group + 1) * corePixels)
     : new Float32Array(corePixels));
   const coarseGroups = new Float32Array(corePixels * groupCount);
-  // Signed group sums and direction evidence are stripe-local, and allocated
-  // only in EXP (coherence). Production Gate avoids this work entirely.
-  const signedGroupX = coherentEnabled ? new Float32Array(corePixels * groupCount) : null;
-  const signedGroupY = coherentEnabled ? new Float32Array(corePixels * groupCount) : null;
-  const agreementEvidence = coherentEnabled ? createStfMixedDirectionEvidence(corePixels) : null;
   // The full RGB read is shared. The 16MP Sobel only needs its own small
   // halo; the binned 1MP Sobel keeps the larger source halo independently.
   const fineMap = new Float32Array(finePixels);
-  const fineSignedX = coherentEnabled ? new Float32Array(finePixels) : null;
-  const fineSignedY = coherentEnabled ? new Float32Array(finePixels) : null;
   // Avoid allocating the JS scratch arrays when using WASM.
   let fineScratch: ReturnType<typeof createStfSharpnessScratch> | null = null;
   const calculateFineInJs = (input: Float32Array, floors: StfPerImageChannelFloors[number],
@@ -431,12 +491,6 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     fineScratch ??= createStfSharpnessScratch(finePixels);
     buildStfRelativeFineSharpnessMapAtScaleInto(input, width, fineRegionHeight, fineScale, fineMap,
       fineScratch, floors, lut);
-  };
-  const calculateCoherentInJs = (input: Float32Array, floors: StfPerImageChannelFloors[number],
-    lut: StfFineBrightnessLut): void => {
-    fineScratch ??= createStfSharpnessScratch(finePixels);
-    buildStfRelativeFineMixedMapsAtScaleInto(input, width, fineRegionHeight, fineScale,
-      fineMap, fineSignedX!, fineSignedY!, fineScratch, floors, lut);
   };
   let referenceSample: StfRestoreSampleStripe | null = null;
 
@@ -471,26 +525,21 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     const fineWasm = await getFineWasm();
     if (fineWasm) {
       try {
-        const measured = coherentEnabled
-          ? fineWasm.runMixed(fineLinear, width, fineRegionHeight, fineScale,
-              fineMap, fineSignedX!, fineSignedY!, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex])
-          : fineWasm.run(fineLinear, width, fineRegionHeight, fineScale, fineMap,
-              fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
+        const measured = fineWasm.run(fineLinear, width, fineRegionHeight, fineScale, fineMap,
+          fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
         timings.fineComputeMs += measured.computeMs;
         timings.fineCopyMs += measured.copyInMs + measured.copyOutMs;
         timings.wasmCalls++;
       } catch {
         fineWasmPromise = Promise.resolve(null);
         const fallbackStart = performance.now();
-        if (coherentEnabled) calculateCoherentInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
-        else calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
+        calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
         timings.fineComputeMs += performance.now() - fallbackStart;
         timings.jsCalls++;
       }
     } else {
       const fallbackStart = performance.now();
-      if (coherentEnabled) calculateCoherentInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
-      else calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
+      calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
       timings.fineComputeMs += performance.now() - fallbackStart;
       timings.jsCalls++;
     }
@@ -506,17 +555,12 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
       coarseChannelFloors![imageIndex], areaBinGeometry!, y, true);
     timings.coarseMs += performance.now() - coarseStart;
     const accumulateStart = performance.now();
-    if (coherentEnabled) {
-      accumulateStfMixedFrameCore(fineTarget, fineMap, fineSignedX!, fineSignedY!,
-        fineCoreOffsetY * width, signedGroupX!, signedGroupY!, group, agreementEvidence!);
-    } else {
-      for (let localY = 0; localY < height; localY += 1) {
-        const fineStart = (fineCoreOffsetY + localY) * width;
-        const targetStart = localY * width;
-        for (let x = 0; x < width; x += 1) {
-          const targetPixel = targetStart + x;
-          fineTarget[targetPixel] += fineMap[fineStart + x];
-        }
+    for (let localY = 0; localY < height; localY += 1) {
+      const fineStart = (fineCoreOffsetY + localY) * width;
+      const targetStart = localY * width;
+      for (let x = 0; x < width; x += 1) {
+        const targetPixel = targetStart + x;
+        fineTarget[targetPixel] += fineMap[fineStart + x];
       }
     }
     timings.accumulateMs += performance.now() - accumulateStart;
@@ -540,16 +584,12 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
   // Float64 P50 sampling values; only move the geometric mean into this Worker.
   const coc2 = cocTau !== undefined ? new Float32Array(corePixels) : undefined;
   let fine: Float32Array;
-  if (coc2 && (cocWeightMode ?? "squared") === "squared") {
+  if (coc2) {
     fine = new Float32Array(corePixels);
     buildStfFineAndCoC2FromGroupsInto(packedFineGroups, groupFNumbers!, groupWeights!, cocTau!, fine, coc2);
   } else {
     fine = buildStfFineGeometricMeanFromDerived(packedFineGroups, groupCount, groupWeights!);
-    if (coc2) buildStfCoCRmsScoreInto(packedFineGroups, groupFNumbers!, cocTau!, coc2, cocWeightMode ?? "squared");
   }
-  const coherence = coherentEnabled
-    ? buildStfCoherenceAgreementMap(signedGroupX!, signedGroupY!, agreementEvidence!, groupCount)
-    : undefined;
   const coarse = buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights!);
   const coarseSampleValues: number[] = [];
   appendPersistentCoarseSamplesFromStripe(coarseSampleValues, coarseGroups, groupCount,
@@ -567,7 +607,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
   }
   timings.aggregateMs = performance.now() - aggregateStart;
   timings.totalMs = performance.now() - startedAt;
-  return { linear: luminance ? new Float32Array(0) : linearAccumulator, luminance, fine, coarse, coherence, coc2,
+  return { linear: luminance ? new Float32Array(0) : linearAccumulator, luminance, fine, coarse, coc2,
     coarseSamples: Float64Array.from(coarseSampleValues), referenceSample, timings };
 }
 

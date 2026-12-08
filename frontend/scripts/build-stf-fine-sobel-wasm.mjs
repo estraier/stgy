@@ -18,7 +18,7 @@ const temporaryOutput = `${output}.tmp-${process.pid}`;
 const args = [
   "--target=wasm32", "-std=c11", "-O3", "-msimd128", "-ffp-contract=off",
   "-fno-fast-math", "-fno-builtin-pow", "-fno-builtin", "-nostdlib",
-  "-Wl,--no-entry", "-Wl,--export=stf_fine_sobel", "-Wl,--export=stf_fine_sobel_mixed", "-Wl,--export=stf_fine_sobel_backend_id", "-Wl,--export=stf_fine_sobel_lut_length",
+  "-Wl,--no-entry", "-Wl,--export=stf_fine_sobel", "-Wl,--export=stf_fine_sobel_backend_id", "-Wl,--export=stf_fine_sobel_lut_length",
   "-Wl,--export=__heap_base", "-Wl,--export-memory",
   "-Wl,--initial-memory=131072", "-Wl,--max-memory=1073741824",
   "-o", temporaryOutput, sobelSource, libmSource,
@@ -35,7 +35,7 @@ try {
   const exports = instance.exports;
   if (!(exports.memory instanceof WebAssembly.Memory) ||
       !(exports.__heap_base instanceof WebAssembly.Global) ||
-      typeof exports.stf_fine_sobel !== "function" || typeof exports.stf_fine_sobel_mixed !== "function" ||
+      typeof exports.stf_fine_sobel !== "function" ||
       typeof exports.stf_fine_sobel_backend_id !== "function" || exports.stf_fine_sobel_backend_id() !== 3 ||
       typeof exports.stf_fine_sobel_lut_length !== "function" || exports.stf_fine_sobel_lut_length() !== 45569) {
     throw new Error("P50 reciprocal LUT WASM exports/backend marker are invalid.");

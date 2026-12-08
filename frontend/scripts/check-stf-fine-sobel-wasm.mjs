@@ -66,7 +66,7 @@ export function verifyStfFineSobelWasm(bytes = readFileSync(asset)) {
   const exports = new WebAssembly.Instance(module).exports;
   if (!(exports.memory instanceof WebAssembly.Memory) ||
       !(exports.__heap_base instanceof WebAssembly.Global) ||
-      typeof exports.stf_fine_sobel !== "function" || typeof exports.stf_fine_sobel_mixed !== "function" ||
+      typeof exports.stf_fine_sobel !== "function" ||
       typeof exports.stf_fine_sobel_backend_id !== "function" || exports.stf_fine_sobel_backend_id() !== 3 ||
       typeof exports.stf_fine_sobel_lut_length !== "function" || exports.stf_fine_sobel_lut_length() !== channelLength) {
     throw new Error("Fine Sobel P50 reciprocal LUT WASM backend or geometry is invalid.");
@@ -100,36 +100,11 @@ export function verifyStfFineSobelWasm(bytes = readFileSync(asset)) {
         throw new Error(`Fine Sobel LUT WASM ${check.mode} fixture mismatch at ${i}: ${output[i]} versus ${expected}.`);
       }
     }
-    // Same P50 LUT, blur and magnitude in the mixed kernel. Validate the new
-    // signed-gradient outputs without modifying the existing fixtures.
-    const signedXPtr = scratchPtr;
-    const signedYPtr = signedXPtr + count * 4;
-    const mixedScratchPtr = signedYPtr + count * 4;
-    const mixedNeeded = mixedScratchPtr + count * 3 * 4;
-    if (exports.memory.buffer.byteLength < mixedNeeded) {
-      exports.memory.grow(Math.ceil((mixedNeeded - exports.memory.buffer.byteLength) / 65536));
-    }
-    if (exports.stf_fine_sobel_mixed(inputPtr, outputPtr, signedXPtr, signedYPtr, mixedScratchPtr,
-        lutPtr, check.width, check.height, check.scale, ...floors) !== 1) {
-      throw new Error(`Fine Sobel mixed kernel rejected ${check.mode} fixture.`);
-    }
-    const fusedNormal = new Float32Array(exports.memory.buffer, outputPtr, count);
-    const signedX = new Float32Array(exports.memory.buffer, signedXPtr, count);
-    const signedY = new Float32Array(exports.memory.buffer, signedYPtr, count);
-    let nonzeroSigned = false;
-    for (let i = 0; i < count; i++) {
-      if (Math.abs(fusedNormal[i] - check.expected[i]) > 1e-6 + 1e-5 * Math.abs(check.expected[i]) ||
-          !Number.isFinite(signedX[i]) || !Number.isFinite(signedY[i])) {
-        throw new Error(`Fine Sobel mixed ${check.mode} output mismatch at ${i}.`);
-      }
-      nonzeroSigned ||= signedX[i] !== 0 || signedY[i] !== 0;
-    }
-    if (check.mode !== "dark" && !nonzeroSigned) throw new Error("Fine Sobel mixed output unexpectedly flat.");
   }
-  return { cases: cases.length, mixedCases: cases.length, bytes: bytes.byteLength, channelLength };
+  return { cases: cases.length, bytes: bytes.byteLength, channelLength };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const result = verifyStfFineSobelWasm();
-  console.info(`STF Fine Sobel LUT WASM validated: zero imports, ${result.cases} legacy + ${result.mixedCases} mixed numerical fixtures, ${result.channelLength} floats/channel (${result.bytes} bytes).`);
+  console.info(`STF Fine Sobel LUT WASM validated: zero imports, ${result.cases} fine numerical fixtures, ${result.channelLength} floats/channel (${result.bytes} bytes).`);
 }

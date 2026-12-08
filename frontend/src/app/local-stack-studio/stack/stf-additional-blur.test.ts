@@ -14,6 +14,7 @@ import {
   resolveStfAdditionalBlurRadius, applyStfGateExpansion, applyGuardedGaussianBlurRegion,
   createStfGuardedGaussianBlurWorkspace,
   buildStfRelativeCoarseSharpnessMapInto, buildStfRelativeFineSharpnessMapAtScaleInto,
+  buildStfNaiveFineSharpnessMapAtScaleInto,
   createStfSharpnessScratch,
   STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
   buildStfFineGeometricMeanFromDerived, buildStfCoarseGeometricMeanFromDerived,
@@ -59,6 +60,45 @@ describe("STF production sharpness and protection gate", () => {
       createStfSharpnessScratch(w * h), floors);
     expect(Array.from(a).some((v, i) => v !== b[i])).toBe(true);
   });
+  test("naive RGB Sobel RMS ignores luminance floors, adjusted changes with floors at both resolutions", () => {
+    const w = 29, h = 19, pixels = w * h;
+    const rgb = new Float32Array(pixels * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const j = (y * w + x) * 3;
+      const stripe = (x > 10 && x < 21) ? 0.3 : 0;
+      rgb[j] = Math.fround(0.2 + stripe + x / 160);
+      rgb[j + 1] = Math.fround(0.1 + 0.4 * stripe + y / 160);
+      rgb[j + 2] = Math.fround(0.15 + stripe * 0.5 + (x + y) / 210);
+    }
+    const floorsA: [number, number, number] = [0.01, 0.03, 0.02];
+    const floorsB: [number, number, number] = [1, 1, 1];
+    const naiveFine = new Float32Array(pixels), naiveFineOtherFloors = new Float32Array(pixels);
+    const adjustedFine = new Float32Array(pixels), adjustedFineOtherFloors = new Float32Array(pixels);
+    buildStfNaiveFineSharpnessMapAtScaleInto(rgb, w, h, 1, naiveFine,
+      createStfSharpnessScratch(pixels), floorsA);
+    buildStfNaiveFineSharpnessMapAtScaleInto(rgb, w, h, 1, naiveFineOtherFloors,
+      createStfSharpnessScratch(pixels), floorsB);
+    buildStfRelativeFineSharpnessMapAtScaleInto(rgb, w, h, 1, adjustedFine,
+      createStfSharpnessScratch(pixels), floorsA);
+    buildStfRelativeFineSharpnessMapAtScaleInto(rgb, w, h, 1, adjustedFineOtherFloors,
+      createStfSharpnessScratch(pixels), floorsB);
+    expect(Array.from(naiveFineOtherFloors)).toEqual(Array.from(naiveFine));
+    expect(naiveFine.some((v) => v > 0)).toBe(true);
+    expect(adjustedFine.some((v, i) => Math.abs(v - naiveFine[i]) > 1e-4)).toBe(true);
+    expect(adjustedFine.some((v, i) => Math.abs(v - adjustedFineOtherFloors[i]) > 1e-4)).toBe(true);
+
+    const naiveCoarse = new Float32Array(pixels), naiveCoarseOtherFloors = new Float32Array(pixels);
+    const adjustedCoarse = new Float32Array(pixels), adjustedCoarseOtherFloors = new Float32Array(pixels);
+    buildStfRelativeCoarseSharpnessMapInto(rgb, w, h, naiveCoarse, floorsA, true);
+    buildStfRelativeCoarseSharpnessMapInto(rgb, w, h, naiveCoarseOtherFloors, floorsB, true);
+    buildStfRelativeCoarseSharpnessMapInto(rgb, w, h, adjustedCoarse, floorsA);
+    buildStfRelativeCoarseSharpnessMapInto(rgb, w, h, adjustedCoarseOtherFloors, floorsB);
+    expect(Array.from(naiveCoarseOtherFloors)).toEqual(Array.from(naiveCoarse));
+    expect(naiveCoarse.some((v) => v > 0)).toBe(true);
+    expect(adjustedCoarse.some((v, i) => Math.abs(v - naiveCoarse[i]) > 1e-4)).toBe(true);
+    expect(adjustedCoarse.some((v, i) => Math.abs(v - adjustedCoarseOtherFloors[i]) > 1e-4)).toBe(true);
+  });
+
   test("production denominator is fixed to 1MP with no Sobel pre-smoothing", () => {
     expect(STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS).toBe(1_000_000);
     expect(resolveStfDilatedFineRadius(5184, 3888)).toBe(3);

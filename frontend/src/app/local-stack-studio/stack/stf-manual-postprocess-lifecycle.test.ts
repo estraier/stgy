@@ -107,7 +107,7 @@ test("Reference frame selection preserves baked Smart masks", () => {
   expect(state.preparations).toBe(1);
 });
 
-for (const mode of ["exp-raw-ratio", "exp-coherence", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d"]) {
+for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-noise", "exp-denoise", "exp-raw-coc2", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2"]) {
   test(`EXP mode ${mode} skips Manual Edit background preparation`, () => {
     const state = setup();
     // Even if no aligned editor background exists, EXP does not use it.
@@ -139,7 +139,7 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     };
   };
   const element = () => ({ classList: hiddenClasses(), disabled: false, title: "", setAttribute() {} });
-  const stfPostprocessMode = { value: "exp-noise-b" };
+  const stfPostprocessMode = { value: "exp-raw-noise" };
   const stfSubjectArea = { ...element(), value: "0.3" };
   const stfPostprocessPrimaryOptions = element();
   const stfPostprocessTune = element();
@@ -169,7 +169,7 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     vm.runInContext(helperFor(name), context);
   }
   const update = () => vm.runInContext("updateStfPostprocessOptionsVisibility()", context);
-  for (const mode of ["exp-noise-b", "exp-noise-d"]) {
+  for (const mode of ["exp-raw-noise", "exp-naive-fine"]) {
     stfPostprocessMode.value = mode;
     update();
     expect(stfPostprocessPrimaryOptions.classList.values.has("flex")).toBe(false);
@@ -178,7 +178,7 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     expect(stfSubjectArea.title.includes("Blur ratio")).toBe(false);
     expect(stfPostprocessTune.classList.values.has("hidden")).toBe(true);
   }
-  for (const mode of ["exp-noise-c", "exp-inverse-noise-c", "exp-raw-inverse-noise-c-coc2"]) {
+  for (const mode of ["exp-denoise", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2"]) {
     stfPostprocessMode.value = mode;
     update();
     expect(stfPostprocessPrimaryOptions.classList.values.has("flex")).toBe(true);

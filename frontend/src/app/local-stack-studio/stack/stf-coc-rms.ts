@@ -1,11 +1,6 @@
-/** Original 2026-12-07 CoC signed RMS experiment, fixed to F exponent=1.
- * Uses ordinary 16MP per-F-group Sobel magnitudes of aligned, tone-matched
- * real frames; no Coherence, coarse Sobel, dilution, or Gate shaping.
- */
+/** Adopted CoC: signed RMS of 16MP real-frame Sobel magnitudes, weighted
+ * by the squared F-number contrast (1 - (F/Fmax)^2). */
 import { buildStfLogRatioNormalizationPlan } from "./stf-additional-blur";
-
-/** F-number weighting choices for the two independent CoC diagnostics. */
-export type StfCoCRmsWeightMode = "linear" | "squared";
 
 /** One global tau (including zero Sobel samples), never stripe-local. */
 export function deriveStfCoCRmsNoiseFloor(baselineSamples: ArrayLike<number>): number {
@@ -19,20 +14,16 @@ export function deriveStfCoCRmsNoiseFloor(baselineSamples: ArrayLike<number>): n
   return Math.max(quantiles.lowerValue, 0.02 * quantiles.upperValue, 1e-12);
 }
 
-/** Original signed CoC RMS, F weight exponent=1 and aggregation=rms:
- * q_j=(1-F_j/Fmax)*(S_j-Smax)/(S_j+Smax+tau) for CoC;
- * CoC2 uses (1-(F_j/Fmax)^2) and otherwise identical RMS.
- * RMS=sqrt(sum(q_j*q_j)/(number of F groups below Fmax)).
- * Duplicate-F images are already averaged in each packed plane.
- */
+/** Adopted CoC uses 1-(F/Fmax)^2 with signed RMS group aggregation.
+ * The former first-power F weighting experiment has been removed. */
 export function buildStfCoCRmsScoreInto(
   averagedGroupSharpness: Float32Array, groupFNumbers: ArrayLike<number>,
-  tau: number, output: Float32Array, weightMode: StfCoCRmsWeightMode = "linear",
+  tau: number, output: Float32Array,
 ): void {
   const groups = groupFNumbers.length;
   const pixels = output.length;
   if (groups < 2 || pixels < 1 || averagedGroupSharpness.length !== pixels * groups ||
-      !(Number.isFinite(tau) && tau > 0) || (weightMode !== "linear" && weightMode !== "squared")) {
+      !(Number.isFinite(tau) && tau > 0)) {
     throw new Error("CoC RMS geometry, weight mode or noise floor is invalid.");
   }
   const fMax = Number(groupFNumbers[groups - 1]);
@@ -45,7 +36,7 @@ export function buildStfCoCRmsScoreInto(
       throw new Error("CoC RMS F groups must be increasing and distinct.");
     }
     const ratio = f / fMax;
-    distances[j] = weightMode === "squared" ? 1 - ratio * ratio : 1 - ratio;
+    distances[j] = 1 - ratio * ratio;
   }
   const lastOffset = (groups - 1) * pixels;
   for (let p = 0; p < pixels; p++) {
@@ -126,27 +117,6 @@ export function buildStfFineAndCoC2FromGroupsInto(
   }
 }
 
-/** Visualize raw/CoC2 after a single, final P3-P97 mapping by modulating
- * only the resulting unit map. Never re-normalize after coherence, otherwise
- * the suppression can increase the displayed gate at remaining highlights.
- */
-export function modulateStfUnitGateWithSqrtCoherenceInPlace(
-  normalizedGate: Float32Array, coherence: Float32Array,
-): void {
-  if (normalizedGate.length !== coherence.length) {
-    throw new Error("EXP coherence modulation geometry is invalid.");
-  }
-  for (let i = 0; i < normalizedGate.length; i += 1) {
-    const base = normalizedGate[i];
-    const agreement = coherence[i];
-    if (!(Number.isFinite(base) && base >= 0 && base <= 1 &&
-        Number.isFinite(agreement) && agreement >= 0 && agreement <= 1)) {
-      throw new Error("EXP coherence modulation inputs are invalid.");
-    }
-    normalizedGate[i] = Math.fround(base * Math.sqrt(agreement));
-  }
-}
-
 /** Divide the unnormalized 16MP/1MP raw ratio by CoC2+epsilon.
  * The input numerator is the natural log ratio from the production Sobel
  * calculation; exponentiate here to recover the positive raw ratio without
@@ -159,19 +129,19 @@ export function buildStfRawOverCoC2Into(
 ): void {
   if (rawLogRatio.length !== coc2.length || output.length !== rawLogRatio.length ||
       !(Number.isFinite(epsilon) && epsilon > 0)) {
-    throw new Error("EXP (raw/CoC2) geometry or epsilon is invalid.");
+    throw new Error("EXP (raw / CoC) geometry or epsilon is invalid.");
   }
   for (let i = 0; i < output.length; i += 1) {
     const logNumerator = rawLogRatio[i];
     const denominatorBase = coc2[i];
     if (!((Number.isFinite(logNumerator) || Number.isNaN(logNumerator)) &&
         Number.isFinite(denominatorBase) && denominatorBase >= 0)) {
-      throw new Error("EXP (raw/CoC2) inputs are invalid.");
+      throw new Error("EXP (raw / CoC) inputs are invalid.");
     }
     const numerator = Number.isNaN(logNumerator) ? 0 : Math.exp(logNumerator);
     const quotient = numerator / (denominatorBase + epsilon);
     if (!Number.isFinite(quotient) || quotient > 3.4028234663852886e38) {
-      throw new Error("EXP (raw/CoC2) quotient is out of Float32 range.");
+      throw new Error("EXP (raw / CoC) quotient is out of Float32 range.");
     }
     output[i] = Math.fround(quotient);
   }
