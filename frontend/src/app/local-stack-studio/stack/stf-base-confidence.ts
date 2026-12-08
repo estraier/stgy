@@ -1,0 +1,94 @@
+/** The adopted, unclosed STF protection confidence, shared by the EXP preview
+ * and the future production Gate. This file intentionally does not perform
+ * manual edits, Volume Closing, Graph Cut, or Sigmoid shaping.
+ */
+import {
+  buildStfPreVolumeClosingLogRatioInto,
+  deriveStfFiniteMedian,
+  deriveStfMedianSharpnessC,
+  normalizeStfLogRatioBufferInPlace,
+} from "./stf-additional-blur";
+import { buildStfRawOverCoC2Into } from "./stf-coc-rms";
+import { buildStfInverseNoiseCFromLuminanceAt4MP } from "./stf-noise-mask";
+
+/** An algorithm-versioned identity. In particular, the merged luminance used
+ * by denoise depends on the real-frame source weights, whereas a normal Sobel
+ * cache key does not. Distinguish this corrected input order from the former
+ * EXP output, whose denoise inadvertently consumed an overwritten coarse map.
+ */
+export function buildStfBaseConfidenceCacheKey(
+  realAnalysisKey: string, subjectArea: number, sourceWeights: ArrayLike<number>,
+): string {
+  if (!realAnalysisKey || !Number.isFinite(subjectArea) || subjectArea < 0.1 || subjectArea > 0.9 ||
+      sourceWeights.length === 0) {
+    throw new Error("STF base confidence cache identity is invalid.");
+  }
+  const weights: number[] = [];
+  for (let i = 0; i < sourceWeights.length; i++) {
+    const weight = Math.fround(Number(sourceWeights[i]));
+    if (!Number.isFinite(weight) || weight < 0) {
+      throw new Error("STF base confidence source weights are invalid.");
+    }
+    weights.push(weight);
+  }
+  return JSON.stringify(["stf-base-confidence-raw-denoise-coc-fixed4mp-v1", realAnalysisKey, subjectArea, weights]);
+}
+
+export type StfBaseConfidenceEvidence = {
+  /** 16MP adjusted RGB RMS; modified in-place by P80 dilation. */
+  fine: Float32Array;
+  /** Original, unmodified 1MP adjusted RGB RMS; modified after denoise. */
+  coarse: Float32Array;
+  /** CoC with squared-F contrast, for the same real-frame geometry. */
+  coc: Float32Array;
+  /** Tone-matched, source-weighted linear luminance of real-frame merge. */
+  luminance: Float32Array;
+  /** Samples from the original 1MP Sobel map. */
+  coarseSamples: ArrayLike<number>;
+  width: number;
+  height: number;
+  subjectArea: number;
+};
+
+/** Compute the single authoritative input to subsequent Gate processing:
+ *
+ *   rawLog = log(pre-Volume-Closing raw ratio)
+ *   quotient = exp(rawLog) / (CoC + max(P50(CoC)/32, 1e-12))
+ *   confidence = P3_P97(quotient) * 4MP_denoise
+ *
+ * P3-P97 is intentionally performed EXACTLY ONCE, before modulation. The
+ * denoise mask has its own P(1-subjectArea)-P100 normalization; it must not
+ * cause a second P3-P97 mapping afterwards, which could undo suppression.
+ *
+ * IMPORTANT: buildStfPreVolumeClosingLogRatioInto overwrites 'coarse' (and
+ * dilates 'fine'). Build denoise from the ORIGINAL coarse map first. The
+ * caller gives this function ownership of fine/coarse working buffers.
+ */
+export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEvidence): Float32Array {
+  const { fine, coarse, coc, luminance, coarseSamples, width, height, subjectArea } = evidence;
+  const pixels = width * height;
+  if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+      Number.isSafeInteger(pixels) && fine.length === pixels && coarse.length === pixels &&
+      coc.length === pixels && luminance.length === pixels && coarseSamples.length > 0 &&
+      Number.isFinite(subjectArea) && subjectArea >= 0.1 && subjectArea <= 0.9 &&
+      fine !== coarse && fine !== coc && fine !== luminance &&
+      coarse !== coc && coarse !== luminance && coc !== luminance)) {
+    throw new Error("STF base confidence evidence is invalid.");
+  }
+  const coarseP50 = deriveStfMedianSharpnessC(coarseSamples);
+  const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(
+    luminance, coarse, width, height, coarseP50, subjectArea);
+
+  // This routine mutates 'coarse', so nothing below can consult the original
+  // coarse sharpness again. The denoise above is already complete.
+  const rawLogRatio = buildStfPreVolumeClosingLogRatioInto(
+    fine, coarse, coarseSamples, width, height);
+  const cocEpsilon = Math.max(1e-12, deriveStfFiniteMedian(coc) / 32);
+  const confidence = new Float32Array(pixels);
+  buildStfRawOverCoC2Into(rawLogRatio, coc, cocEpsilon, confidence);
+  normalizeStfLogRatioBufferInPlace(confidence);
+  for (let i = 0; i < pixels; i++) {
+    confidence[i] = Math.fround(confidence[i] * denoise[i]);
+  }
+  return confidence;
+}

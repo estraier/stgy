@@ -4781,15 +4781,18 @@ async function renderStfRawDenoiseDiagnostic(
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
 }
 
-async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
+/** Obtain the authoritative, unclosed STF base-confidence map. EXP displays
+ * it directly; Phase 2 will hand this *same* map to Manual/Closing/Graph Cut.
+ * Cached identity includes source weights and Subject area, and is deliberately
+ * independent of the selected EXP/production consumer.
+ */
+async function getOrBuildStfBaseConfidence(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
-  width, height, outputColorSpace,
-  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+  width, height,
 ) {
-  const modeName = "EXP (raw * denoise / CoC)";
-  const startedAt = performance.now();
-  const [algorithm, poolModule, coc, noise] = await Promise.all([
-    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-noise-mask"),
+  const modeName = "STF base confidence";
+  const [algorithm, poolModule, coc, base] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-base-confidence"),
   ]);
   const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
   const groups = algorithm.buildStfApertureGroups(fNumbers);
@@ -4798,8 +4801,7 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
-  const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = `${normalKey}:exp-raw-inverse-noise-c-over-coc2-fixed4mp-v2:${subjectArea}:${sourceWeightsKey}`;
+  const diagnosticKey = base.buildStfBaseConfidenceCacheKey(normalKey, subjectArea, mergePlan.weights);
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
@@ -4813,7 +4815,7 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
     score = await restoreStfRawRatio(identity);
     if (score) retainStfRawRatio(stfGateCache, score);
   }
-  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
+  if (score) return score;
 
   const jobs = buildLinearMergeStripeJobs(width, height);
   const hardwareConcurrency = typeof navigator === "object"
@@ -4877,29 +4879,32 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
       setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 ${completed}/${total}...`);
     }, "normal", true);
 
-    const rawLogRatio = algorithm.buildStfPreVolumeClosingLogRatioInto(
-      fineMap, coarseMap, sharpnessSamples, width, height);
-    const epsilon = Math.max(1e-12, algorithm.deriveStfFiniteMedian(coc2Map) / 32);
-    score = new Float32Array(width * height);
-    coc.buildStfRawOverCoC2Into(rawLogRatio, coc2Map, epsilon, score);
-    algorithm.normalizeStfLogRatioBufferInPlace(score);
-
-    const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
-    const maskStarted = performance.now();
-    const inverseNoiseC = noise.buildStfInverseNoiseCFromLuminanceAt4MP(
-      luminance, coarseMap, width, height, coarseP50, subjectArea);
-    console.info(`[STF noise C resolution] ${modeName}: fixed 4MP mask ${Math.round(performance.now() - maskStarted)}ms`);
-    for (let i = 0; i < score.length; i += 1) {
-      score[i] = Math.fround(score[i] * inverseNoiseC[i]);
-    }
-
+    // The helper generates denoise FIRST from original coarse sharpness,
+    // before the raw log-ratio calculation overwrites coarseMap in place.
+    score = base.buildStfBaseConfidenceFromEvidence({
+      fine: fineMap, coarse: coarseMap, coc: coc2Map, luminance,
+      coarseSamples: sharpnessSamples, width, height, subjectArea,
+    });
     retainStfRawRatio(stfGateCache, score);
     void persistStfRawRatio(identity, score);
   } finally {
     pool.terminate();
   }
-  infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
-  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+  return score;
+}
+
+/** Diagnostic view of the exact base-confidence buffer that will feed the
+ * production Gate. Do not add output normalization or shaping here. */
+async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
+  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
+  width, height, outputColorSpace,
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+) {
+  const startedAt = performance.now();
+  const baseConfidence = await getOrBuildStfBaseConfidence(
+    sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height);
+  infoTrace?.add("STF EXP (raw * denoise / CoC)", performance.now() - startedAt, "Merge");
+  return finalizeStfBasicGate(baseConfidence, width, height, outputColorSpace);
 }
 
 async function mergeStfWithPostprocess(
@@ -4955,11 +4960,17 @@ async function mergeStfWithPostprocess(
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  // The production gate always uses the original 16MP Sobel map, without
-  // Coherence. Isolate diagnostic maps and never reuse old coherent gate caches.
-  const gateVariant = experimentMode === "raw-ratio" ? "exp-raw-ratio-production-preclose-v3"
-    : "sobel-only-v1";
-  const gateKey = `${standardGateKey}:${gateVariant}`;
+  // EXP (raw ratio) remains a separate diagnostic of the pre-Closing Sobel
+  // ratio. All production gates except Manual Dominant use the SAME adopted
+  // base-confidence identity and buffer as EXP (raw * denoise / CoC).
+  // Keeping the identities distinct also prevents the old Sobel-only Gate and
+  // its Volume Closing delta from being reused after the algorithm change.
+  const gateKey = experimentMode === "raw-ratio"
+    ? `${standardGateKey}:exp-raw-ratio-production-preclose-v3`
+    : manualMode === "dominant"
+      ? `${standardGateKey}:manual-dominant-v1`
+      : (await import("./stf-base-confidence")).buildStfBaseConfidenceCacheKey(
+          standardGateKey, plan.subjectArea, mergePlan.weights);
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
     stfGateCache = { key: gateKey, rawRatio: null, ratio: null,
@@ -4967,6 +4978,16 @@ async function mergeStfWithPostprocess(
       source: null, sourceWeightsKey: null,
       mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null, base: null, baseKey: null,
       expanded: null, expandedKey: null };
+  }
+  // Resolve the base before building the manual mask: the shared getter may
+  // replace the global cache when switching back from an unrelated EXP mode.
+  // Manual Dominant deliberately does not require Sobel/CoC or valid F values.
+  const adoptedBaseConfidence = !experimentMode && manualMode !== "dominant"
+    ? await getOrBuildStfBaseConfidence(
+        sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height)
+    : null;
+  if (!stfGateCache || stfGateCache.key !== gateKey) {
+    throw new Error("STF base confidence cache identity changed during Gate preparation.");
   }
   const cache = stfGateCache;
   const rawRatioIdentity = { sessionId, sessionCreatedAt, analysisKey: gateKey, width, height };
@@ -5005,7 +5026,12 @@ async function mergeStfWithPostprocess(
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
-  let rawRatio = cache.rawRatio;
+  let rawRatio = adoptedBaseConfidence ?? cache.rawRatio;
+  // A cache-budget rejection must never silently fall back to the old
+  // Sobel-only production Gate. getOrBuild returned the authoritative buffer.
+  if (!experimentMode && manualMode !== "dominant" && !rawRatio) {
+    throw new Error("STF adopted base confidence is missing for production Gate.");
+  }
   if (manualMode !== "dominant" && !rawRatio &&
       (manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3" || !activeRatio)) {
     // Independent of Subject area, sigmoid and manual strokes. A disk hit
@@ -5037,9 +5063,9 @@ async function mergeStfWithPostprocess(
   if (experimentMode && rawRatio) {
     return finalizeStfBasicGate(rawRatio, width, height, outputColorSpace);
   }
-  // Manual Off uses the stable raw Sobel map, so its 2MP Closing uplift is
-  // independent of Manual strokes/Subject area/Gamma/Graph Cut. Cache only the
-  // uplift, keeping the unclosed rawRatio for a subsequent Manual Gamma Process.
+  // Manual Off closes the unchanged adopted base confidence (or the separate
+  // raw-ratio diagnostic). Cache the 2MP Closing uplift by the corresponding
+  // analysis identity, retaining the unclosed buffer for Manual Gamma edits.
   // Apply both new and restored deltas in the Worker (never on the UI thread).
   const closeUnmodifiedRawRatio = async (values: Float32Array, allowDiskRead: boolean): Promise<Float32Array> => {
     const cachedDelta = allowDiskRead ? await restoreStfVolumeDelta(volumeDeltaIdentity) : null;
@@ -5136,9 +5162,8 @@ async function mergeStfWithPostprocess(
         }
         cacheStfRestoreReferenceSample(restoreReferenceCapture.key, samples.finish());
       }
-      // Production and EXP (raw ratio) share the exact same 16MP/1MP
-      // pre-Volume-Closing pipeline, including P80 dilation, 1.3 ratio,
-      // P50/64 epsilon, logarithm, and P3-P97 normalization.
+      // This original Sobel-only pipeline is retained for EXP (raw ratio).
+      // Production always has adoptedBaseConfidence and never enters here.
       const gateBuffer = algorithm.buildStfPreVolumeClosingRatioInto(
         fineMap, coarseMap, sharpnessSamples, width, height);
       // Always keep the pre-Volume-Closing ratio. This is also required for
@@ -5175,7 +5200,7 @@ async function mergeStfWithPostprocess(
       setProgress("STF applying Volume Closing to Manual gamma...");
       activeRatio = (await p.volumeClose(adjusted, width, height, false)).values;
     }
-    infoTrace?.add("STF sharpness analysis", performance.now() - sharpnessStartedAt, "Merge");
+    infoTrace?.add("STF Gate preparation", performance.now() - sharpnessStartedAt, "Merge");
     const gateStartedAt = performance.now();
     const ratio = activeRatio;
     if (!ratio || ratio.length !== width * height) throw new Error("STF base sharpness gate is missing.");

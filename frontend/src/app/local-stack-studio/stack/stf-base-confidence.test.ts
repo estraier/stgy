@@ -1,0 +1,91 @@
+import {
+  buildStfBaseConfidenceCacheKey,
+  buildStfBaseConfidenceFromEvidence,
+} from "./stf-base-confidence";
+import {
+  buildStfPreVolumeClosingLogRatioInto,
+  deriveStfFiniteMedian,
+  deriveStfMedianSharpnessC,
+  normalizeStfLogRatioBufferInPlace,
+} from "./stf-additional-blur";
+import { buildStfRawOverCoC2Into } from "./stf-coc-rms";
+import { buildStfInverseNoiseCFromLuminanceAt4MP } from "./stf-noise-mask";
+
+function makeEvidence(width = 33, height = 23) {
+  const pixels = width * height;
+  const fine = Float32Array.from({ length: pixels }, (_, i) =>
+    Math.fround(0.05 + (i % 13) * 0.11 + Math.sin(i * 0.17) ** 2 * 0.4));
+  const coarse = Float32Array.from({ length: pixels }, (_, i) =>
+    Math.fround(0.03 + (i % 17) * 0.05 + Math.cos(i * 0.11) ** 2 * 0.3));
+  const coc = Float32Array.from({ length: pixels }, (_, i) =>
+    Math.fround((i % 11) * 0.017 + ((i % 23) === 0 ? 0.25 : 0)));
+  const luminance = Float32Array.from({ length: pixels }, (_, i) =>
+    Math.fround(0.02 + ((i * 7) % 37) / 45 + Math.sin(i * 0.05) ** 2 * 0.07));
+  const coarseSamples = Array.from(coarse.filter((_, i) => i % 4 === 0));
+  return { fine, coarse, coc, luminance, coarseSamples, width, height, subjectArea: 0.3 };
+}
+
+describe("STF adopted base confidence, before Manual/Volume Closing", () => {
+  test("matches the explicitly staged original 4MP denoise / raw-CoC expression exactly", () => {
+    const evidence = makeEvidence();
+    const reference = makeEvidence();
+    const coarseP50 = deriveStfMedianSharpnessC(reference.coarseSamples);
+    const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(
+      reference.luminance, reference.coarse, reference.width, reference.height, coarseP50, reference.subjectArea);
+    const rawLog = buildStfPreVolumeClosingLogRatioInto(
+      reference.fine, reference.coarse, reference.coarseSamples, reference.width, reference.height);
+    const expected = new Float32Array(reference.width * reference.height);
+    buildStfRawOverCoC2Into(rawLog, reference.coc,
+      Math.max(1e-12, deriveStfFiniteMedian(reference.coc) / 32), expected);
+    normalizeStfLogRatioBufferInPlace(expected);
+    for (let i = 0; i < expected.length; i++) expected[i] = Math.fround(expected[i] * denoise[i]);
+
+    const actual = buildStfBaseConfidenceFromEvidence(evidence);
+    expect(Array.from(actual)).toEqual(Array.from(expected));
+    for (const value of actual) {
+      expect(Number.isFinite(value)).toBe(true);
+      expect(value).toBeGreaterThanOrEqual(0);
+      expect(value).toBeLessThanOrEqual(1);
+    }
+  });
+
+  test("uses original coarse sharpness for denoise, not overwritten raw log-ratio", () => {
+    const evidence = makeEvidence();
+    const original = makeEvidence();
+    const coarseP50 = deriveStfMedianSharpnessC(original.coarseSamples);
+    const correctlyOrderedDenoise = buildStfInverseNoiseCFromLuminanceAt4MP(
+      original.luminance, original.coarse, original.width, original.height, coarseP50, original.subjectArea);
+    const output = buildStfBaseConfidenceFromEvidence(evidence);
+    // A post-ratio read of 'coarse' would see overwritten log ratios and not
+    // the original 1MP sharpness. The regression detects accidental reordering.
+    expect(Array.from(evidence.coarse)).not.toEqual(Array.from(original.coarse));
+    const independent = makeEvidence();
+    const rawLog = buildStfPreVolumeClosingLogRatioInto(
+      independent.fine, independent.coarse, independent.coarseSamples, independent.width, independent.height);
+    const quotient = new Float32Array(rawLog.length);
+    buildStfRawOverCoC2Into(rawLog, independent.coc,
+      Math.max(1e-12, deriveStfFiniteMedian(independent.coc) / 32), quotient);
+    normalizeStfLogRatioBufferInPlace(quotient);
+    for (let i = 0; i < output.length; i++) {
+      expect(output[i]).toBe(Math.fround(quotient[i] * correctlyOrderedDenoise[i]));
+    }
+  });
+
+  test("cache identity distinguishes source weights, Subject area and analysis identity", () => {
+    const key = buildStfBaseConfidenceCacheKey("session-analysis", 0.3, Float32Array.of(0.25, 0.75));
+    expect(key).toBe(buildStfBaseConfidenceCacheKey("session-analysis", 0.3, [0.25, 0.75]));
+    expect(key).not.toBe(buildStfBaseConfidenceCacheKey("session-analysis", 0.35, [0.25, 0.75]));
+    expect(key).not.toBe(buildStfBaseConfidenceCacheKey("session-analysis", 0.3, [0.75, 0.25]));
+    expect(key).not.toBe(buildStfBaseConfidenceCacheKey("other-alignment", 0.3, [0.25, 0.75]));
+    expect(() => buildStfBaseConfidenceCacheKey("", 0.3, [1])).toThrow();
+    expect(() => buildStfBaseConfidenceCacheKey("valid", 0.3, [Number.NaN])).toThrow();
+    expect(() => buildStfBaseConfidenceCacheKey("valid", 0, [1])).toThrow();
+  });
+
+  test("validates geometry and does not alias the two independently mutable sharpness buffers", () => {
+    const evidence = makeEvidence();
+    expect(() => buildStfBaseConfidenceFromEvidence({ ...evidence, coarse: evidence.fine })).toThrow();
+    expect(() => buildStfBaseConfidenceFromEvidence({ ...evidence, width: evidence.width + 1 })).toThrow();
+    expect(() => buildStfBaseConfidenceFromEvidence({ ...evidence, subjectArea: 0.99 })).toThrow();
+  });
+});
