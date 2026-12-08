@@ -4031,11 +4031,16 @@ async function alignAndMergeFilesWithOpenCv(
     // No Flow and no source merge for a cache hit, irrespective of Postprocess settings.
     const getStfSource = () => stfSourceKey ? stfSourceCache.get(stfSourceKey, sourceLength) : null;
     const buildStfSource = async () => {
+      const realMergeStartedAt = performance.now();
       const source = await mergeLinearFromWorkerPool(
         canonicalSession.id, reader, alignmentPlan, matrices, mergePlan, width, height,
         restoreReferenceCapture,
       );
+      if (mergePlan.mode === "stf") {
+        infoTrace?.add("STF P5 real Source merge [fresh]", performance.now() - realMergeStartedAt, "Merge");
+      }
       if (needsStfVirtualFrames) {
+        const virtualStartedAt = performance.now();
         await appendStfVirtualSource(source, {
           frameSet: stfFrameSet,
           sessionId: canonicalSession.id,
@@ -4043,7 +4048,9 @@ async function alignAndMergeFilesWithOpenCv(
           alignmentKey: buildStfAlignmentCacheKey(stfAlignedInputs!),
           reader,
           progress: setProgress,
+          onTiming: (stage, ms) => infoTrace?.add(`STF P5 virtual ${stage}`, ms, "Merge"),
         });
+        infoTrace?.add("STF P5 virtual Source total [fresh]", performance.now() - virtualStartedAt, "Merge");
       }
       if (stfSourceKey) stfSourceCache.put(stfSourceKey, source);
       return source;
@@ -4052,6 +4059,9 @@ async function alignAndMergeFilesWithOpenCv(
     if (mergePlan.mode === "stf" && mergePlan.stfPostprocessPlan?.enabled) {
       // Gate-only must never start Flow or construct a full Source.
       let sourceOverride = mergePlan.stfPostprocessPlan.gateOnly ? null : getStfSource();
+      if (!mergePlan.stfPostprocessPlan.gateOnly) {
+        infoTrace?.add(`STF P5 Source cache [${sourceOverride ? "hit" : "miss"}]`, 0, "Merge");
+      }
       // Generated frames must be part of Source before Postprocess.
       if (!sourceOverride && needsStfVirtualFrames && !mergePlan.stfPostprocessPlan.gateOnly) {
         sourceOverride = await buildStfSource();
@@ -4076,6 +4086,7 @@ async function alignAndMergeFilesWithOpenCv(
 
     if (mergePlan.mode === "average" || mergePlan.mode === "stf") {
       const cached = mergePlan.mode === "stf" ? getStfSource() : null;
+      if (mergePlan.mode === "stf") infoTrace?.add(`STF P5 Source cache [${cached ? "hit" : "miss"}]`, 0, "Merge");
       const accumulator = cached || await buildStfSource();
       // STF final rolloff is in-place. Never alter a cached pre-rolloff
       // Source: the next Process must see exactly the original linear merge.
@@ -4733,8 +4744,15 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
 async function getOrBuildStfBaseConfidence(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height,
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null = null,
 ) {
   const modeName = "STF base confidence";
+  const phaseStartedAt = performance.now();
+  // Wall-clock time includes any Worker wait, IndexedDB read and transfers.
+  // These child stages are INCLUDED in Merge; they are not additive to total.
+  const mark = (label: string, start: number) => {
+    infoTrace?.add(`STF P5 ${label}`, performance.now() - start, "Merge");
+  };
   const [algorithm, poolModule, coc, base, noise] = await Promise.all([
     import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-base-confidence"), import("./stf-noise-mask"),
   ]);
@@ -4760,21 +4778,31 @@ async function getOrBuildStfBaseConfidence(
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
   let score = stfGateCache.analysisMap;
-  if (!score) {
-    score = await restoreStfAnalysisMap(identity);
-    if (score) retainStfAnalysisMap(stfGateCache, score);
+  if (score) {
+    mark("base confidence [RAM hit]", phaseStartedAt);
+    return score;
   }
-  if (score) return score;
+  const idbStartedAt = performance.now();
+  score = await restoreStfAnalysisMap(identity);
+  mark(`base confidence IDB lookup [${score ? "hit" : "miss"}]`, idbStartedAt);
+  if (score) {
+    retainStfAnalysisMap(stfGateCache, score);
+    mark("base confidence total [IDB hit]", phaseStartedAt);
+    return score;
+  }
 
   const jobs = buildLinearMergeStripeJobs(width, height);
   const reusable = reusableEvidence;
+  const workerStartedAt = performance.now();
   const pool = await createStfDiagnosticWorkerPool(
     poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
+  mark("base Worker setup", workerStartedAt);
   try {
     if (reusable) {
       // Changing Radial attenuation or Frame generation changes weights, not
       // Sobel/CoC. Only re-read the real frames to obtain the exact newly
       // weighted luminance with the original per-RGB Float32 accumulation.
+      const luminanceStartedAt = performance.now();
       const luminance = new Float32Array(width * height);
       setProgress(`${modeName} sampling newly weighted luminance 0/${jobs.length}...`);
       await pool.sampleWeightedLuminanceStripes(jobs, (job, stripe, completed, total) => {
@@ -4784,25 +4812,34 @@ async function getOrBuildStfBaseConfidence(
         luminance.set(stripe, job.y * width);
         setProgress(`${modeName} sampling newly weighted luminance ${completed}/${total}...`);
       });
+      mark("weighted luminance [evidence hit]", luminanceStartedAt);
+      const denoiseStartedAt = performance.now();
       const denoise = noise.buildStfInverseNoiseCFromCachedCoarseAt4MP(
         luminance, reusable.coarseForNoiseC, width, height, reusable.coarseP50,
         subjectArea, luminance);
+      mark("4MP denoise [evidence hit]", denoiseStartedAt);
+      const modulationStartedAt = performance.now();
       for (let i = 0; i < denoise.length; i++) {
         denoise[i] = Math.fround(reusable.normalizedRawOverCoC[i] * denoise[i]);
       }
       score = denoise;
+      mark("base denoise modulation [evidence hit]", modulationStartedAt);
       retainStfAnalysisMap(stfGateCache, score);
       void persistStfAnalysisMap(identity, score);
+      mark("base confidence total [evidence hit]", phaseStartedAt);
       return score;
     }
 
     if (pool.ready.groupCount !== groups.groupFNumbers.length) {
       throw new Error(`${modeName} F-number groups changed in the Worker.`);
     }
+    const floorsStartedAt = performance.now();
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
     await configureStfDiagnosticBrightnessFloors(
       pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
+    mark("RGB brightness floors [fresh]", floorsStartedAt);
 
+    const baselineStartedAt = performance.now();
     const baselineSamples: number[] = [];
     setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
     await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
@@ -4810,6 +4847,8 @@ async function getOrBuildStfBaseConfidence(
       setProgress(`${modeName} sampling CoC2 baseline ${completed}/${total}...`);
     });
     const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+    mark("CoC baseline + tau [fresh]", baselineStartedAt);
+    const analysisStartedAt = performance.now();
     const coc2Map = new Float32Array(width * height);
     const fineMap = new Float32Array(width * height);
     const coarseMap = new Float32Array(width * height);
@@ -4830,9 +4869,12 @@ async function getOrBuildStfBaseConfidence(
       }
       setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 ${completed}/${total}...`);
     }, "normal", true);
+    mark("16MP/1MP Sobel + CoC + luminance [fresh]", analysisStartedAt);
+    const composeStartedAt = performance.now();
 
     // Record the ORIGINAL 1MP coarse input before the destructive raw-ratio
     // computation. Coarse for noise C is only used at its fixed 4MP grid.
+    const evidenceRetentionStartedAt = performance.now();
     const canRetainEvidence = coc2Map.byteLength +
       Math.min(width * height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS) * Float32Array.BYTES_PER_ELEMENT <=
       STF_GATE_EVIDENCE_MAX_BYTES;
@@ -4843,12 +4885,17 @@ async function getOrBuildStfBaseConfidence(
         ? coarseMap.slice()
         : noise.downsampleStfNoiseCInputs(luminance, 1, coarseMap,
             width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS).coarse;
+    if (canRetainEvidence) {
+      mark("4MP Coarse evidence preparation [fresh]", evidenceRetentionStartedAt);
+    }
     let normalizedRawOverCoC: Float32Array | null = null;
     // The helper generates denoise FIRST from original coarse sharpness,
     // before the raw log-ratio calculation overwrites coarseMap in place.
     score = base.buildStfBaseConfidenceFromEvidence({
       fine: fineMap, coarse: coarseMap, coc: coc2Map, luminance,
       coarseSamples: sharpnessSamples, width, height, subjectArea,
+      ...(infoTrace ? { onTiming: (stage: string, durationMs: number) =>
+        infoTrace.add(`STF P5 ${stage}`, durationMs, "Merge") } : {}),
       ...(canRetainEvidence ? { onNormalizedRawOverCoC: (values: Float32Array) => {
         normalizedRawOverCoC = values.slice();
       } } : {}),
@@ -4860,6 +4907,8 @@ async function getOrBuildStfBaseConfidence(
     }
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
+    mark("4MP denoise + raw/CoC + P3-P97 [fresh]", composeStartedAt);
+    mark("base confidence total [fresh]", phaseStartedAt);
   } finally {
     pool.terminate();
   }
@@ -4875,7 +4924,7 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
 ) {
   const startedAt = performance.now();
   const baseConfidence = await getOrBuildStfBaseConfidence(
-    sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height);
+    sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height, infoTrace);
   infoTrace?.add("STF EXP (raw * denoise / CoC)", performance.now() - startedAt, "Merge");
   return finalizeStfBasicGate(baseConfidence, width, height, outputColorSpace);
 }
@@ -4950,7 +4999,7 @@ async function mergeStfWithPostprocess(
   // Manual Dominant deliberately does not require Sobel/CoC or valid F values.
   const adoptedBaseConfidence = manualMode !== "dominant"
     ? await getOrBuildStfBaseConfidence(
-        sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height)
+        sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height, infoTrace)
     : null;
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     throw new Error("STF base confidence cache identity changed during Gate preparation.");
@@ -4961,6 +5010,7 @@ async function mergeStfWithPostprocess(
     manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version, width, height,
   ]) : null;
   let manualMask = null;
+  const manualMaskStartedAt = performance.now();
   if (manualDependencyKey) {
     if (cache.manualMaskKey !== manualDependencyKey) {
       // Invalidate only downstream masks/gates; preserve expensive base confidence.
@@ -4970,11 +5020,14 @@ async function mergeStfWithPostprocess(
       cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
     }
     manualMask = cache.manualMask;
+    const maskWasCached = Boolean(manualMask);
     if (!manualMask) {
       setProgress("STF preparing Manual gate...");
       manualMask = await buildStfManualGateMaskInWorker(manualInfo.strokes, width, height);
       retainStfManualMask(cache, manualDependencyKey, manualMask);
     }
+    infoTrace?.add(`STF P5 Manual mask [${maskWasCached ? "RAM hit" : "fresh"}]`,
+      performance.now() - manualMaskStartedAt, "Merge");
   }
   // The source depends on STF weights; the adopted base-confidence key does too.
   // A generated-frame sourceOverride is complete and must always win.
@@ -5021,10 +5074,13 @@ async function mergeStfWithPostprocess(
   // for Manual Gamma edits.
   // Apply both new and restored deltas in the Worker (never on the UI thread).
   const closeUnmodifiedBaseConfidence = async (values: Float32Array): Promise<Float32Array> => {
+    const closingStartedAt = performance.now();
     const cachedDelta = await restoreStfVolumeDelta(volumeDeltaIdentity);
     const p = await ensurePool();
     if (cachedDelta) {
-      return p.applyVolumeDelta(values.slice(), width, height, cachedDelta);
+      const result = await p.applyVolumeDelta(values.slice(), width, height, cachedDelta);
+      infoTrace?.add("STF P5 Volume Closing [delta hit]", performance.now() - closingStartedAt, "Merge");
+      return result;
     }
     setProgress("STF applying Volume Closing 2...");
     // The worker transfers only the <=2MP positive difference in addition to
@@ -5033,12 +5089,18 @@ async function mergeStfWithPostprocess(
     if (closed.delta) {
       void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta);
     }
+    infoTrace?.add("STF P5 Volume Closing [fresh]", performance.now() - closingStartedAt, "Merge");
     return closed.values;
   };
   try {
     const sharpnessStartedAt = performance.now();
+    if (manualMode === "off" && activeRatio) {
+      infoTrace?.add("STF P5 Volume Closing [RAM hit]", 0, "Merge");
+    }
     if (manualMode === "dominant") {
+      const dominantStartedAt = performance.now();
       activeRatio = await expandStfManualMaskInWorker(manualMask);
+      infoTrace?.add("STF P5 Manual Dominant", performance.now() - dominantStartedAt, "Merge");
     } else if (manualMode === "off" && !activeRatio) {
       // A cache miss can still reuse the session-owned Volume Closing uplift.
       activeRatio = await closeUnmodifiedBaseConfidence(baseConfidence!);
@@ -5051,11 +5113,15 @@ async function mergeStfWithPostprocess(
     if (manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3") {
       if (!baseConfidence) throw new Error("STF unclosed base confidence is missing for Manual gamma.");
       setProgress("STF applying Manual gamma...");
+      const gammaStartedAt = performance.now();
       const adjusted = await applyStfManualGammaInWorker(baseConfidence, manualMask,
         manualMode === "gamma3" ? 3 : manualMode === "gamma2" ? 2 : 1);
+      infoTrace?.add("STF P5 Manual Gamma", performance.now() - gammaStartedAt, "Merge");
       const p = await ensurePool();
       setProgress("STF applying Volume Closing to Manual gamma...");
+      const manualClosingStartedAt = performance.now();
       activeRatio = (await p.volumeClose(adjusted, width, height, false)).values;
+      infoTrace?.add("STF P5 Volume Closing [Manual fresh]", performance.now() - manualClosingStartedAt, "Merge");
     }
     infoTrace?.add("STF Gate preparation", performance.now() - sharpnessStartedAt, "Merge");
     const gateStartedAt = performance.now();
@@ -5070,25 +5136,34 @@ async function mergeStfWithPostprocess(
     // Keep its small <=32K mask while recomputing only the cheap shaping step.
     const graphMaskKey = JSON.stringify(["stf-graph-cut-mask-v2", gateKey, manualKey, effectiveSubjectArea]);
     let base = cache.shapedGateKey === shapedGateKey ? cache.shapedGate : null;
+    if (base) infoTrace?.add("STF P5 Gate shaping [RAM hit]", 0, "Merge");
     if (!base) {
       let gated = ratio;
       if (plan.areaExponent !== null) {
         if (!cache.graphCutMask || !cache.graphCutMaskInfo || cache.graphCutSubjectArea !== effectiveSubjectArea ||
             cache.graphCutMaskKey !== graphMaskKey) {
+          const graphCutStartedAt = performance.now();
           const p = await ensurePool();
           setProgress("STF computing Graph Cut mask...");
           const graph = await p.graphCut(ratio.slice(), width, height, effectiveSubjectArea);
+          infoTrace?.add("STF P5 Graph Cut max-flow [fresh]", performance.now() - graphCutStartedAt, "Merge");
           cache.graphCutMask = graph.mask;
           cache.graphCutMaskInfo = graph.info;
           cache.graphCutSubjectArea = effectiveSubjectArea;
           cache.graphCutMaskKey = graphMaskKey;
+        } else {
+          infoTrace?.add("STF P5 Graph Cut max-flow [RAM hit]", 0, "Merge");
         }
+        const graphBoostStartedAt = performance.now();
         gated = graphCutModule.applyStfGraphCutBoost(ratio, width, height,
           cache.graphCutMask, cache.graphCutMaskInfo.workingWidth, cache.graphCutMaskInfo.workingHeight, plan.areaExponent);
+        infoTrace?.add("STF P5 Graph Cut boost", performance.now() - graphBoostStartedAt, "Merge");
       }
       if (plan.sigmoid !== 0) {
+        const sigmoidStartedAt = performance.now();
         if (gated === ratio) gated = ratio.slice();
         algorithm.applyStfSigmoidGateInPlace(gated, width, height, effectiveSubjectArea, plan.sigmoid);
+        infoTrace?.add("STF P5 Sigmoid", performance.now() - sigmoidStartedAt, "Merge");
       }
       base = gated;
       // Cache always prioritizes RatioAnalysis and the latest BaseGate.
@@ -5104,7 +5179,9 @@ async function mergeStfWithPostprocess(
       ? algorithm.resolveStfAdditionalBlurRadius(width, height, resolveStfGateExpansionMultiplier(plan)) : 0;
     const blurProtectionGateKey = JSON.stringify([shapedGateKey, blurRadius, 0.5, 0.2, 0.7]);
     let expanded = cache.blurProtectionGateKey === blurProtectionGateKey ? cache.blurProtectionGate : null;
+    if (expanded && plan.blurEnabled) infoTrace?.add("STF P5 Blur Gate expansion [RAM hit]", 0, "Merge");
     if (!expanded && plan.blurEnabled) {
+      const expansionStartedAt = performance.now();
       const p = await ensurePool();
       const expansionHalo = Math.max(1, Math.round(blurRadius * 0.5));
       const completedGate = new Float32Array(width * height);
@@ -5123,6 +5200,7 @@ async function mergeStfWithPostprocess(
           setProgress(`STF expanding protection gate ${completed}/${total}...`);
         });
       expanded = completedGate;
+      infoTrace?.add("STF P5 Blur Gate expansion [fresh]", performance.now() - expansionStartedAt, "Merge");
       cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
       if (cache.shapedGate && canCacheStfBuffer(cache, expanded)) {
         cache.blurProtectionGate = expanded;
@@ -5135,13 +5213,17 @@ async function mergeStfWithPostprocess(
     // replacement alpha used by all Restore variants. Neither needs the STF
     // source merge, virtual frames, or the tone/color reference image.
     if (plan.gateOnly) {
+      const previewStartedAt = performance.now();
       const previewGate = plan.restoreGateOnly
         ? featherStfRestoreGate(base, width, height)
         : expanded;
       if (!previewGate) throw new Error("STF gate preview is missing.");
-      return finalizeStfBasicGate(previewGate, width, height, outputColorSpace);
+      const result = finalizeStfBasicGate(previewGate, width, height, outputColorSpace);
+      infoTrace?.add("STF P5 Gate preview encoding", performance.now() - previewStartedAt, "Merge");
+      return result;
     }
     const blurStartedAt = performance.now();
+    const sourceWasReused = Boolean(sourceOverride || source);
     if (sourceOverride) {
       if (sourceOverride.length !== width * height * 3) {
         throw new Error("STF virtual blur source dimensions are invalid.");
@@ -5151,15 +5233,20 @@ async function mergeStfWithPostprocess(
       source = sourceOverride;
     }
     if (!source) {
+      const sourceStartedAt = performance.now();
       setProgress("STF merging source for postprocess...");
       // Re-merging is much cheaper than Sobel analysis and avoids persisting
       // 240MB of linear RGB for 20MP images just to support option switching.
       source = await mergeLinearFromWorkerPool(sessionId, reader, alignmentPlan, matrices, mergePlan, width, height,
         restoreReferenceCapture);
+      infoTrace?.add("STF P5 real Source merge [fresh]", performance.now() - sourceStartedAt, "Merge");
       if (cache.closedConfidence && canCacheStfBuffer(cache, source)) {
         cache.mergedSource = source;
         cache.mergedSourceWeightsKey = sourceWeightsKey;
       }
+    }
+    if (sourceWasReused) {
+      infoTrace?.add("STF P5 Source already in memory", 0, "Merge");
     }
     // Cache only the untouched STF source. Restore is applied after this
     // point, so switching modes never reuses a previously replaced source.
@@ -5182,7 +5269,9 @@ async function mergeStfWithPostprocess(
       const matchStartedAt = performance.now();
       let realSample = restoreReferenceCapture
         ? stfRestoreReferenceSamples.get(restoreReferenceCapture.key) : null;
+      if (realSample) infoTrace?.add("STF P5 Restore reference sample [RAM hit]", 0, "Merge");
       if (!realSample) {
+        const sampleStartedAt = performance.now();
         // Switching Reference frame can reuse the completed STF source and
         // protection gate. Only the newly selected, tone-matched real frame
         // must be sampled; never force an entire STF merge/Flow regeneration.
@@ -5196,6 +5285,7 @@ async function mergeStfWithPostprocess(
         }
         realSample = samples.finish();
         cacheStfRestoreReferenceSample(restoreReferenceCapture.key, realSample);
+        infoTrace?.add("STF P5 Restore reference sampling [fresh]", performance.now() - sampleStartedAt, "Merge");
       }
       const targetSample = sampleStfRestoreImage(source, width, height);
       const { sampleWidth, sampleHeight } = new StfRestoreAreaSampleAccumulator(width, height);
@@ -5285,12 +5375,17 @@ async function mergeStfWithPostprocess(
           }
         }
       }
+      infoTrace?.add("STF P5 Restore stripes + storage encode", performance.now() - blurStartedAt, "Merge");
+      const finalStartedAt = performance.now();
+      const result = finalizeStoredGamma2Result(stored, width, height, outputColorSpace);
+      infoTrace?.add("STF P5 Restore final output", performance.now() - finalStartedAt, "Merge");
       infoTrace?.add(restorationLabel, performance.now() - blurStartedAt, "Merge");
-      return finalizeStoredGamma2Result(stored, width, height, outputColorSpace);
+      return result;
     }
     const p = await ensurePool();
     const blurred = new Float32Array(source.length);
     setProgress(`STF guarded Gaussian blur 0/${jobs.length}...`);
+    const blurJobsStartedAt = performance.now();
     await p.runBlurJobs(jobs,
       async (job) => {
         const regionY = Math.max(0, job.y - blurRadius);
@@ -5305,8 +5400,12 @@ async function mergeStfWithPostprocess(
         blurred.set(stripe, job.y * width * 3);
         setProgress(`STF guarded Gaussian blur ${completed}/${total}...`);
       });
+    infoTrace?.add("STF P5 Blur stripes (including Restore if enabled)", performance.now() - blurJobsStartedAt, "Merge");
+    const finalStartedAt = performance.now();
+    const result = finalizeStoredResult(blurred, width, height, outputColorSpace, true);
+    infoTrace?.add("STF P5 Blur final output", performance.now() - finalStartedAt, "Merge");
     infoTrace?.add("STF source merge and blur", performance.now() - blurStartedAt, "Merge");
-    return finalizeStoredResult(blurred, width, height, outputColorSpace, true);
+    return result;
   } finally {
     pool?.terminate();
   }

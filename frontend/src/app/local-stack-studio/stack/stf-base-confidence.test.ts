@@ -54,6 +54,23 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     }
   });
 
+  test("optional Phase 5 timing reports individual numerical stages without changing the result", () => {
+    const timed = makeEvidence();
+    const untimed = makeEvidence();
+    const stages: Array<{ name: string; ms: number }> = [];
+    const actual = buildStfBaseConfidenceFromEvidence({ ...timed,
+      onTiming: (name, ms) => stages.push({ name, ms }),
+    });
+    const expected = buildStfBaseConfidenceFromEvidence(untimed);
+    expect(actual).toEqual(expected);
+    expect(stages.map(({ name }) => name)).toEqual([
+      "4MP denoise (noise C)",
+      "raw/CoC + P3-P97 normalization",
+      "base denoise modulation",
+    ]);
+    expect(stages.every(({ ms }) => Number.isFinite(ms) && ms >= 0)).toBe(true);
+  });
+
   test("does not reallocate full-image confidence or denoise buffers", () => {
     const evidence = makeEvidence();
     const originalCoarse = evidence.coarse.slice();

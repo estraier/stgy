@@ -41,6 +41,8 @@ export async function appendStfVirtualSource(
     alignmentKey: string;
     reader: AlignedImageReader;
     progress?: (message: string) => void;
+    /** Optional wall-clock stage timings; includes Flow queue/IDB/worker waits. */
+    onTiming?: (stage: string, durationMs: number) => void;
     // Injectable for deterministic cache/Flow integration tests.
     createFlowClient?: (onProgress?: (message: string) => void) => Pick<StfOpticalFlowClient,
       "generateStripes" | "warpOpeningAverageStripes" | "releaseRetained" | "terminate"> &
@@ -153,6 +155,7 @@ export async function appendStfVirtualSource(
   };
   try {
     for (let pairIndex = 0; pairIndex < pairs.length; pairIndex++) {
+      const pairStartedAt = performance.now();
       const { middleIndex, pairFrames } = pairs[pairIndex];
       const middle = pairFrames[0];
       if (!client) {
@@ -184,7 +187,7 @@ export async function appendStfVirtualSource(
       );
       options.progress?.(`Generating ${pairFrames.length} STF virtual frame(s) for pair ${middle.pairLabel}...`);
       const closingTone = isLastPair && closingOuterFrame ? toneForOuter(closingOuterFrame) : null;
-      await client.generateStripes({
+      const pairPerformance = await client.generateStripes({
         width: reader.width, height: reader.height,
         previousImageId: middle.previousIndex, nextImageId: middle.nextIndex,
         previousGamma2: previous, nextGamma2: next, variant: "mid",
@@ -213,18 +216,39 @@ export async function appendStfVirtualSource(
             reader.width, selectedTone, toneLut(selectedTone));
         }
       }, () => advancePrefetch(pairIndex));
+      // Worker-reported CPU/warp durations are diagnostic breakdowns, not
+      // additive wall time: Flow prefetch may overlap with adjacent pairs.
+      if (pairPerformance) {
+        const prefix = `pair ${pairIndex + 1}/${pairs.length}`;
+        if (Number.isFinite(pairPerformance.flowWallMs)) {
+          options.onTiming?.(`${prefix} Flow worker [${pairPerformance.flowCacheHit ? "cache hit" : "computed"}]`,
+            pairPerformance.flowWallMs);
+        }
+        if (Number.isFinite(pairPerformance.warpMs)) {
+          options.onTiming?.(`${prefix} primary Warp worker`, pairPerformance.warpMs);
+        }
+        if (Number.isFinite(pairPerformance.additionalWarpMs)) {
+          options.onTiming?.(`${prefix} closing Warp worker`, pairPerformance.additionalWarpMs!);
+        }
+        if (Number.isFinite(pairPerformance.stripeAckWaitMs)) {
+          options.onTiming?.(`${prefix} stripe ACK wait (overlap)`, pairPerformance.stripeAckWaitMs!);
+        }
+      }
       imageCache.delete(middle.previousIndex);
       if (prefetchEnabled) advancePrefetch(pairIndex);
+      options.onTiming?.(`pair ${pairIndex + 1}/${pairs.length} Flow + Warp + merge`,
+        performance.now() - pairStartedAt);
     }
 
     if (openingOuterFrames.length > 0) {
       if (!client) throw new Error("STF opening Average Flow has no client.");
       let firstWarp = true;
       for (const outer of openingOuterFrames) {
+        const outerStartedAt = performance.now();
         options.progress?.(`Generating STF Average Flow frame ${outer.pairLabel}...`);
         const source = firstWarp ? await getImage(outer.previousIndex) : undefined;
         const tone = toneForOuter(outer);
-        await client.warpOpeningAverageStripes({
+        const openingPerformance = await client.warpOpeningAverageStripes({
           width: reader.width, height: reader.height,
           sourceImageId: outer.previousIndex, variant: outer.variant,
           variantScale: outer.inverseWarpScale,
@@ -236,8 +260,13 @@ export async function appendStfVirtualSource(
           mergeGeneratedStripe(accumulator, stripe, outer.weight,
             reader.width, tone, toneLut(tone));
         });
+        if (Number.isFinite(openingPerformance?.warpMs)) {
+          options.onTiming?.(`opening frame ${outer.pairLabel} Warp worker`, openingPerformance.warpMs);
+        }
         if (firstWarp) imageCache.delete(outer.previousIndex);
         firstWarp = false;
+        options.onTiming?.(`opening frame ${outer.pairLabel} Warp + merge`,
+          performance.now() - outerStartedAt);
       }
       client.releaseRetained();
     }

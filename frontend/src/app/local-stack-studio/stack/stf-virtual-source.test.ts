@@ -130,7 +130,7 @@ function adaptLegacyClientFactory<T extends object>(factory: () => T) {
   };
 }
 
-function virtualHarness(persist = true) {
+function virtualHarness(persist = true, onTiming?: (stage: string, durationMs: number) => void) {
   const actual = [testPixels(23000), testPixels(25000)];
   const persistedFlowKeys = new Set<string>();
   const stats = computeCanonicalToneStatisticsFromStoredRgb16(actual[0], 2, 2);
@@ -182,6 +182,7 @@ function virtualHarness(persist = true) {
         sessionId: "session-a", sessionCreatedAt: 1_700_000_000_000, alignmentKey: "align-1",
         reader: reader as never,
         createFlowClient: adaptLegacyClientFactory(factory) as never,
+        onTiming,
     });
     return accumulator;
   };
@@ -199,6 +200,22 @@ test("cached Flow skips Farneback across q changes, but still warps and accumula
   expect(h.counts.flowComputations).toBe(1);
   expect(h.counts.generations).toBe(3);
   expect(Array.from(changedQ)).not.toEqual(Array.from(first));
+});
+
+test("virtual Source timings report pair and opening Warp without changing RGB output", async () => {
+  const stages: Array<{ name: string; ms: number }> = [];
+  const timed = virtualHarness(true, (name, ms) => stages.push({ name, ms }));
+  const actual = await timed.run(1, "extrapolation-2");
+  const expected = await virtualHarness(true).run(1, "extrapolation-2");
+  expect(actual).toEqual(expected);
+  expect(stages.map(({ name }) => name)).toEqual([
+    "pair 1/1 Flow + Warp + merge",
+    "opening frame first-ext1 Warp worker",
+    "opening frame first-ext1 Warp + merge",
+    "opening frame first-ext2 Warp worker",
+    "opening frame first-ext2 Warp + merge",
+  ]);
+  expect(stages.every(({ ms }) => Number.isFinite(ms) && ms >= 0)).toBe(true);
 });
 
 test("extension 2 to 6 reuses the same real-pair Flow; all generated RGB16 are transient", async () => {

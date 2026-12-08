@@ -61,6 +61,8 @@ export type StfBaseConfidenceEvidence = {
   /** Called while the normalized raw/CoC score is still unmodified by
    * denoise; the callback must copy it before returning if it retains it. */
   onNormalizedRawOverCoC?: (values: Float32Array) => void;
+  /** Optional wall-clock timing callback. Does not change the numerical path. */
+  onTiming?: (stage: string, durationMs: number) => void;
 };
 
 /** Compute the single authoritative input to subsequent Gate processing:
@@ -90,11 +92,14 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
       coarse !== coc && coarse !== luminance && coc !== luminance)) {
     throw new Error("STF base confidence evidence is invalid.");
   }
+  const denoiseStartedAt = evidence.onTiming ? performance.now() : 0;
   const coarseP50 = deriveStfMedianSharpnessC(coarseSamples);
   // After the 4MP reduction, the original full-resolution luminance is dead.
   // Preserve the original arithmetic, but store the final denoise in its buffer.
   const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(
     luminance, coarse, width, height, coarseP50, subjectArea, luminance);
+  evidence.onTiming?.("4MP denoise (noise C)", performance.now() - denoiseStartedAt);
+  const ratioStartedAt = evidence.onTiming ? performance.now() : 0;
 
   // This routine mutates 'coarse', so nothing below can consult the original
   // coarse sharpness again. The denoise above is already complete.
@@ -107,8 +112,11 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   buildStfRawOverCoC2Into(rawLogRatio, coc, cocEpsilon, confidence);
   normalizeStfLogRatioBufferInPlace(confidence);
   evidence.onNormalizedRawOverCoC?.(confidence);
+  evidence.onTiming?.("raw/CoC + P3-P97 normalization", performance.now() - ratioStartedAt);
+  const modulationStartedAt = evidence.onTiming ? performance.now() : 0;
   for (let i = 0; i < pixels; i++) {
     confidence[i] = Math.fround(confidence[i] * denoise[i]);
   }
+  evidence.onTiming?.("base denoise modulation", performance.now() - modulationStartedAt);
   return confidence;
 }
