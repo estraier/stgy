@@ -3,9 +3,9 @@ import {
   openStackScratchDb, purgeExpiredStackScratchSessions, putStackScratchBuffer,
 } from "./scratch";
 import {
-  evictStfRawRatioSession, expireStfRawRatioPending, persistStfRawRatio,
-  restoreStfRawRatio, stfRawRatioStorageKey, validateStfRawRatio,
-} from "./stf-raw-ratio-cache";
+  evictStfAnalysisMapSession, expireStfAnalysisMapPending, persistStfAnalysisMap,
+  restoreStfAnalysisMap, stfAnalysisMapStorageKey, validateStfAnalysisMap,
+} from "./stf-analysis-cache";
 import {
   evictStfVolumeDeltaSession, expireStfVolumeDeltaPending, persistStfVolumeDelta,
   restoreStfVolumeDelta, stfVolumeDeltaStorageKey, validateStfVolumeDelta,
@@ -202,20 +202,20 @@ test("global expiry removes scratch by parent session creation time, not scratch
 });
 
 
-test("STF raw Sobel ratio survives Process cycles in session-owned IndexedDB", async () => {
+test("STF analysis unit map survives Process cycles in session-owned IndexedDB", async () => {
   const fake = withScratchIndexedDb();
   try {
     const sessionCreatedAt = Date.now();
     const identity = { sessionId: "stf-input-a", sessionCreatedAt,
       analysisKey: "align-and-tone-v1", width: 2, height: 2 };
     const otherKey = { ...identity, analysisKey: "alignment-changed" };
-    expect(stfRawRatioStorageKey(identity)).not.toBe(stfRawRatioStorageKey(otherKey));
-    expect(await restoreStfRawRatio(identity)).toBeNull();
+    expect(stfAnalysisMapStorageKey(identity)).not.toBe(stfAnalysisMapStorageKey(otherKey));
+    expect(await restoreStfAnalysisMap(identity)).toBeNull();
     const values = new Float32Array([0, 0.25, 0.5, 1]);
-    const pending = persistStfRawRatio(identity, values);
+    const pending = persistStfAnalysisMap(identity, values);
     // A second Process waits for the in-flight IndexedDB transaction instead
     // of launching another expensive Sobel pass.
-    expect(await restoreStfRawRatio(identity)).toEqual(values);
+    expect(await restoreStfAnalysisMap(identity)).toEqual(values);
     // The in-flight write provides the validated buffer; no redundant tiles
     // read is needed (the first read above intentionally misses the cache).
     expect(fake.bufferReadCount).toBe(1);
@@ -223,13 +223,13 @@ test("STF raw Sobel ratio survives Process cycles in session-owned IndexedDB", a
     expect(fake.records.size).toBe(1);
     // After the pending entry is released, a new Process must still be able
     // to reopen the committed cache through IndexedDB.
-    expect(await restoreStfRawRatio(identity)).toEqual(values);
-    expect(await restoreStfRawRatio(otherKey)).toBeNull();
+    expect(await restoreStfAnalysisMap(identity)).toEqual(values);
+    expect(await restoreStfAnalysisMap(otherKey)).toBeNull();
     expect(await deleteStackScratchCanonicalSession(identity.sessionId)).toBe(1);
     const readsBeforeDeletedLookup = fake.bufferReadCount;
-    expect(await restoreStfRawRatio(identity)).toBeNull();
+    expect(await restoreStfAnalysisMap(identity)).toBeNull();
     expect(fake.bufferReadCount).toBe(readsBeforeDeletedLookup); // no large read for deleted owner
-    expect(await persistStfRawRatio(identity, values)).toBe(false); // tombstone
+    expect(await persistStfAnalysisMap(identity, values)).toBe(false); // tombstone
   } finally { fake.restore(); }
 });
 
@@ -240,29 +240,29 @@ test("in-flight Sobel buffers are dropped on session deletion without affecting 
     const a = { sessionId: "evicted-a", sessionCreatedAt, analysisKey: "same", width: 2, height: 2 };
     const b = { ...a, sessionId: "untouched-b" };
     const values = new Float32Array([0, 0.25, 0.5, 1]);
-    const first = persistStfRawRatio(a, values);
-    const second = persistStfRawRatio(b, values);
-    evictStfRawRatioSession(a.sessionId); // Invoked synchronously by deleteLssSession
-    expect(await restoreStfRawRatio(a)).toBeNull();
+    const first = persistStfAnalysisMap(a, values);
+    const second = persistStfAnalysisMap(b, values);
+    evictStfAnalysisMapSession(a.sessionId); // Invoked synchronously by deleteLssSession
+    expect(await restoreStfAnalysisMap(a)).toBeNull();
     expect(await first).toBe(true);
     expect(await second).toBe(true);
     await deleteStackScratchCanonicalSession(a.sessionId);
-    expect(await restoreStfRawRatio(a)).toBeNull();
-    expect(await persistStfRawRatio(a, values)).toBe(false);
-    expect(await restoreStfRawRatio(b)).toEqual(values);
-    expireStfRawRatioPending(sessionCreatedAt - 1);
-    expect(await restoreStfRawRatio(b)).toEqual(values);
+    expect(await restoreStfAnalysisMap(a)).toBeNull();
+    expect(await persistStfAnalysisMap(a, values)).toBe(false);
+    expect(await restoreStfAnalysisMap(b)).toEqual(values);
+    expireStfAnalysisMapPending(sessionCreatedAt - 1);
+    expect(await restoreStfAnalysisMap(b)).toEqual(values);
   } finally { fake.restore(); }
 });
 
-test("STF raw Sobel ratio rejects malformed and unnormalized buffers", async () => {
+test("STF analysis unit map rejects malformed and unnormalized buffers", async () => {
   const identity = { sessionId: "stf-a", sessionCreatedAt: Date.now(),
     analysisKey: "same-alignment", width: 2, height: 2 };
-  expect(validateStfRawRatio(new Float32Array([0, 0.25, 0.5, 1]), 2, 2)).toBe(true);
-  expect(validateStfRawRatio(new Float32Array([0, NaN, 0.5, 1]), 2, 2)).toBe(false);
-  expect(validateStfRawRatio(new Float32Array([0, -1, 0.5, 1]), 2, 2)).toBe(false);
-  expect(validateStfRawRatio(new Float32Array([0, 0.25, 0.5]), 2, 2)).toBe(false);
-  expect(await persistStfRawRatio(identity, new Float32Array([0, 0.25, 1.2, 1]))).toBe(false);
+  expect(validateStfAnalysisMap(new Float32Array([0, 0.25, 0.5, 1]), 2, 2)).toBe(true);
+  expect(validateStfAnalysisMap(new Float32Array([0, NaN, 0.5, 1]), 2, 2)).toBe(false);
+  expect(validateStfAnalysisMap(new Float32Array([0, -1, 0.5, 1]), 2, 2)).toBe(false);
+  expect(validateStfAnalysisMap(new Float32Array([0, 0.25, 0.5]), 2, 2)).toBe(false);
+  expect(await persistStfAnalysisMap(identity, new Float32Array([0, 0.25, 1.2, 1]))).toBe(false);
 });
 
 
@@ -275,7 +275,7 @@ test("Volume Closing delta persists only the work grid and reuses pending writes
     const different = { ...identity, analysisKey: "new-Sobel-parameters" };
     const delta = new Float32Array(identity.width * identity.height).fill(0.14);
     expect(stfVolumeDeltaStorageKey(identity)).not.toBe(stfVolumeDeltaStorageKey(different));
-    expect(stfVolumeDeltaStorageKey(identity)).not.toBe(stfRawRatioStorageKey(identity));
+    expect(stfVolumeDeltaStorageKey(identity)).not.toBe(stfAnalysisMapStorageKey(identity));
     expect(await restoreStfVolumeDelta(identity)).toBeNull();
     const pending = persistStfVolumeDelta(identity, delta);
     expect(await restoreStfVolumeDelta(identity)).toEqual(delta);

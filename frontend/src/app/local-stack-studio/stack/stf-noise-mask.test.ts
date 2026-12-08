@@ -6,8 +6,13 @@ import {
   applyStfNoiseMaskSubjectAreaLinearInPlace,
   invertStfNoiseMaskInPlace,
   downsampleStfNoiseCInputs,
+  STF_NOISE_C_FIXED_TARGET_PIXELS,
   buildStfNoiseCFromLinearAt4MP,
+  buildStfNoiseCFromLinearAtTargetPixels,
   buildStfInverseNoiseCFromLuminanceAt4MP,
+  buildStfInverseNoiseCFromLuminanceAtTargetPixels,
+  buildStfInverseNoiseCFromCachedCoarseAt4MP,
+  buildStfInverseNoiseCFromCachedCoarseAtTargetPixels,
   upsampleStfNoiseCUnitMask,
 } from "./stf-noise-mask";
 
@@ -25,36 +30,59 @@ describe("STF noise masks", () => {
     invertStfNoiseMaskInPlace(expected);
     const actual = buildStfInverseNoiseCFromLuminanceAt4MP(luminance, coarse, width, height, 0.4, 0.3);
     expect(Array.from(actual)).toEqual(Array.from(expected));
+    const scratch = luminance.slice();
+    const reused = buildStfInverseNoiseCFromLuminanceAt4MP(
+      scratch, coarse, width, height, 0.4, 0.3, scratch);
+    expect(reused).toBe(scratch);
+    expect(Array.from(reused)).toEqual(Array.from(expected));
+    expect(() => buildStfInverseNoiseCFromLuminanceAt4MP(
+      luminance, coarse, width, height, 0.4, 0.3, coarse)).toThrow();
   });
 
-  test("fixed 4MP noise C interpolates the normalized mask and inverse mask", () => {
-    const width = 2400, height = 2000; // 4.8MP: fixed 4MP requires resize.
-    const pixels = width * height;
+  test("fixed 4MP implementation resamples and enlarges when its pixel budget is exceeded", () => {
+    // Use the exact production implementation with a small test-only pixel budget.
+    // A 4.8MP fixture used to run the same algorithm three times (~8 seconds).
+    expect(STF_NOISE_C_FIXED_TARGET_PIXELS).toBe(4_000_000);
+    const width = 160, height = 120, pixels = width * height, targetPixels = 9_000;
     const luminance = new Float32Array(pixels);
     const coarse = new Float32Array(pixels);
+    const rgb = new Float32Array(pixels * 3);
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const i = y * width + x;
-        luminance[i] = Math.fround((0.25 + 0.3 * ((x % 37) / 37) + 0.2 * ((y % 43) / 43)));
+        const l = Math.fround(0.25 + 0.3 * ((x % 37) / 37) + 0.2 * ((y % 43) / 43));
+        luminance[i] = l;
         coarse[i] = Math.fround(0.1 + 0.3 * ((x + y) % 29) / 29);
+        rgb[3 * i] = rgb[3 * i + 1] = rgb[3 * i + 2] = l;
       }
     }
-    const rgb = new Float32Array(pixels * 3);
-    for (let p = 0, j = 0; p < pixels; p++, j += 3) {
-      rgb[j] = luminance[p];
-      rgb[j + 1] = Math.min(1, luminance[p] * 0.9 + 0.03);
-      rgb[j + 2] = Math.min(1, luminance[p] * 0.8 + 0.07);
-    }
-    const four = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3);
-    expect(four.length).toBe(pixels);
-    for (const i of [0, 1, 77, width + 7, Math.floor(pixels / 2), pixels - 1]) {
-      expect(four[i]).toBeGreaterThanOrEqual(0);
-      expect(four[i]).toBeLessThanOrEqual(1);
-    }
-    const inverse = buildStfInverseNoiseCFromLuminanceAt4MP(luminance, coarse, width, height, 0.2, 0.3);
+    const reduced = downsampleStfNoiseCInputs(luminance, 1, coarse, width, height, targetPixels);
+    expect(reduced.width * reduced.height).toBeLessThanOrEqual(targetPixels);
+    expect(reduced.width).toBeLessThan(width);
+    expect(reduced.height).toBeLessThan(height);
+    const forward = buildStfNoiseCFromLinearAtTargetPixels(
+      rgb, coarse, width, height, 0.2, 0.3, targetPixels);
+    expect(forward.length).toBe(pixels);
+    const scratch = luminance.slice();
+    const inverse = buildStfInverseNoiseCFromLuminanceAtTargetPixels(
+      luminance, coarse, width, height, 0.2, 0.3, targetPixels);
+    const reused = buildStfInverseNoiseCFromLuminanceAtTargetPixels(
+      scratch, coarse, width, height, 0.2, 0.3, targetPixels, scratch);
+    expect(reused).toBe(scratch);
+    let maxComplementError = 0;
     for (let i = 0; i < pixels; i++) {
-      expect(inverse[i]).toBeCloseTo(1 - four[i], 5);
+      if (!(forward[i] >= 0 && forward[i] <= 1)) {
+        throw new Error(`noise C is out of range at pixel ${i}`);
+      }
+      maxComplementError = Math.max(maxComplementError, Math.abs(inverse[i] - (1 - forward[i])));
     }
+    expect(maxComplementError).toBeLessThan(1e-5);
+    expect(Array.from(reused)).toEqual(Array.from(inverse));
+    // The fixed 4MP API still uses the unscaled algorithm for small images.
+    const fixed = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3);
+    const generic = buildStfNoiseCFromLinearAtTargetPixels(
+      rgb, coarse, width, height, 0.2, 0.3, STF_NOISE_C_FIXED_TARGET_PIXELS);
+    expect(Array.from(fixed)).toEqual(Array.from(generic));
   });
 
   test("raw noise C skips Subject area remap and preserves its original 4MP map", () => {
@@ -79,6 +107,9 @@ describe("STF noise masks", () => {
   test("noise C bilinear mask enlargement respects pixel centers and preserves constants", () => {
     const values = Float32Array.from([0, 1, 1, 0]);
     const enlarged = upsampleStfNoiseCUnitMask(values, 2, 2, 4, 4);
+    const reused = new Float32Array(16);
+    expect(upsampleStfNoiseCUnitMask(values, 2, 2, 4, 4, reused)).toBe(reused);
+    expect(Array.from(reused)).toEqual(Array.from(enlarged));
     expect(Array.from(enlarged.subarray(0, 4))).toEqual([0, 0.25, 0.75, 1]);
     expect(enlarged[5]).toBeCloseTo(0.375, 6);
     expect(enlarged[10]).toBeCloseTo(0.375, 6);
@@ -86,6 +117,7 @@ describe("STF noise masks", () => {
     const constant = upsampleStfNoiseCUnitMask(Float32Array.from([0.3]), 1, 1, 5, 5);
     for (const v of constant) expect(v).toBeCloseTo(0.3, 6);
     expect(() => upsampleStfNoiseCUnitMask(values, 2, 2, 1, 4)).toThrow();
+    expect(() => upsampleStfNoiseCUnitMask(values, 2, 2, 4, 4, new Float32Array(15))).toThrow();
   });
 
   test("spatial coherence is high on a straight edge and low on a flat field", () => {
@@ -273,4 +305,95 @@ describe("STF noise masks", () => {
     expect(() => invertStfNoiseMaskInPlace(Float32Array.of(1.1))).toThrow();
   });
 
+});
+
+test("cached 4MP coarse and regenerated luminance reproduce the original inverse noise C", () => {
+  const width = 89, height = 71, count = width * height, subjectArea = 0.35;
+  const coarse = Float32Array.from({length: count}, (_, i) => 0.03 + (i % 31) / 40);
+  const luminance = Float32Array.from({length: count}, (_, i) => 0.08 + ((i * 17) % 91) / 120);
+  const p50 = 0.3;
+  const expected = buildStfInverseNoiseCFromLuminanceAt4MP(
+    luminance.slice(), coarse.slice(), width, height, p50, subjectArea);
+  const actual = buildStfInverseNoiseCFromCachedCoarseAt4MP(
+    luminance.slice(), coarse.slice(), width, height, p50, subjectArea);
+  expect(Array.from(actual)).toEqual(Array.from(expected));
+});
+
+test("cached coarse on a reduced grid reproduces exactly the original noise C", () => {
+  // Exercise the >targetPixels branch without allocating and processing 4MP maps twice.
+  const width = 159, height = 125, count = width * height;
+  const targetPixels = 9_000, subjectArea = 0.3;
+  const coarse = Float32Array.from({ length: count }, (_, i) =>
+    Math.fround(0.12 + ((i * 3) % 97) / 240));
+  const luminance = Float32Array.from({ length: count }, (_, i) =>
+    Math.fround(0.05 + ((i * 13) % 121) / 180));
+  const coarseP50 = 0.24;
+  const expected = buildStfInverseNoiseCFromLuminanceAtTargetPixels(
+    luminance, coarse, width, height, coarseP50, subjectArea, targetPixels);
+  const reduced = downsampleStfNoiseCInputs(luminance, 1, coarse, width, height, targetPixels);
+  expect(reduced.coarse.length).toBeLessThan(count);
+  const actual = buildStfInverseNoiseCFromCachedCoarseAtTargetPixels(
+    luminance, reduced.coarse, width, height, coarseP50, subjectArea, targetPixels);
+  expect(Array.from(actual)).toEqual(Array.from(expected));
+  // The production 4MP wrapper must still reproduce the full-grid result below 4MP.
+  const fixed = buildStfInverseNoiseCFromCachedCoarseAt4MP(
+    luminance, coarse, width, height, coarseP50, subjectArea);
+  const fixedOriginal = buildStfInverseNoiseCFromLuminanceAt4MP(
+    luminance, coarse, width, height, coarseP50, subjectArea);
+  expect(Array.from(fixed)).toEqual(Array.from(fixedOriginal));
+});
+
+// Optional full-scale regression: the same calculation at the literal fixed 4MP
+// threshold is slow (~10 seconds and hundreds of MB) and is not needed on every
+// Jest invocation. Run with STF_NOISE_C_FULL_RES_TESTS=1 for release validation.
+const fullResolutionTest = process.env.STF_NOISE_C_FULL_RES_TESTS === "1" ? test : test.skip;
+
+fullResolutionTest("fixed 4MP noise C interpolates the normalized mask and inverse mask", () => {
+  const width = 2400, height = 2000; // 4.8MP: fixed 4MP requires resize.
+  const pixels = width * height;
+  const luminance = new Float32Array(pixels);
+  const coarse = new Float32Array(pixels);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      luminance[i] = Math.fround((0.25 + 0.3 * ((x % 37) / 37) + 0.2 * ((y % 43) / 43)));
+      coarse[i] = Math.fround(0.1 + 0.3 * ((x + y) % 29) / 29);
+    }
+  }
+  const rgb = new Float32Array(pixels * 3);
+  for (let p = 0, j = 0; p < pixels; p++, j += 3) {
+    rgb[j] = luminance[p];
+    rgb[j + 1] = Math.min(1, luminance[p] * 0.9 + 0.03);
+    rgb[j + 2] = Math.min(1, luminance[p] * 0.8 + 0.07);
+  }
+  const four = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3);
+  expect(four.length).toBe(pixels);
+  for (const i of [0, 1, 77, width + 7, Math.floor(pixels / 2), pixels - 1]) {
+    expect(four[i]).toBeGreaterThanOrEqual(0);
+    expect(four[i]).toBeLessThanOrEqual(1);
+  }
+  const reusableLuma = luminance.slice();
+  const inverse = buildStfInverseNoiseCFromLuminanceAt4MP(luminance, coarse, width, height, 0.2, 0.3);
+  const reused = buildStfInverseNoiseCFromLuminanceAt4MP(
+    reusableLuma, coarse, width, height, 0.2, 0.3, reusableLuma);
+  expect(reused).toBe(reusableLuma);
+  for (let i = 0; i < pixels; i++) {
+    expect(inverse[i]).toBeCloseTo(1 - four[i], 5);
+    expect(reused[i]).toBe(inverse[i]);
+  }
+});
+
+fullResolutionTest("cached coarse above 4MP reproduces exactly the original reduced-luminance noise C", () => {
+  const width = 2001, height = 2000, count = width * height, subjectArea = 0.3;
+  const coarse = Float32Array.from({ length: count }, (_, i) =>
+    Math.fround(0.12 + ((i * 3) % 97) / 240));
+  const luminance = Float32Array.from({ length: count }, (_, i) =>
+    Math.fround(0.05 + ((i * 13) % 121) / 180));
+  const coarseP50 = 0.24;
+  const expected = buildStfInverseNoiseCFromLuminanceAt4MP(
+    luminance, coarse, width, height, coarseP50, subjectArea);
+  const reduced = downsampleStfNoiseCInputs(luminance, 1, coarse, width, height, 4_000_000);
+  const actual = buildStfInverseNoiseCFromCachedCoarseAt4MP(
+    luminance, reduced.coarse, width, height, coarseP50, subjectArea);
+  expect(Array.from(actual)).toEqual(Array.from(expected));
 });

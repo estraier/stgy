@@ -21,9 +21,9 @@ jest.mock("./stf-flow-cache", () => ({
   purgeExpiredStfFlowSessions: (cutoff: number) => mockFlowCleanup(cutoff),
   deleteStfFlowSession: (id: string) => mockFlowDelete(id),
 }));
-jest.mock("./stf-raw-ratio-cache", () => ({
-  evictStfRawRatioSession: (id: string) => mockSobelEvict(id),
-  expireStfRawRatioPending: (cutoff: number) => mockSobelExpire(cutoff),
+jest.mock("./stf-analysis-cache", () => ({
+  evictStfAnalysisMapSession: (id: string) => mockSobelEvict(id),
+  expireStfAnalysisMapPending: (cutoff: number) => mockSobelExpire(cutoff),
 }));
 jest.mock("./stf-volume-delta-cache", () => ({
   evictStfVolumeDeltaSession: (id: string) => mockDeltaEvict(id),

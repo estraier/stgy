@@ -28,7 +28,8 @@ import {
   clampStackScaledLog,
 } from "./postprocess";
 import { cleanupLssTemporaryCacheOnNewSession, deleteLssSession } from "./cache-cleanup";
-import { persistStfRawRatio, restoreStfRawRatio } from "./stf-raw-ratio-cache";
+import { persistStfAnalysisMap, restoreStfAnalysisMap } from "./stf-analysis-cache";
+import { StfGateEvidenceCache, STF_GATE_EVIDENCE_MAX_BYTES } from "./stf-gate-evidence-cache";
 import { persistStfVolumeDelta, restoreStfVolumeDelta } from "./stf-volume-delta-cache";
 import {
   createStackScratchSessionId as createMedianScratchSessionId,
@@ -541,6 +542,7 @@ async function finishPendingOldSessionDeletion() {
 }
 // Keep only one complete STF Source, separate from the real-only Sobel/Gate.
 const stfSourceCache = new StfSourceCache();
+const stfGateEvidenceCache = new StfGateEvidenceCache();
 // Tone-matched, aligned reference-frame RGB samples. Keys include the selected
 // frame, image/alignment/tone, but not STF weights or frame-generation mode.
 // Each sample is <=0.75 MiB and is cleared with its canonical session.
@@ -557,6 +559,7 @@ function cacheStfRestoreReferenceSample(key: string, pixels: Float32Array): void
 }
 function resetStfProcessCaches() {
   stfSourceCache.clear();
+  stfGateEvidenceCache.clear();
   stfRestoreReferenceSamples.clear();
 }
 let currentPreviewColorSpace = "srgb";
@@ -4217,15 +4220,15 @@ async function mergeLinearFromWorkerPool(
 }
 
 
-// Only the current canonical/alignment/merge combination may reuse the gate.
+// Only the current canonical/alignment/merge combination may reuse a derived gate.
 // Full-resolution float images are kept only under a strict cache memory budget.
 const STF_GATE_CACHE_MAX_BYTES = 192 * 1024 * 1024;
 let stfGateCache = null;
 function resetStfGateCache() { stfGateCache = null; }
 function stfGateCacheBytes(cache) {
   const buffers = new Set();
-  for (const value of [cache?.rawRatio, cache?.ratio, cache?.manualMask,
-    cache?.source, cache?.base, cache?.expanded, cache?.mask]) {
+  for (const value of [cache?.analysisMap, cache?.closedConfidence, cache?.manualMask,
+    cache?.mergedSource, cache?.shapedGate, cache?.blurProtectionGate, cache?.graphCutMask]) {
     if (value?.buffer) buffers.add(value.buffer);
   }
   let bytes = 0;
@@ -4233,40 +4236,46 @@ function stfGateCacheBytes(cache) {
   return bytes;
 }
 function canCacheStfBuffer(cache, buffer) {
-  return cache && buffer && stfGateCacheBytes(cache) + buffer.byteLength <= STF_GATE_CACHE_MAX_BYTES;
+  if (!cache || !buffer?.buffer) return false;
+  // A postprocessed Gate sometimes aliases its already-cached ratio buffer.
+  // Counting the same ArrayBuffer twice would reject an otherwise free cache
+  // entry, forcing needless Graph Cut / Sigmoid / expansion work on the next run.
+  const buffers = [cache.analysisMap, cache.closedConfidence, cache.manualMask, cache.mergedSource,
+    cache.shapedGate, cache.blurProtectionGate, cache.graphCutMask];
+  const alreadyOwned = buffers.some((value) => value?.buffer === buffer.buffer);
+  return stfGateCacheBytes(cache) + (alreadyOwned ? 0 : buffer.buffer.byteLength) <= STF_GATE_CACHE_MAX_BYTES;
 }
 
-// Sobel is the most expensive gate stage. Admit its normalized, unclosed map
-// ahead of all derived masks/gates, which can always be regenerated from it.
-// In particular, manual edits and Subject area changes must not evict Sobel.
-function retainStfRawRatio(cache, values) {
+// Prioritize the session-owned diagnostic/base confidence map over derived masks.
+// Manual edits and Sigmoid changes must not evict the underlying analysis.
+function retainStfAnalysisMap(cache, values) {
   if (!cache || !values || values.byteLength > STF_GATE_CACHE_MAX_BYTES) return false;
-  if (cache.rawRatio === values) return true;
+  if (cache.analysisMap === values) return true;
   if (!canCacheStfBuffer(cache, values)) {
-    cache.source = null; cache.sourceWeightsKey = null;
-    cache.expanded = null; cache.expandedKey = null;
-    cache.base = null; cache.baseKey = null;
-    cache.mask = null; cache.maskKey = null; cache.maskInfo = null;
+    cache.mergedSource = null; cache.mergedSourceWeightsKey = null;
+    cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
+    cache.shapedGate = null; cache.shapedGateKey = null;
+    cache.graphCutMask = null; cache.graphCutMaskKey = null; cache.graphCutMaskInfo = null;
     // Retain the compact, unchanged Manual mask alongside the costly Sobel ratio.
     if (!canCacheStfBuffer(cache, values)) { cache.manualMask = null; cache.manualMaskKey = null; }
-    cache.ratio = null;
+    cache.closedConfidence = null;
   }
   if (!canCacheStfBuffer(cache, values)) return false;
-  cache.rawRatio = values;
+  cache.analysisMap = values;
   return true;
 }
 
-// Preserve the inexpensive, session-specific Uint8 manual mask over derived
-// gates/source. Raw Sobel is always higher priority than either representation.
+// Preserve the session-specific Uint8 manual mask over derived gates/source.
+// The retained analysis map has higher retention priority.
 function retainStfManualMask(cache, key, mask) {
   if (!cache || !(mask instanceof Uint8Array)) return false;
   if (!canCacheStfBuffer(cache, mask)) {
-    cache.source = null; cache.sourceWeightsKey = null;
-    cache.expanded = null; cache.expandedKey = null;
-    cache.base = null; cache.baseKey = null;
-    cache.mask = null; cache.maskKey = null; cache.maskInfo = null;
+    cache.mergedSource = null; cache.mergedSourceWeightsKey = null;
+    cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
+    cache.shapedGate = null; cache.shapedGateKey = null;
+    cache.graphCutMask = null; cache.graphCutMaskKey = null; cache.graphCutMaskInfo = null;
   }
-  if (!canCacheStfBuffer(cache, mask)) cache.ratio = null;
+  if (!canCacheStfBuffer(cache, mask)) cache.closedConfidence = null;
   if (!canCacheStfBuffer(cache, mask)) return false;
   cache.manualMask = mask;
   cache.manualMaskKey = key;
@@ -4289,7 +4298,49 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-exp-cleanup-sharpness-20261208-v1";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gate-evidence-luminance-only-20261209-v1";
+
+/** Centralize the identical Worker configuration used by all EXP analyses and
+ * adopted base confidence. Gate shaping uses a separate lazy pool because
+ * Manual Dominant must also work without valid image F-numbers. */
+async function createStfDiagnosticWorkerPool(
+  poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers,
+) {
+  const hardwareConcurrency = typeof navigator === "object"
+    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
+  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
+  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
+  return poolModule.StfAdditionalBlurWorkerPool.create({
+    jobCount: jobs.length,
+    config: {
+      sessionId,
+      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
+        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
+      matrices,
+      gains: new Float32Array(mergePlan.gains),
+      scaledLogs: new Float32Array(mergePlan.scaledLogs),
+      weights: new Float32Array(mergePlan.weights),
+      fNumbers,
+    },
+    workerUrl, hardwareConcurrency,
+  });
+}
+
+/** One RGB brightness sample pass configures both Sobel scales identically
+ * for all EXP and production evidence consumers. */
+async function configureStfDiagnosticBrightnessFloors(
+  pool, algorithm, jobs, sampleGrid, imageCount, modeName,
+) {
+  const brightnessSamples = Array.from({ length: imageCount },
+    () => [[], [], []] as [number[], number[], number[]]);
+  setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
+  await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+    algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
+    setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
+  });
+  const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
+  await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+}
 /** Four raw Sobel diagnostics at the exact production 16MP / binned 1MP scales.
  * Naive = RGB-weighted RMS before any luminance adjustment; adjusted = the
  * established per-channel luminance correction and RGB RMS. Neither is a
@@ -4319,51 +4370,28 @@ async function renderStfSharpnessDiagnostic(
   const diagnosticKey = `${normalKey}:sharpness-rgb-rms-${variant}-v1`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
-      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
-      base: null, baseKey: null, expanded: null, expandedKey: null };
+    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
+      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
+      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
+      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.rawRatio;
+  let score = stfGateCache.analysisMap;
   if (!score) {
-    score = await restoreStfRawRatio(identity);
-    if (score) retainStfRawRatio(stfGateCache, score);
+    score = await restoreStfAnalysisMap(identity);
+    if (score) retainStfAnalysisMap(stfGateCache, score);
   }
   if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
 
   const jobs = buildLinearMergeStripeJobs(width, height);
-  const hardwareConcurrency = typeof navigator === "object"
-    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
-  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
-  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
-    jobCount: jobs.length,
-    config: {
-      sessionId,
-      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
-        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
-      matrices,
-      gains: new Float32Array(mergePlan.gains),
-      scaledLogs: new Float32Array(mergePlan.scaledLogs),
-      weights: new Float32Array(mergePlan.weights),
-      fNumbers,
-    },
-    workerUrl, hardwareConcurrency,
-  });
+  const pool = await createStfDiagnosticWorkerPool(
+    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
   try {
     // The naive path does not use the floors, but the same configured real
     // frames and group weights must be used for both diagnostic variants.
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    const brightnessSamples = Array.from({ length: inputInfos.length },
-      () => [[], [], []] as [number[], number[], number[]]);
-    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
-    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
-      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
-    });
-    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
-    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    await configureStfDiagnosticBrightnessFloors(
+      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
     score = new Float32Array(width * height);
     setProgress(`${modeName} analyzing RGB Sobel 0/${jobs.length}...`);
     await pool.runSharpnessExpJobs(jobs, variant, (job, values, completed, total) => {
@@ -4373,8 +4401,8 @@ async function renderStfSharpnessDiagnostic(
     });
     // No previous display normalization was applied to the raw sharpness.
     algorithm.normalizeStfLogRatioBufferInPlace(score);
-    retainStfRawRatio(stfGateCache, score);
-    void persistStfRawRatio(identity, score);
+    retainStfAnalysisMap(stfGateCache, score);
+    void persistStfAnalysisMap(identity, score);
   } finally {
     pool.terminate();
   }
@@ -4405,49 +4433,26 @@ async function renderStfNoiseDiagnostic(
   const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp-v1:${variant === "denoise" ? subjectArea : "raw"}:${sourceWeightsKey}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
-      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
-      base: null, baseKey: null, expanded: null, expandedKey: null };
+    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
+      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
+      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
+      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.rawRatio;
+  let score = stfGateCache.analysisMap;
   if (!score) {
-    score = await restoreStfRawRatio(identity);
-    if (score) retainStfRawRatio(stfGateCache, score);
+    score = await restoreStfAnalysisMap(identity);
+    if (score) retainStfAnalysisMap(stfGateCache, score);
   }
   if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
 
   const jobs = buildLinearMergeStripeJobs(width, height);
-  const hardwareConcurrency = typeof navigator === "object"
-    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
-  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
-  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
-    jobCount: jobs.length,
-    config: {
-      sessionId,
-      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
-        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
-      matrices,
-      gains: new Float32Array(mergePlan.gains),
-      scaledLogs: new Float32Array(mergePlan.scaledLogs),
-      weights: new Float32Array(mergePlan.weights),
-      fNumbers,
-    },
-    workerUrl, hardwareConcurrency,
-  });
+  const pool = await createStfDiagnosticWorkerPool(
+    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
   try {
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    const brightnessSamples = Array.from({ length: inputInfos.length },
-      () => [[], [], []] as [number[], number[], number[]]);
-    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
-    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
-      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
-    });
-    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
-    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    await configureStfDiagnosticBrightnessFloors(
+      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
     const coarseMap = new Float32Array(width * height);
     const source = new Float32Array(width * height * 3);
     const sharpnessSamples: number[] = [];
@@ -4472,8 +4477,8 @@ async function renderStfNoiseDiagnostic(
     } else {
       algorithm.normalizeStfLogRatioBufferInPlace(score); // Raw, previously unmapped C
     }
-    retainStfRawRatio(stfGateCache, score);
-    void persistStfRawRatio(identity, score);
+    retainStfAnalysisMap(stfGateCache, score);
+    void persistStfAnalysisMap(identity, score);
   } finally {
     pool.terminate();
   }
@@ -4500,52 +4505,29 @@ async function renderStfCoCRmsDiagnostic(
   const diagnosticKey = `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v2`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
-      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
-      base: null, baseKey: null, expanded: null, expandedKey: null };
+    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
+      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
+      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
+      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.rawRatio;
+  let score = stfGateCache.analysisMap;
   if (!score) {
-    score = await restoreStfRawRatio(identity);
-    if (score) retainStfRawRatio(stfGateCache, score);
+    score = await restoreStfAnalysisMap(identity);
+    if (score) retainStfAnalysisMap(stfGateCache, score);
   }
   if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
 
   const jobs = buildLinearMergeStripeJobs(width, height);
-  const hardwareConcurrency = typeof navigator === "object"
-    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
-  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
-  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
-    jobCount: jobs.length,
-    config: {
-      sessionId,
-      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
-        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
-      matrices,
-      gains: new Float32Array(mergePlan.gains),
-      scaledLogs: new Float32Array(mergePlan.scaledLogs),
-      weights: new Float32Array(mergePlan.weights),
-      fNumbers,
-    },
-    workerUrl, hardwareConcurrency,
-  });
+  const pool = await createStfDiagnosticWorkerPool(
+    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
   try {
     if (pool.ready.groupCount !== groups.groupFNumbers.length) {
       throw new Error(`${modeName} F-number groups changed in the Worker.`);
     }
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    const brightnessSamples = Array.from({ length: inputInfos.length },
-      () => [[], [], []] as [number[], number[], number[]]);
-    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
-    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
-      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
-    });
-    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
-    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    await configureStfDiagnosticBrightnessFloors(
+      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
     const baselineSamples: number[] = [];
     setProgress(`${modeName} sampling maximum-F Sobel 0/${jobs.length}...`);
     await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
@@ -4563,8 +4545,8 @@ async function renderStfCoCRmsDiagnostic(
     // EXP CoC/CoC2 use one P3-P97 mapping on the complete RMS map,
     // immediately before caching and visualizing it.
     algorithm.normalizeStfLogRatioBufferInPlace(score);
-    retainStfRawRatio(stfGateCache, score);
-    void persistStfRawRatio(identity, score);
+    retainStfAnalysisMap(stfGateCache, score);
+    void persistStfAnalysisMap(identity, score);
   } finally {
     pool.terminate();
   }
@@ -4591,52 +4573,29 @@ async function renderStfRawOverCoC2Diagnostic(
   const diagnosticKey = `${normalKey}:exp-raw-over-coc2-one-p3p97-v2`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
-      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
-      base: null, baseKey: null, expanded: null, expandedKey: null };
+    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
+      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
+      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
+      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.rawRatio;
+  let score = stfGateCache.analysisMap;
   if (!score) {
-    score = await restoreStfRawRatio(identity);
-    if (score) retainStfRawRatio(stfGateCache, score);
+    score = await restoreStfAnalysisMap(identity);
+    if (score) retainStfAnalysisMap(stfGateCache, score);
   }
   if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
 
   const jobs = buildLinearMergeStripeJobs(width, height);
-  const hardwareConcurrency = typeof navigator === "object"
-    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
-  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
-  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
-    jobCount: jobs.length,
-    config: {
-      sessionId,
-      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
-        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
-      matrices,
-      gains: new Float32Array(mergePlan.gains),
-      scaledLogs: new Float32Array(mergePlan.scaledLogs),
-      weights: new Float32Array(mergePlan.weights),
-      fNumbers,
-    },
-    workerUrl, hardwareConcurrency,
-  });
+  const pool = await createStfDiagnosticWorkerPool(
+    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
   try {
     if (pool.ready.groupCount !== groups.groupFNumbers.length) {
       throw new Error(`${modeName} F-number groups changed in the Worker.`);
     }
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    const brightnessSamples = Array.from({ length: inputInfos.length },
-      () => [[], [], []] as [number[], number[], number[]]);
-    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
-    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
-      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
-    });
-    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
-    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    await configureStfDiagnosticBrightnessFloors(
+      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
 
     const baselineSamples: number[] = [];
     setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
@@ -4670,8 +4629,8 @@ async function renderStfRawOverCoC2Diagnostic(
     coc.buildStfRawOverCoC2Into(rawLogRatio, coc2Map, epsilon, score);
     // The only P3-P97 mapping is applied to the fully composed ratio.
     algorithm.normalizeStfLogRatioBufferInPlace(score);
-    retainStfRawRatio(stfGateCache, score);
-    void persistStfRawRatio(identity, score);
+    retainStfAnalysisMap(stfGateCache, score);
+    void persistStfAnalysisMap(identity, score);
   } finally {
     pool.terminate();
   }
@@ -4681,12 +4640,14 @@ async function renderStfRawOverCoC2Diagnostic(
 
 /** Product of the production pre-Volume-Closing raw ratio and the adopted
  * 4MP denoise factor. Unlike raw/CoC, this has no CoC baseline pass. */
-async function renderStfRawDenoiseDiagnostic(
+async function renderStfRawRatioOrDenoiseDiagnostic(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height, outputColorSpace,
+  variant: "raw-ratio" | "raw-denoise",
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
-  const modeName = "EXP (raw * denoise)";
+  const needsDenoise = variant === "raw-denoise";
+  const modeName = needsDenoise ? "EXP (raw * denoise)" : "EXP (raw ratio)";
   const startedAt = performance.now();
   const [algorithm, poolModule, noise] = await Promise.all([
     import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-noise-mask"),
@@ -4698,82 +4659,65 @@ async function renderStfRawDenoiseDiagnostic(
   });
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-v1:${subjectArea}:${sourceWeightsKey}`;
+  const diagnosticKey = needsDenoise
+    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-v1:${subjectArea}:${sourceWeightsKey}`
+    : `${normalKey}:exp-raw-ratio-preclose-v4`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
-      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
-      base: null, baseKey: null, expanded: null, expandedKey: null };
+    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
+      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
+      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
+      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.rawRatio;
+  let score = stfGateCache.analysisMap;
   if (!score) {
-    score = await restoreStfRawRatio(identity);
-    if (score) retainStfRawRatio(stfGateCache, score);
+    score = await restoreStfAnalysisMap(identity);
+    if (score) retainStfAnalysisMap(stfGateCache, score);
   }
   if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
 
   const jobs = buildLinearMergeStripeJobs(width, height);
-  const hardwareConcurrency = typeof navigator === "object"
-    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
-  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
-  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
-    jobCount: jobs.length,
-    config: {
-      sessionId,
-      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
-        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
-      matrices,
-      gains: new Float32Array(mergePlan.gains),
-      scaledLogs: new Float32Array(mergePlan.scaledLogs),
-      weights: new Float32Array(mergePlan.weights),
-      fNumbers,
-    },
-    workerUrl, hardwareConcurrency,
-  });
+  const pool = await createStfDiagnosticWorkerPool(
+    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
   try {
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    const brightnessSamples = Array.from({ length: inputInfos.length },
-      () => [[], [], []] as [number[], number[], number[]]);
-    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
-    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
-      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
-    });
-    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
-    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    await configureStfDiagnosticBrightnessFloors(
+      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
     const fineMap = new Float32Array(width * height);
     const coarseMap = new Float32Array(width * height);
-    const luminance = new Float32Array(width * height);
+    const luminance = needsDenoise ? new Float32Array(width * height) : null;
     const sharpnessSamples: number[] = [];
-    setProgress(`${modeName} analyzing raw and noise C 0/${jobs.length}...`);
+    setProgress(`${modeName} analyzing sharpness 0/${jobs.length}...`);
     await pool.runAnalysisJobs(jobs, false, (job, result, completed, total) => {
       const pixels = width * job.height;
       if (result.fine.length !== pixels || result.coarse.length !== pixels ||
-          !result.luminance || result.luminance.length !== pixels) {
+          (needsDenoise && (!result.luminance || result.luminance.length !== pixels))) {
         throw new Error(`${modeName} analysis geometry is invalid.`);
       }
       fineMap.set(result.fine, job.y * width);
       coarseMap.set(result.coarse, job.y * width);
-      luminance.set(result.luminance, job.y * width);
+      if (luminance) luminance.set(result.luminance, job.y * width);
       for (let index = 0; index < result.coarseSamples.length; index++) {
         sharpnessSamples.push(result.coarseSamples[index]);
       }
-      setProgress(`${modeName} analyzing raw and noise C ${completed}/${total}...`);
-    }, "normal", true);
-    // Obtain noise C from the original 1MP coarse sharpness. Building the
-    // production raw ratio mutates coarseMap in-place, so extract denoise first.
-    const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
-    const inverseNoiseC = noise.buildStfInverseNoiseCFromLuminanceAt4MP(
-      luminance, coarseMap, width, height, coarseP50, subjectArea);
+      setProgress(`${modeName} analyzing sharpness ${completed}/${total}...`);
+    }, "normal", needsDenoise);
+    // The raw ratio mutates the 1MP coarse buffer. Build noise C from its
+    // original values BEFORE raw-ratio generation, and only for the composite.
+    const inverseNoiseC = needsDenoise
+      ? noise.buildStfInverseNoiseCFromLuminanceAt4MP(
+          luminance!, coarseMap, width, height,
+          algorithm.deriveStfMedianSharpnessC(sharpnessSamples), subjectArea)
+      : null;
     score = algorithm.buildStfPreVolumeClosingRatioInto(fineMap, coarseMap, sharpnessSamples, width, height);
-    for (let i = 0; i < score.length; i++) score[i] = Math.fround(score[i] * inverseNoiseC[i]);
-    // This new product has not previously had a P3-P97 output mapping.
-    algorithm.normalizeStfLogRatioBufferInPlace(score);
-    retainStfRawRatio(stfGateCache, score);
-    void persistStfRawRatio(identity, score);
+    if (inverseNoiseC) {
+      for (let i = 0; i < score.length; i++) score[i] = Math.fround(score[i] * inverseNoiseC[i]);
+      // raw * denoise has its own final P3-P97 mapping; raw ratio is already mapped.
+      algorithm.normalizeStfLogRatioBufferInPlace(score);
+    }
+    retainStfAnalysisMap(stfGateCache, score);
+    void persistStfAnalysisMap(identity, score);
   } finally {
     pool.terminate();
   }
@@ -4782,7 +4726,7 @@ async function renderStfRawDenoiseDiagnostic(
 }
 
 /** Obtain the authoritative, unclosed STF base-confidence map. EXP displays
- * it directly; Phase 2 will hand this *same* map to Manual/Closing/Graph Cut.
+ * it directly; the production Gate passes the same map to Manual/Closing/Graph Cut.
  * Cached identity includes source weights and Subject area, and is deliberately
  * independent of the selected EXP/production consumer.
  */
@@ -4791,8 +4735,8 @@ async function getOrBuildStfBaseConfidence(
   width, height,
 ) {
   const modeName = "STF base confidence";
-  const [algorithm, poolModule, coc, base] = await Promise.all([
-    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-base-confidence"),
+  const [algorithm, poolModule, coc, base, noise] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-base-confidence"), import("./stf-noise-mask"),
   ]);
   const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
   const groups = algorithm.buildStfApertureGroups(fNumbers);
@@ -4802,54 +4746,62 @@ async function getOrBuildStfBaseConfidence(
   });
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const diagnosticKey = base.buildStfBaseConfidenceCacheKey(normalKey, subjectArea, mergePlan.weights);
+  const evidenceKey = base.buildStfGateEvidenceCacheKey(normalKey);
+  const reusableEvidence = stfGateEvidenceCache.get(evidenceKey, width, height);
+  // Never pin a different alignment/session's large evidence while a new
+  // full Sobel/CoC analysis may allocate its working buffers.
+  if (!reusableEvidence) stfGateEvidenceCache.clear();
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
-      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
-      base: null, baseKey: null, expanded: null, expandedKey: null };
+    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
+      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
+      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
+      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.rawRatio;
+  let score = stfGateCache.analysisMap;
   if (!score) {
-    score = await restoreStfRawRatio(identity);
-    if (score) retainStfRawRatio(stfGateCache, score);
+    score = await restoreStfAnalysisMap(identity);
+    if (score) retainStfAnalysisMap(stfGateCache, score);
   }
   if (score) return score;
 
   const jobs = buildLinearMergeStripeJobs(width, height);
-  const hardwareConcurrency = typeof navigator === "object"
-    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
-  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
-  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
-    jobCount: jobs.length,
-    config: {
-      sessionId,
-      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
-        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
-      matrices,
-      gains: new Float32Array(mergePlan.gains),
-      scaledLogs: new Float32Array(mergePlan.scaledLogs),
-      weights: new Float32Array(mergePlan.weights),
-      fNumbers,
-    },
-    workerUrl, hardwareConcurrency,
-  });
+  const reusable = reusableEvidence;
+  const pool = await createStfDiagnosticWorkerPool(
+    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
   try {
+    if (reusable) {
+      // Changing Radial attenuation or Frame generation changes weights, not
+      // Sobel/CoC. Only re-read the real frames to obtain the exact newly
+      // weighted luminance with the original per-RGB Float32 accumulation.
+      const luminance = new Float32Array(width * height);
+      setProgress(`${modeName} sampling newly weighted luminance 0/${jobs.length}...`);
+      await pool.sampleWeightedLuminanceStripes(jobs, (job, stripe, completed, total) => {
+        if (stripe.length !== width * job.height) {
+          throw new Error("STF cached evidence luminance stripe geometry is invalid.");
+        }
+        luminance.set(stripe, job.y * width);
+        setProgress(`${modeName} sampling newly weighted luminance ${completed}/${total}...`);
+      });
+      const denoise = noise.buildStfInverseNoiseCFromCachedCoarseAt4MP(
+        luminance, reusable.coarseForNoiseC, width, height, reusable.coarseP50,
+        subjectArea, luminance);
+      for (let i = 0; i < denoise.length; i++) {
+        denoise[i] = Math.fround(reusable.normalizedRawOverCoC[i] * denoise[i]);
+      }
+      score = denoise;
+      retainStfAnalysisMap(stfGateCache, score);
+      void persistStfAnalysisMap(identity, score);
+      return score;
+    }
+
     if (pool.ready.groupCount !== groups.groupFNumbers.length) {
       throw new Error(`${modeName} F-number groups changed in the Worker.`);
     }
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    const brightnessSamples = Array.from({ length: inputInfos.length },
-      () => [[], [], []] as [number[], number[], number[]]);
-    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
-    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
-      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
-    });
-    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
-    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    await configureStfDiagnosticBrightnessFloors(
+      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
 
     const baselineSamples: number[] = [];
     setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
@@ -4879,14 +4831,35 @@ async function getOrBuildStfBaseConfidence(
       setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 ${completed}/${total}...`);
     }, "normal", true);
 
+    // Record the ORIGINAL 1MP coarse input before the destructive raw-ratio
+    // computation. Coarse for noise C is only used at its fixed 4MP grid.
+    const canRetainEvidence = coc2Map.byteLength +
+      Math.min(width * height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS) * Float32Array.BYTES_PER_ELEMENT <=
+      STF_GATE_EVIDENCE_MAX_BYTES;
+    const coarseP50 = canRetainEvidence
+      ? algorithm.deriveStfMedianSharpnessC(sharpnessSamples) : 0;
+    const reducedCoarse = !canRetainEvidence ? null
+      : width * height <= noise.STF_NOISE_C_FIXED_TARGET_PIXELS
+        ? coarseMap.slice()
+        : noise.downsampleStfNoiseCInputs(luminance, 1, coarseMap,
+            width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS).coarse;
+    let normalizedRawOverCoC: Float32Array | null = null;
     // The helper generates denoise FIRST from original coarse sharpness,
     // before the raw log-ratio calculation overwrites coarseMap in place.
     score = base.buildStfBaseConfidenceFromEvidence({
       fine: fineMap, coarse: coarseMap, coc: coc2Map, luminance,
       coarseSamples: sharpnessSamples, width, height, subjectArea,
+      ...(canRetainEvidence ? { onNormalizedRawOverCoC: (values: Float32Array) => {
+        normalizedRawOverCoC = values.slice();
+      } } : {}),
     });
-    retainStfRawRatio(stfGateCache, score);
-    void persistStfRawRatio(identity, score);
+    if (normalizedRawOverCoC && reducedCoarse) {
+      stfGateEvidenceCache.retain(evidenceKey, {
+        normalizedRawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
+      });
+    }
+    retainStfAnalysisMap(stfGateCache, score);
+    void persistStfAnalysisMap(identity, score);
   } finally {
     pool.terminate();
   }
@@ -4928,9 +4901,9 @@ async function mergeStfWithPostprocess(
     return renderStfNoiseDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height, outputColorSpace, plan.experimentMode, infoTrace);
   }
-  if (plan.experimentMode === "raw-denoise") {
-    return renderStfRawDenoiseDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
-      inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
+  if (plan.experimentMode === "raw-ratio" || plan.experimentMode === "raw-denoise") {
+    return renderStfRawRatioOrDenoiseDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
+      inputInfos, mergePlan, width, height, outputColorSpace, plan.experimentMode, infoTrace);
   }
   if (plan.experimentMode === "naive-fine" || plan.experimentMode === "adjusted-fine" ||
       plan.experimentMode === "naive-coarse" || plan.experimentMode === "adjusted-coarse") {
@@ -4953,36 +4926,29 @@ async function mergeStfWithPostprocess(
     import("./stf-additional-blur-pool"),
     plan.areaExponent === null ? Promise.resolve(null) : import("./stf-graph-cut"),
   ]);
-  // Only real-image pixels and their tone matching determine the Sobel gate.
-  // STF radial attenuation and generated frame count must not invalidate it.
-  const experimentMode = plan.experimentMode;
+  // Only real-image pixels and their tone matching determine the underlying
+  // analysis. Every production mode except Manual Dominant uses exactly the
+  // same base-confidence identity as EXP (raw * denoise / CoC).
   const standardGateKey = algorithm.buildStfRealGateCacheKey({
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  // EXP (raw ratio) remains a separate diagnostic of the pre-Closing Sobel
-  // ratio. All production gates except Manual Dominant use the SAME adopted
-  // base-confidence identity and buffer as EXP (raw * denoise / CoC).
-  // Keeping the identities distinct also prevents the old Sobel-only Gate and
-  // its Volume Closing delta from being reused after the algorithm change.
-  const gateKey = experimentMode === "raw-ratio"
-    ? `${standardGateKey}:exp-raw-ratio-production-preclose-v3`
-    : manualMode === "dominant"
-      ? `${standardGateKey}:manual-dominant-v1`
-      : (await import("./stf-base-confidence")).buildStfBaseConfidenceCacheKey(
-          standardGateKey, plan.subjectArea, mergePlan.weights);
+  const gateKey = manualMode === "dominant"
+    ? `${standardGateKey}:manual-dominant-v1`
+    : (await import("./stf-base-confidence")).buildStfBaseConfidenceCacheKey(
+        standardGateKey, plan.subjectArea, mergePlan.weights);
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
-    stfGateCache = { key: gateKey, rawRatio: null, ratio: null,
+    stfGateCache = { key: gateKey, analysisMap: null, closedConfidence: null,
       manualMask: null, manualMaskKey: null,
-      source: null, sourceWeightsKey: null,
-      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null, base: null, baseKey: null,
-      expanded: null, expandedKey: null };
+      mergedSource: null, mergedSourceWeightsKey: null,
+      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null, shapedGate: null, shapedGateKey: null,
+      blurProtectionGate: null, blurProtectionGateKey: null };
   }
   // Resolve the base before building the manual mask: the shared getter may
   // replace the global cache when switching back from an unrelated EXP mode.
   // Manual Dominant deliberately does not require Sobel/CoC or valid F values.
-  const adoptedBaseConfidence = !experimentMode && manualMode !== "dominant"
+  const adoptedBaseConfidence = manualMode !== "dominant"
     ? await getOrBuildStfBaseConfidence(
         sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height)
     : null;
@@ -4990,19 +4956,18 @@ async function mergeStfWithPostprocess(
     throw new Error("STF base confidence cache identity changed during Gate preparation.");
   }
   const cache = stfGateCache;
-  const rawRatioIdentity = { sessionId, sessionCreatedAt, analysisKey: gateKey, width, height };
-  const volumeDeltaIdentity = rawRatioIdentity;
+  const volumeDeltaIdentity = { sessionId, sessionCreatedAt, analysisKey: gateKey, width, height };
   const manualDependencyKey = manualInfo ? JSON.stringify([
     manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version, width, height,
   ]) : null;
   let manualMask = null;
   if (manualDependencyKey) {
     if (cache.manualMaskKey !== manualDependencyKey) {
-      // Invalidate only downstream masks/gates; preserve costly real-frame Sobel.
+      // Invalidate only downstream masks/gates; preserve expensive base confidence.
       cache.manualMask = null; cache.manualMaskKey = null;
-      cache.mask = null; cache.maskKey = null; cache.maskInfo = null;
-      cache.base = null; cache.baseKey = null;
-      cache.expanded = null; cache.expandedKey = null;
+      cache.graphCutMask = null; cache.graphCutMaskKey = null; cache.graphCutMaskInfo = null;
+      cache.shapedGate = null; cache.shapedGateKey = null;
+      cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
     }
     manualMask = cache.manualMask;
     if (!manualMask) {
@@ -5011,12 +4976,12 @@ async function mergeStfWithPostprocess(
       retainStfManualMask(cache, manualDependencyKey, manualMask);
     }
   }
-  // Unlike the Sobel gate, the real-image source explicitly depends on STF weights.
+  // The source depends on STF weights; the adopted base-confidence key does too.
   // A generated-frame sourceOverride is complete and must always win.
   const sourceWeightsKey = JSON.stringify(Array.from(mergePlan.weights));
-  if (cache.source && cache.sourceWeightsKey !== sourceWeightsKey) {
-    cache.source = null;
-    cache.sourceWeightsKey = null;
+  if (cache.mergedSource && cache.mergedSourceWeightsKey !== sourceWeightsKey) {
+    cache.mergedSource = null;
+    cache.mergedSourceWeightsKey = null;
   }
   const jobs = buildLinearMergeStripeJobs(width, height);
   const hardwareConcurrency = typeof navigator === "object"
@@ -5025,19 +4990,10 @@ async function mergeStfWithPostprocess(
   workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
   let pool = null;
   let source = null;
-  let activeRatio = cache.ratio;
-  let rawRatio = adoptedBaseConfidence ?? cache.rawRatio;
-  // A cache-budget rejection must never silently fall back to the old
-  // Sobel-only production Gate. getOrBuild returned the authoritative buffer.
-  if (!experimentMode && manualMode !== "dominant" && !rawRatio) {
+  let activeRatio = cache.closedConfidence;
+  const baseConfidence = adoptedBaseConfidence;
+  if (manualMode !== "dominant" && !baseConfidence) {
     throw new Error("STF adopted base confidence is missing for production Gate.");
-  }
-  if (manualMode !== "dominant" && !rawRatio &&
-      (manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3" || !activeRatio)) {
-    // Independent of Subject area, sigmoid and manual strokes. A disk hit
-    // skips RGB sampling, all Sobel workers and the ratio normalization.
-    rawRatio = await restoreStfRawRatio(rawRatioIdentity);
-    if (rawRatio) retainStfRawRatio(cache, rawRatio);
   }
   const ensurePool = async () => {
     if (pool) return pool;
@@ -5060,22 +5016,19 @@ async function mergeStfWithPostprocess(
     });
     return pool;
   };
-  if (experimentMode && rawRatio) {
-    return finalizeStfBasicGate(rawRatio, width, height, outputColorSpace);
-  }
-  // Manual Off closes the unchanged adopted base confidence (or the separate
-  // raw-ratio diagnostic). Cache the 2MP Closing uplift by the corresponding
-  // analysis identity, retaining the unclosed buffer for Manual Gamma edits.
+  // Manual Off closes the unchanged adopted base confidence. Cache the 2MP
+  // Closing uplift by its analysis identity, retaining the unclosed buffer
+  // for Manual Gamma edits.
   // Apply both new and restored deltas in the Worker (never on the UI thread).
-  const closeUnmodifiedRawRatio = async (values: Float32Array, allowDiskRead: boolean): Promise<Float32Array> => {
-    const cachedDelta = allowDiskRead ? await restoreStfVolumeDelta(volumeDeltaIdentity) : null;
+  const closeUnmodifiedBaseConfidence = async (values: Float32Array): Promise<Float32Array> => {
+    const cachedDelta = await restoreStfVolumeDelta(volumeDeltaIdentity);
     const p = await ensurePool();
     if (cachedDelta) {
       return p.applyVolumeDelta(values.slice(), width, height, cachedDelta);
     }
     setProgress("STF applying Volume Closing 2...");
     // The worker transfers only the <=2MP positive difference in addition to
-    // the ordinary closed map. Keep rawRatio itself untransferred and reusable.
+    // the ordinary closed map. Keep base confidence untransferred and reusable.
     const closed = await p.volumeClose(values.slice(), width, height, true);
     if (closed.delta) {
       void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta);
@@ -5086,115 +5039,19 @@ async function mergeStfWithPostprocess(
     const sharpnessStartedAt = performance.now();
     if (manualMode === "dominant") {
       activeRatio = await expandStfManualMaskInWorker(manualMask);
-    } else if (manualMode === "off" && !activeRatio && rawRatio) {
-      activeRatio = await closeUnmodifiedRawRatio(rawRatio, true);
-      if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
-    } else if (((manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3") && !rawRatio) ||
-        (manualMode === "off" && !activeRatio)) {
-      const p = await ensurePool();
-      const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-      // Gate normalization uses independent P50/divisor floors at each Sobel scale,
-      // measured from the same real-image RGB brightness samples.
-      const brightnessSamples = Array.from({ length: inputInfos.length },
-        () => [[], [], []] as [number[], number[], number[]]);
-      setProgress(`STF sampling RGB brightness 0/${jobs.length}...`);
-      await p.sampleBrightnessStripes(jobs, sampleGrid, (_job, samples, completed, total) => {
-        algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, samples);
-        setProgress(`STF sampling RGB brightness ${completed}/${total}...`);
-      });
-      // Both fixed floors use the same RGB P50. Calculate it once instead of
-      // sorting the entire sample set twice.
-      const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
-      await p.configureRelativeChannelFloors(fineFloors, coarseFloors);
-
-      const groupCount = p.ready.groupCount;
-      // Virtual frames, when present, are already included in sourceOverride.
-      const includeSource = !sourceOverride && !plan.gateOnly;
-      const sharpnessSamples: number[] = [];
-      const fineMap = new Float32Array(width * height);
-      const coarseMap = new Float32Array(width * height);
-      const sampleParts = restoreReferenceCapture && !stfRestoreReferenceSamples.has(restoreReferenceCapture.key)
-        ? new Array(jobs.length).fill(null) : null;
-      if (includeSource) source = new Float32Array(width * height * 3);
-      // Sum per-stripe Worker CPU times (can exceed wall time with 4 Workers).
-      const analysisTimings = { readMs: 0, fineComputeMs: 0, fineCopyMs: 0,
-        coarseMs: 0, accumulateMs: 0, aggregateMs: 0, totalMs: 0, wasmCalls: 0, jsCalls: 0 };
-      const analysisStartedAt = performance.now();
-      const analysisLabel = "Sobel";
-      setProgress(`STF analyzing ${analysisLabel} sharpness 0/${jobs.length}...`);
-      await p.runAnalysisJobs(jobs, includeSource, async (job, result, completed, total) => {
-        const pixels = width * job.height;
-        if (result.linear.length !== (includeSource ? pixels * 3 : 0) ||
-            result.fine.length !== pixels || result.coarse.length !== pixels ||
-            result.groupCount !== groupCount) {
-          throw new Error("STF Additional blur Worker returned invalid analysis geometry.");
-        }
-        if (source) source.set(result.linear, job.y * width * 3);
-        if (sampleParts) {
-          if (!result.referenceSample) throw new Error("STF Restore Sobel stripe has no reference sample.");
-          sampleParts[job.index] = result.referenceSample;
-        }
-        fineMap.set(result.fine, job.y * width);
-        coarseMap.set(result.coarse, job.y * width);
-        for (let index = 0; index < result.coarseSamples.length; index++) {
-          sharpnessSamples.push(result.coarseSamples[index]);
-        }
-        if (result.timings) for (const metric of Object.keys(analysisTimings)) {
-          analysisTimings[metric] += result.timings[metric] || 0;
-        }
-        setProgress(`STF analyzing ${analysisLabel} sharpness ${completed}/${total}...`);
-      }, "normal");
-      // Wall and summed Worker CPU times are separately labeled in the trace;
-      // no noisy console output is emitted during normal Process.
-      if (infoTrace) {
-        infoTrace.add(`STF ${analysisLabel} analysis wall`, performance.now() - analysisStartedAt, "STF sharpness analysis");
-        infoTrace.add(`STF ${analysisLabel} Fine compute Worker-CPU sum`, analysisTimings.fineComputeMs, "STF sharpness analysis");
-        infoTrace.add(`STF ${analysisLabel} Fine WASM copying Worker-CPU sum`, analysisTimings.fineCopyMs, "STF sharpness analysis");
-        infoTrace.add(`STF ${analysisLabel} Coarse Worker-CPU sum`, analysisTimings.coarseMs, "STF sharpness analysis");
-        infoTrace.add(`STF ${analysisLabel} Fine group accumulation Worker-CPU sum`, analysisTimings.accumulateMs, "STF sharpness analysis");
-        infoTrace.add(`STF ${analysisLabel} aggregation Worker-CPU sum`, analysisTimings.aggregateMs, "STF sharpness analysis");
-      }
-      if (sampleParts && restoreReferenceCapture) {
-        const samples = new StfRestoreAreaSampleAccumulator(width, height);
-        for (const part of sampleParts) {
-          if (!part) throw new Error("STF Restore Sobel sample stripes are incomplete.");
-          samples.add(part);
-        }
-        cacheStfRestoreReferenceSample(restoreReferenceCapture.key, samples.finish());
-      }
-      // This original Sobel-only pipeline is retained for EXP (raw ratio).
-      // Production always has adoptedBaseConfidence and never enters here.
-      const gateBuffer = algorithm.buildStfPreVolumeClosingRatioInto(
-        fineMap, coarseMap, sharpnessSamples, width, height);
-      // Always keep the pre-Volume-Closing ratio. This is also required for
-      // a later Edit -> Gamma run after the user's first Process was Off.
-      rawRatio = gateBuffer;
-      retainStfRawRatio(cache, rawRatio);
-      // Save to the canonical-session-owned IndexedDB scratch store without
-      // blocking Process. Reads await an unfinished write for this exact key.
-      void persistStfRawRatio(rawRatioIdentity, rawRatio);
-      if (experimentMode === "raw-ratio") {
-        return finalizeStfBasicGate(rawRatio, width, height, outputColorSpace);
-      }
-      if (manualMode === "off") {
-        // Newly computed Sobel has no matching delta; do not incur an IDB miss.
-        activeRatio = await closeUnmodifiedRawRatio(rawRatio, false);
-        if (canCacheStfBuffer(cache, activeRatio)) cache.ratio = activeRatio;
-      }
-      if (source && cache.ratio && canCacheStfBuffer(cache, source)) {
-        cache.source = source;
-        cache.sourceWeightsKey = sourceWeightsKey;
-      }
-    } else {
-      if (!plan.gateOnly && !sourceOverride && cache.sourceWeightsKey === sourceWeightsKey && cache.source) {
-        source = cache.source;
-      }
+    } else if (manualMode === "off" && !activeRatio) {
+      // A cache miss can still reuse the session-owned Volume Closing uplift.
+      activeRatio = await closeUnmodifiedBaseConfidence(baseConfidence!);
+      if (canCacheStfBuffer(cache, activeRatio)) cache.closedConfidence = activeRatio;
+    }
+    if (!plan.gateOnly && !sourceOverride && cache.mergedSourceWeightsKey === sourceWeightsKey && cache.mergedSource) {
+      source = cache.mergedSource;
     }
 
     if (manualMode === "gamma" || manualMode === "gamma2" || manualMode === "gamma3") {
-      if (!rawRatio) throw new Error("STF unclosed ratio is missing for Manual gamma.");
+      if (!baseConfidence) throw new Error("STF unclosed base confidence is missing for Manual gamma.");
       setProgress("STF applying Manual gamma...");
-      const adjusted = await applyStfManualGammaInWorker(rawRatio, manualMask,
+      const adjusted = await applyStfManualGammaInWorker(baseConfidence, manualMask,
         manualMode === "gamma3" ? 3 : manualMode === "gamma2" ? 2 : 1);
       const p = await ensurePool();
       setProgress("STF applying Volume Closing to Manual gamma...");
@@ -5203,26 +5060,31 @@ async function mergeStfWithPostprocess(
     infoTrace?.add("STF Gate preparation", performance.now() - sharpnessStartedAt, "Merge");
     const gateStartedAt = performance.now();
     const ratio = activeRatio;
-    if (!ratio || ratio.length !== width * height) throw new Error("STF base sharpness gate is missing.");
+    if (!ratio || ratio.length !== width * height) throw new Error("STF post-Closing protection gate is missing.");
     const effectiveSubjectArea = plan.effectiveSubjectArea;
     const manualKey = manualMode === "off" ? null :
       [manualMode, manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version];
-    const baseKey = JSON.stringify([effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
-    let base = cache.baseKey === baseKey ? cache.base : null;
+    const shapedGateKey = JSON.stringify([effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
+    // The max-flow graph depends on the post-Closing confidence and target
+    // subject area, NOT on the subsequent Area-guard exponent or Sigmoid.
+    // Keep its small <=32K mask while recomputing only the cheap shaping step.
+    const graphMaskKey = JSON.stringify(["stf-graph-cut-mask-v2", gateKey, manualKey, effectiveSubjectArea]);
+    let base = cache.shapedGateKey === shapedGateKey ? cache.shapedGate : null;
     if (!base) {
       let gated = ratio;
       if (plan.areaExponent !== null) {
-        if (!cache.mask || cache.maskSubjectArea !== effectiveSubjectArea || cache.maskKey !== baseKey) {
+        if (!cache.graphCutMask || !cache.graphCutMaskInfo || cache.graphCutSubjectArea !== effectiveSubjectArea ||
+            cache.graphCutMaskKey !== graphMaskKey) {
           const p = await ensurePool();
           setProgress("STF computing Graph Cut mask...");
           const graph = await p.graphCut(ratio.slice(), width, height, effectiveSubjectArea);
-          cache.mask = graph.mask;
-          cache.maskInfo = graph.info;
-          cache.maskSubjectArea = effectiveSubjectArea;
-          cache.maskKey = baseKey;
+          cache.graphCutMask = graph.mask;
+          cache.graphCutMaskInfo = graph.info;
+          cache.graphCutSubjectArea = effectiveSubjectArea;
+          cache.graphCutMaskKey = graphMaskKey;
         }
         gated = graphCutModule.applyStfGraphCutBoost(ratio, width, height,
-          cache.mask, cache.maskInfo.workingWidth, cache.maskInfo.workingHeight, plan.areaExponent);
+          cache.graphCutMask, cache.graphCutMaskInfo.workingWidth, cache.graphCutMaskInfo.workingHeight, plan.areaExponent);
       }
       if (plan.sigmoid !== 0) {
         if (gated === ratio) gated = ratio.slice();
@@ -5230,18 +5092,18 @@ async function mergeStfWithPostprocess(
       }
       base = gated;
       // Cache always prioritizes RatioAnalysis and the latest BaseGate.
-      cache.base = null; cache.baseKey = null;
-      cache.expanded = null; cache.expandedKey = null;
-      if ((cache.ratio || cache.rawRatio || manualMode === "dominant") &&
+      cache.shapedGate = null; cache.shapedGateKey = null;
+      cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
+      if ((cache.closedConfidence || cache.analysisMap || manualMode === "dominant") &&
           (base === ratio || canCacheStfBuffer(cache, base))) {
-        cache.base = base;
-        cache.baseKey = baseKey;
+        cache.shapedGate = base;
+        cache.shapedGateKey = shapedGateKey;
       }
     }
     const blurRadius = plan.blurEnabled
       ? algorithm.resolveStfAdditionalBlurRadius(width, height, resolveStfGateExpansionMultiplier(plan)) : 0;
-    const expandedKey = JSON.stringify([baseKey, blurRadius, 0.5, 0.2, 0.7]);
-    let expanded = cache.expandedKey === expandedKey ? cache.expanded : null;
+    const blurProtectionGateKey = JSON.stringify([shapedGateKey, blurRadius, 0.5, 0.2, 0.7]);
+    let expanded = cache.blurProtectionGateKey === blurProtectionGateKey ? cache.blurProtectionGate : null;
     if (!expanded && plan.blurEnabled) {
       const p = await ensurePool();
       const expansionHalo = Math.max(1, Math.round(blurRadius * 0.5));
@@ -5261,10 +5123,10 @@ async function mergeStfWithPostprocess(
           setProgress(`STF expanding protection gate ${completed}/${total}...`);
         });
       expanded = completedGate;
-      cache.expanded = null; cache.expandedKey = null;
-      if (cache.base && canCacheStfBuffer(cache, expanded)) {
-        cache.expanded = expanded;
-        cache.expandedKey = expandedKey;
+      cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
+      if (cache.shapedGate && canCacheStfBuffer(cache, expanded)) {
+        cache.blurProtectionGate = expanded;
+        cache.blurProtectionGateKey = blurProtectionGateKey;
       }
     }
     infoTrace?.add("STF protection gate", performance.now() - gateStartedAt, "Merge");
@@ -5294,9 +5156,9 @@ async function mergeStfWithPostprocess(
       // 240MB of linear RGB for 20MP images just to support option switching.
       source = await mergeLinearFromWorkerPool(sessionId, reader, alignmentPlan, matrices, mergePlan, width, height,
         restoreReferenceCapture);
-      if (cache.ratio && canCacheStfBuffer(cache, source)) {
-        cache.source = source;
-        cache.sourceWeightsKey = sourceWeightsKey;
+      if (cache.closedConfidence && canCacheStfBuffer(cache, source)) {
+        cache.mergedSource = source;
+        cache.mergedSourceWeightsKey = sourceWeightsKey;
       }
     }
     // Cache only the untouched STF source. Restore is applied after this

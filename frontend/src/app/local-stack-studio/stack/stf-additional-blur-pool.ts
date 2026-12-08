@@ -57,6 +57,10 @@ export class StfAdditionalBlurWorkerPool {
     analysisMode: "normal", includeLuminance = false) {
     return this.runJobs(jobs, (client, job) => client.analyzeRawCoC2Stripe(job, includeSource, analysisMode, tau, includeLuminance), onComplete);
   }
+  sampleWeightedLuminanceStripes(jobs: readonly LinearMergeStripeJob[],
+    onComplete: (job: LinearMergeStripeJob, luminance: Float32Array, completed: number, total: number) => void | Promise<void>) {
+    return this.runJobs(jobs, (client, job) => client.sampleWeightedLuminanceStripe(job), onComplete);
+  }
   sampleCoCRmsBaselineStripes(jobs: readonly LinearMergeStripeJob[], grid: StfSampleGrid,
     onComplete: (job: LinearMergeStripeJob, values: Float32Array, completed: number, total: number) => void | Promise<void>) {
     return this.runJobs(jobs, (client, job) => client.sampleCoCRmsBaselineStripe(job, grid), onComplete);

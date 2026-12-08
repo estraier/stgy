@@ -10,6 +10,25 @@ import {
 
 const floors: [number, number, number] = [0.01, 0.02, 0.03];
 
+/** Exact Float32 comparisons without thousands of per-pixel Jest matchers. */
+function assertFloat32RegionEqual(
+  actual: Float32Array, actualOffset: number,
+  expected: Float32Array, expectedOffset: number,
+  length: number,
+): void {
+  if (actualOffset < 0 || expectedOffset < 0 || length < 0 ||
+      actualOffset + length > actual.length || expectedOffset + length > expected.length) {
+    throw new Error("Invalid Float32 comparison region.");
+  }
+  for (let i = 0; i < length; i++) {
+    const a = actual[actualOffset + i];
+    const b = expected[expectedOffset + i];
+    if (!Object.is(a, b)) {
+      throw new Error(`Coarse Sobel mismatch at offset ${i}: actual=${a}, expected=${b}`);
+    }
+  }
+}
+
 function testImage(width: number, height: number): Float32Array {
   const out = new Float32Array(width * height * 3);
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -74,9 +93,7 @@ describe("STF production full-information area-binned 1MP Sobel", () => {
       const output = new Float32Array((regionEnd - regionY) * width);
       buildStfAreaBinnedCoarseSharpnessInto(region, width, height, regionY, targetPixels, output, floors);
       const from = (y - regionY) * width;
-      for (let i = 0; i < coreHeight * width; i++) {
-        expect(output[from + i]).toBe(expected[y * width + i]);
-      }
+      assertFloat32RegionEqual(output, from, expected, y * width, coreHeight * width);
     }
   });
 

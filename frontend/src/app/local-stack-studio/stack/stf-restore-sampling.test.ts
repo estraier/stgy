@@ -91,6 +91,23 @@ function makeInput(width: number, height: number) {
   return input;
 }
 
+/** Compare all samples with Jest's toBeCloseTo(..., 6) absolute tolerance,
+ * without creating a Jest matcher for every RGB component. Large samples can
+ * contain ~200,000 components, and per-element matchers dominate test time.
+ */
+function expectSamplesClose(actual: Float32Array, expected: Float32Array): void {
+  expect(actual.length).toBe(expected.length);
+  const tolerance = 0.5e-6;
+  for (let i = 0; i < expected.length; i++) {
+    const got = actual[i];
+    const want = expected[i];
+    if (!Number.isFinite(got) || !Number.isFinite(want) ||
+        Math.abs(got - want) >= tolerance) {
+      throw new Error(`Restore sample mismatch at component ${i}: ${got} versus ${want} (tolerance ${tolerance}).`);
+    }
+  }
+}
+
 describe("STF Restore in-merge sampling", () => {
   test.each([[7, 9], [137, 89], [640, 480], [1000, 47], [17, 2000]])(
     "matches the former main-thread area average for %ix%i", (width, height) => {
@@ -101,7 +118,7 @@ describe("STF Restore in-merge sampling", () => {
 
       const direct = sampleStfRestoreImage(input, width, height);
       expect(direct.length).toBe(expected.length);
-      for (let i = 0; i < expected.length; i++) expect(direct[i]).toBeCloseTo(expected[i], 6);
+      expectSamplesClose(direct, expected);
 
       const jobs: Array<{ y: number; sums: ReturnType<typeof sampleStfRestoreStripe> }> = [];
       for (let y = 0; y < height; y += 13) {
@@ -117,9 +134,7 @@ describe("STF Restore in-merge sampling", () => {
       const combined = new StfRestoreAreaSampleAccumulator(width, height);
       for (const job of sorted) combined.add(job.sums);
       const actual = combined.finish();
-      for (let i = 0; i < expected.length; i++) {
-        expect(actual[i]).toBeCloseTo(expected[i], 6);
-      }
+      expectSamplesClose(actual, expected);
     },
   );
 
@@ -137,7 +152,15 @@ describe("STF Restore in-merge sampling", () => {
     }
     const direct = sampleStfRestoreImage(input, width, height);
     const sampled = result.finish();
-    for (let i = 0; i < sampled.length; i++) expect(sampled[i]).toBeCloseTo(direct[i], 6);
+    expectSamplesClose(sampled, direct);
+  });
+
+  test("sample comparison retains six-decimal precision and rejects nonfinite values", () => {
+    const expected = new Float32Array([0.5, 0.25]);
+    expectSamplesClose(new Float32Array([0.5000002, 0.2499998]), expected);
+    expect(() => expectSamplesClose(new Float32Array([0.500002, 0.25]), expected)).toThrow();
+    expect(() => expectSamplesClose(new Float32Array([Number.NaN, 0.25]), expected)).toThrow();
+    expect(() => expectSamplesClose(new Float32Array([0.5]), expected)).toThrow();
   });
 
   test("rejects invalid sample geometry", () => {

@@ -12,6 +12,32 @@ import {
 
 const asset = readFileSync(join(__dirname, "..", "wasm", "stf-fine-sobel.wasm"));
 
+/** Scan the complete numeric output, but avoid a Jest matcher per pixel. */
+function assertFineSobelMapsClose(
+  actual: Float32Array,
+  exact: Float32Array,
+  fallback: Float32Array | null = null,
+): void {
+  expect(actual.length).toBe(exact.length);
+  if (fallback) expect(fallback.length).toBe(exact.length);
+  for (let i = 0; i < exact.length; i++) {
+    const reference = exact[i];
+    const tolerance = 1e-6 + 1e-5 * Math.abs(reference);
+    if (!(Math.abs(actual[i] - reference) <= tolerance)) {
+      throw new Error(`WASM Fine Sobel mismatch at pixel ${i}: actual=${actual[i]}, reference=${reference}, tolerance=${tolerance}`);
+    }
+    if (fallback) {
+      if (!(Math.abs(fallback[i] - reference) <= tolerance)) {
+        throw new Error(`JS LUT Fine Sobel mismatch at pixel ${i}: actual=${fallback[i]}, reference=${reference}, tolerance=${tolerance}`);
+      }
+      const crossTolerance = 1e-6 + 2e-6 * Math.abs(reference);
+      if (!(Math.abs(actual[i] - fallback[i]) <= crossTolerance)) {
+        throw new Error(`WASM/JS LUT mismatch at pixel ${i}: wasm=${actual[i]}, js=${fallback[i]}, tolerance=${crossTolerance}`);
+      }
+    }
+  }
+}
+
 describe("STF Fine Sobel P50 reciprocal LUT WASM", () => {
   const fetchOriginal = globalThis.fetch;
   beforeEach(() => {
@@ -71,12 +97,7 @@ describe("STF Fine Sobel P50 reciprocal LUT WASM", () => {
     buildStfRelativeFineSharpnessMapAtScaleInto(rgb, width, height, scale, fallback,
       createStfSharpnessScratch(count), floors, lut);
     const measurements = wasm.run(rgb, width, height, scale, actual, floors, lut);
-    for (let pixel = 0; pixel < count; pixel++) {
-      const tolerance = 1e-6 + 1e-5 * Math.abs(exact[pixel]);
-      expect(Math.abs(actual[pixel] - exact[pixel])).toBeLessThanOrEqual(tolerance);
-      expect(Math.abs(fallback[pixel] - exact[pixel])).toBeLessThanOrEqual(tolerance);
-      expect(Math.abs(actual[pixel] - fallback[pixel])).toBeLessThanOrEqual(1e-6 + 2e-6 * Math.abs(exact[pixel]));
-    }
+    assertFineSobelMapsClose(actual, exact, fallback);
     expect(rgb).toEqual(savedInput);
     expect(measurements.copyInMs).toBeGreaterThanOrEqual(0);
     expect(measurements.computeMs).toBeGreaterThanOrEqual(0);
@@ -96,9 +117,7 @@ describe("STF Fine Sobel P50 reciprocal LUT WASM", () => {
       buildStfRelativeFineSharpnessMapAtScaleInto(input, width, height, 1.122, expected,
         createStfSharpnessScratch(count), floors);
       wasm.run(input, width, height, 1.122, result, floors, lut);
-      for (let i = 0; i < count; i++) {
-        expect(Math.abs(result[i] - expected[i])).toBeLessThanOrEqual(1e-6 + 1e-5 * Math.abs(expected[i]));
-      }
+      assertFineSobelMapsClose(result, expected);
     }
     wasm.resetLutCache();
     const nextFloors: [number, number, number] = [0.04, 0.05, 0.06];
@@ -126,10 +145,7 @@ describe("STF Fine Sobel P50 reciprocal LUT WASM", () => {
       wasm.run(input, width, height, 1.122, actual, floors[frame], tables[frame]);
       buildStfRelativeFineSharpnessMapAtScaleInto(input, width, height, 1.122, expected,
         createStfSharpnessScratch(count), floors[frame]);
-      for (let i = 0; i < count; i++) {
-        expect(Math.abs(actual[i] - expected[i]))
-          .toBeLessThanOrEqual(1e-6 + 1e-5 * Math.abs(expected[i]));
-      }
+      assertFineSobelMapsClose(actual, expected);
     }
   });
 

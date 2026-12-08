@@ -9,7 +9,7 @@ import {
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import { buildStfRawOverCoC2Into } from "./stf-coc-rms";
-import { buildStfInverseNoiseCFromLuminanceAt4MP } from "./stf-noise-mask";
+import { buildStfInverseNoiseCFromCachedCoarseAt4MP, buildStfInverseNoiseCFromLuminanceAt4MP } from "./stf-noise-mask";
 
 function makeEvidence(width = 33, height = 23) {
   const pixels = width * height;
@@ -40,13 +40,28 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     normalizeStfLogRatioBufferInPlace(expected);
     for (let i = 0; i < expected.length; i++) expected[i] = Math.fround(expected[i] * denoise[i]);
 
+    const originalLuminance = evidence.luminance.slice();
+    const originalCoc = evidence.coc.slice();
     const actual = buildStfBaseConfidenceFromEvidence(evidence);
+    expect(actual).toBe(evidence.coc); // output reuses the already-consumed CoC buffer
     expect(Array.from(actual)).toEqual(Array.from(expected));
+    expect(Array.from(evidence.luminance)).not.toEqual(Array.from(originalLuminance));
+    expect(Array.from(evidence.coc)).not.toEqual(Array.from(originalCoc));
     for (const value of actual) {
       expect(Number.isFinite(value)).toBe(true);
       expect(value).toBeGreaterThanOrEqual(0);
       expect(value).toBeLessThanOrEqual(1);
     }
+  });
+
+  test("does not reallocate full-image confidence or denoise buffers", () => {
+    const evidence = makeEvidence();
+    const originalCoarse = evidence.coarse.slice();
+    const originalLuminance = evidence.luminance.slice();
+    const confidence = buildStfBaseConfidenceFromEvidence(evidence);
+    expect(confidence.buffer).toBe(evidence.coc.buffer);
+    expect(Array.from(evidence.luminance)).not.toEqual(Array.from(originalLuminance));
+    expect(Array.from(evidence.coarse)).not.toEqual(Array.from(originalCoarse));
   });
 
   test("uses original coarse sharpness for denoise, not overwritten raw log-ratio", () => {
@@ -88,4 +103,22 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     expect(() => buildStfBaseConfidenceFromEvidence({ ...evidence, width: evidence.width + 1 })).toThrow();
     expect(() => buildStfBaseConfidenceFromEvidence({ ...evidence, subjectArea: 0.99 })).toThrow();
   });
+});
+
+test("cached weight-independent evidence reproduces the base gate exactly at <=4MP", () => {
+  const original = makeEvidence(67, 53);
+  const copy = makeEvidence(67, 53);
+  let normalized: Float32Array | null = null;
+  const originalLuminance = original.luminance.slice();
+  const originalCoarse = original.coarse.slice();
+  const out = buildStfBaseConfidenceFromEvidence({ ...original,
+    onNormalizedRawOverCoC: (values) => { normalized = values.slice(); } });
+  const denoise = buildStfInverseNoiseCFromCachedCoarseAt4MP(
+    originalLuminance, originalCoarse, original.width, original.height,
+    deriveStfMedianSharpnessC(original.coarseSamples), original.subjectArea, originalLuminance);
+  expect(normalized).not.toBeNull();
+  for (let i = 0; i < out.length; i++) denoise[i] = Math.fround(normalized![i] * denoise[i]);
+  expect(Array.from(denoise)).toEqual(Array.from(out));
+  const noObserver = buildStfBaseConfidenceFromEvidence(copy);
+  expect(Array.from(noObserver)).toEqual(Array.from(out));
 });

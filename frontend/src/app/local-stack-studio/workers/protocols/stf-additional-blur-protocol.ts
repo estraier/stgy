@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-exp-cleanup-sharpness-v38-20261208";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gate-evidence-luminance-only-v39-20261209";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -27,6 +27,7 @@ export type StfAdditionalBlurWorkerRequest =
       variant: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse" }
   | { type: "analyze-stripe"; requestId: number; y: number; height: number; includeSource: boolean; includeLuminance?: boolean; analysisMode: "normal" }
   | { type: "analyze-raw-coc2-stripe"; requestId: number; y: number; height: number; includeSource: boolean; includeLuminance?: boolean; analysisMode: "normal"; tau: number }
+  | { type: "sample-weighted-luminance-stripe"; requestId: number; y: number; height: number }
   | { type: "sample-coc-rms-baseline-stripe"; requestId: number;
       y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "analyze-coc-rms-stripe"; requestId: number; y: number; height: number; tau: number }
@@ -76,6 +77,10 @@ export type StfAdditionalBlurWorkerCoCRmsAnalyzeResponse = {
   type: "analyze-coc-rms-stripe-result"; requestId: number;
   y: number; height: number; scoreBuffer: ArrayBuffer;
 };
+export type StfAdditionalBlurWorkerLuminanceStripeResponse = {
+  type: "sample-weighted-luminance-stripe-result"; requestId: number;
+  y: number; height: number; luminanceBuffer: ArrayBuffer;
+};
 export type StfAdditionalBlurWorkerBrightnessSampleResponse = {
   type: "sample-brightness-stripe-result"; requestId: number; samplesBuffer: ArrayBuffer; // image-major, interleaved RGB (no STF-weighted mixing)
 };
@@ -110,6 +115,7 @@ export type StfAdditionalBlurWorkerResponse =
   | StfAdditionalBlurWorkerAnalyzeStripeResponse
   | StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse
   | StfAdditionalBlurWorkerBrightnessSampleResponse
+  | StfAdditionalBlurWorkerLuminanceStripeResponse
   | StfAdditionalBlurWorkerSharpnessExpResponse
   | StfAdditionalBlurWorkerCoCRmsBaselineResponse
   | StfAdditionalBlurWorkerCoCRmsAnalyzeResponse

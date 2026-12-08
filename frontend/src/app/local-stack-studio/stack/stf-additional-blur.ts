@@ -5,8 +5,9 @@ import {
 } from "./stf-fine-brightness-lut";
 export { STF_FINE_BRIGHTNESS_GAMMA } from "./stf-fine-brightness-lut";
 
-// Official STF gate: P80-dilated 16MP [1,2,1] Sobel^1.3 /
-// (1MP area-binned (no smoothing) Sobel + P50/64), P3/P97 normalized once.
+// 16MP/1MP Sobel evidence for EXP diagnostics and the adopted CoC/denoise
+// production base-confidence Gate. Raw ratio alone is an EXP diagnostic; it
+// is not the production Gate without the CoC and denoise terms.
 export const STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS = 16_000_000;
 export const STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS = 1_000_000;
 export const STF_ADDITIONAL_BLUR_MAX_WORKERS = 4;
@@ -721,8 +722,9 @@ export function buildStfPreVolumeClosingLogRatioInto(
   return coarse;
 }
 
-/** The exact unclosed production Gate map. EXP (raw ratio) returns this
- * output directly; normal Gate sends the same values to Volume Closing.
+/** The independent EXP (raw ratio) map before Volume Closing.
+ * The production Gate instead uses buildStfBaseConfidenceFromEvidence(),
+ * whose CoC/denoise-modulated output is supplied to Volume Closing.
  * The fine and coarse buffers are overwritten in-place to avoid copies. */
 export function buildStfPreVolumeClosingRatioInto(
   fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,

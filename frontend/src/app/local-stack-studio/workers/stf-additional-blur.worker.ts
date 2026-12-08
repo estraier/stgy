@@ -106,6 +106,14 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         analysisHalo, groupCount: groupImageCounts.length });
       return;
     }
+    if (message.type === "sample-weighted-luminance-stripe") {
+      ensureInitialized();
+      const luminance = await sampleWeightedLuminanceStripe(message.y, message.height);
+      post({ type: "sample-weighted-luminance-stripe-result", requestId,
+        y: message.y, height: message.height, luminanceBuffer: luminance.buffer as ArrayBuffer },
+        [luminance.buffer as ArrayBuffer]);
+      return;
+    }
     if (message.type === "sample-brightness-stripe") {
       ensureInitialized();
       const samples = await sampleBrightnessStripe(message.y, message.height, message.stride, message.offsetX, message.offsetY);
@@ -411,6 +419,30 @@ async function analyzeSharpnessExpStripe(
     }
   }
   return buildStfFineGeometricMeanFromDerived(packed, groupImageCounts!.length, groupWeights!);
+}
+
+/** Exact real-frame RGB accumulation order of analyzeStripe, omitting all
+ * brightness-floor sampling, Sobel, CoC, and group scratch buffers. */
+async function sampleWeightedLuminanceStripe(y: number, height: number): Promise<Float32Array> {
+  ensureInitialized();
+  if (!Number.isInteger(y) || y < 0 || !Number.isInteger(height) || height < 1 ||
+      y + height > reader!.height) throw new Error("STF weighted luminance stripe geometry is invalid.");
+  const width = reader!.width;
+  const accumulator = new Float32Array(width * height * 3);
+  for (let imageIndex = 0; imageIndex < reader!.imageCount; imageIndex++) {
+    const linear = await reader!.readLinearRegion(imageIndex, 0, y, width, height);
+    const lut = toneMatchLuts![imageIndex];
+    if (lut) applyStfToneMatchInPlace(linear, gains![imageIndex], scaledLogs![imageIndex], lut);
+    const weight = weights![imageIndex];
+    for (let i = 0; i < accumulator.length; i++) accumulator[i] += linear[i] * weight;
+  }
+  const luminance = new Float32Array(width * height);
+  for (let pixel = 0; pixel < luminance.length; pixel++) {
+    const rgb = pixel * 3;
+    luminance[pixel] = Math.fround(0.2126 * accumulator[rgb] +
+      0.7152 * accumulator[rgb + 1] + 0.0722 * accumulator[rgb + 2]);
+  }
+  return luminance;
 }
 
 async function sampleBrightnessStripe(

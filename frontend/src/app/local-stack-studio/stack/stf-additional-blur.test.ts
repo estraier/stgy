@@ -292,9 +292,9 @@ describe("STF production sharpness and protection gate", () => {
     expect(() => buildStfDilatedLogRatioInto(fine, new Float32Array(1), epsilon, out)).toThrow();
   });
 
-  test("EXP (raw ratio) exactly matches the production map immediately before Volume Closing", () => {
-    // Both Postprocess modes call buildStfPreVolumeClosingRatioInto on the
-    // same 16MP Fine and 1MP Coarse maps; the Worker is fixed to 1MP.
+  test("EXP (raw ratio) retains its independent historic P80-dilated Sobel result", () => {
+    // This is no longer the production Gate, which combines raw/CoC with
+    // denoise; retain the original 16MP/1MP diagnostic arithmetic.
     expect(STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS).toBe(1_000_000);
     const width = 19, height = 13, pixels = width * height;
     const fine = Float32Array.from({ length: pixels }, (_, i) =>
@@ -303,7 +303,7 @@ describe("STF production sharpness and protection gate", () => {
       Math.fround(0.1 + (i * 11 % 43) / 13));
     const coarseSamples = [0, 0.1, 0.5, 1, 1.5, 3, 5, 8, 13];
 
-    // An independent assembly of the historic production pre-close pipeline.
+    // An independent assembly of the raw-ratio diagnostic pipeline.
     const expectedFine = fine.slice();
     const expectedCoarse = coarse.slice();
     dilateStfSharpnessAbovePercentile(expectedFine, width, height,
@@ -312,16 +312,13 @@ describe("STF production sharpness and protection gate", () => {
       deriveStfRatioEpsilon(deriveStfMedianSharpnessC(coarseSamples)), expectedCoarse);
     normalizeStfLogRatioBufferInPlace(expectedCoarse);
 
-    const production = buildStfPreVolumeClosingRatioInto(
-      fine.slice(), coarse.slice(), coarseSamples, width, height);
     const experiment = buildStfPreVolumeClosingRatioInto(
       fine.slice(), coarse.slice(), coarseSamples, width, height);
-    expect(production).toEqual(expectedCoarse);
-    expect(experiment).toEqual(production); // exact Float32 element equality
-    expect(production.some((value) => value > 0 && value < 1)).toBe(true);
+    expect(experiment).toEqual(expectedCoarse); // exact Float32 element equality
+    expect(experiment.some((value) => value > 0 && value < 1)).toBe(true);
   });
 
-  test("EXP composite receives the same raw log ratio as production BEFORE one P3/P97 mapping", () => {
+  test("EXP (raw ratio) maps the same pre-close raw log ratio once", () => {
     const width = 17, height = 12, pixels = width * height;
     const fine = Float32Array.from({ length: pixels }, (_, i) => i % 19 === 0 ? 0 : 0.2 + ((i * 17) % 71) / 21);
     const coarse = Float32Array.from({ length: pixels }, (_, i) => 0.01 + ((i * 7) % 23) / 17);
@@ -331,8 +328,8 @@ describe("STF production sharpness and protection gate", () => {
     expect(bare.some((v) => v > 1)).toBe(true);
     const once = bare.slice();
     normalizeStfLogRatioBufferInPlace(once);
-    const production = buildStfPreVolumeClosingRatioInto(fine.slice(), coarse.slice(), samples, width, height);
-    expect(Array.from(once)).toEqual(Array.from(production));
+    const experiment = buildStfPreVolumeClosingRatioInto(fine.slice(), coarse.slice(), samples, width, height);
+    expect(Array.from(once)).toEqual(Array.from(experiment));
   });
 
   test("P3/P97 normalization happens once on log ratio, including stable flat fallback", () => {

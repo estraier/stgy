@@ -69,6 +69,12 @@ export class StfAdditionalBlurWorkerClient {
       return response;
     });
   }
+  sampleWeightedLuminanceStripe(job: LinearMergeStripeJob): Promise<Float32Array> {
+    return this.request("sample-weighted-luminance-stripe-result", {
+      type: "sample-weighted-luminance-stripe", y: job.y, height: job.height,
+    }, []).then((r) => new Float32Array(asBuffer(r.luminanceBuffer, "weighted luminance")));
+  }
+
   analyzeRawCoC2Stripe(job: LinearMergeStripeJob, includeSource: boolean,
     analysisMode: "normal", tau: number,
     includeLuminance = false): Promise<StfAdditionalBlurAnalyzeResult> {

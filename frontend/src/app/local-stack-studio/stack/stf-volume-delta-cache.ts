@@ -6,7 +6,7 @@ import {
   resolveStfVolumeWorkingDimensions, STF_VOLUME_INTERPOLATED_COST_PER_MP,
   STF_VOLUME_INTERPOLATED_MAX_WORK_PIXELS,
 } from "./stf-volume-closing";
-import type { StfRawRatioIdentity } from "./stf-raw-ratio-cache";
+import type { StfAnalysisMapIdentity } from "./stf-analysis-cache";
 
 // Increment this identity when the downsample binning, fixed 3x3
 // morphological Closing on the 2MP work grid, rim-mean Volume Closing,
@@ -25,7 +25,7 @@ type PendingDelta = {
 const pendingWrites = new Map<string, PendingDelta>();
 const deletedSessionIds = new Map<string, number>();
 
-export type StfVolumeDeltaIdentity = StfRawRatioIdentity;
+export type StfVolumeDeltaIdentity = StfAnalysisMapIdentity;
 
 export function stfVolumeDeltaGeometry(identity: StfVolumeDeltaIdentity) {
   return resolveStfVolumeWorkingDimensions(identity.width, identity.height);

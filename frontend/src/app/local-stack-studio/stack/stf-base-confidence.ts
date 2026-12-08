@@ -1,5 +1,5 @@
 /** The adopted, unclosed STF protection confidence, shared by the EXP preview
- * and the future production Gate. This file intentionally does not perform
+ * and the production Gate. This file intentionally does not perform
  * manual edits, Volume Closing, Graph Cut, or Sigmoid shaping.
  */
 import {
@@ -34,6 +34,16 @@ export function buildStfBaseConfidenceCacheKey(
   return JSON.stringify(["stf-base-confidence-raw-denoise-coc-fixed4mp-v1", realAnalysisKey, subjectArea, weights]);
 }
 
+/** Weight-independent, versioned identity for costly 16MP/1MP Sobel and
+ * squared-F CoC evidence. Excludes the real STF source weights and Subject area.
+ * The cached value is the already P3-P97-normalized raw/CoC score, together
+ * with the ORIGINAL coarse sharpness reduced to the noise-C working grid.
+ */
+export function buildStfGateEvidenceCacheKey(realAnalysisKey: string): string {
+  if (!realAnalysisKey) throw new Error("STF gate evidence identity is invalid.");
+  return JSON.stringify(["stf-gate-evidence-raw-coc2-coarse4mp-v1", realAnalysisKey]);
+}
+
 export type StfBaseConfidenceEvidence = {
   /** 16MP adjusted RGB RMS; modified in-place by P80 dilation. */
   fine: Float32Array;
@@ -48,6 +58,9 @@ export type StfBaseConfidenceEvidence = {
   width: number;
   height: number;
   subjectArea: number;
+  /** Called while the normalized raw/CoC score is still unmodified by
+   * denoise; the callback must copy it before returning if it retains it. */
+  onNormalizedRawOverCoC?: (values: Float32Array) => void;
 };
 
 /** Compute the single authoritative input to subsequent Gate processing:
@@ -62,7 +75,9 @@ export type StfBaseConfidenceEvidence = {
  *
  * IMPORTANT: buildStfPreVolumeClosingLogRatioInto overwrites 'coarse' (and
  * dilates 'fine'). Build denoise from the ORIGINAL coarse map first. The
- * caller gives this function ownership of fine/coarse working buffers.
+ * caller gives this function ownership of ALL four full-size evidence
+ * arrays. In Phase 3, luminance is reused for the completed denoise mask
+ * and CoC is reused for normalized confidence (after its P50 is sampled).
  */
 export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEvidence): Float32Array {
   const { fine, coarse, coc, luminance, coarseSamples, width, height, subjectArea } = evidence;
@@ -76,17 +91,22 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
     throw new Error("STF base confidence evidence is invalid.");
   }
   const coarseP50 = deriveStfMedianSharpnessC(coarseSamples);
+  // After the 4MP reduction, the original full-resolution luminance is dead.
+  // Preserve the original arithmetic, but store the final denoise in its buffer.
   const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(
-    luminance, coarse, width, height, coarseP50, subjectArea);
+    luminance, coarse, width, height, coarseP50, subjectArea, luminance);
 
   // This routine mutates 'coarse', so nothing below can consult the original
   // coarse sharpness again. The denoise above is already complete.
   const rawLogRatio = buildStfPreVolumeClosingLogRatioInto(
     fine, coarse, coarseSamples, width, height);
   const cocEpsilon = Math.max(1e-12, deriveStfFiniteMedian(coc) / 32);
-  const confidence = new Float32Array(pixels);
+  // Each quotient reads CoC[p] before overwriting it. All CoC percentiles
+  // have already been collected; its buffer can be the confidence output.
+  const confidence = coc;
   buildStfRawOverCoC2Into(rawLogRatio, coc, cocEpsilon, confidence);
   normalizeStfLogRatioBufferInPlace(confidence);
+  evidence.onNormalizedRawOverCoC?.(confidence);
   for (let i = 0; i < pixels; i++) {
     confidence[i] = Math.fround(confidence[i] * denoise[i]);
   }

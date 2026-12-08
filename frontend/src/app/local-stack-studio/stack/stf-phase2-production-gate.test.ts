@@ -66,7 +66,7 @@ function createHarness(options: {
     },
     graphCut: async (_values: Float32Array, _width: number, _height: number, area: number) => {
       events.push("graph-cut");
-      expect(area).toBe(0.3);
+      expect(area).toBe(inputPlan.subjectArea);
       return { mask: new Uint8Array(4).fill(1), info: { workingWidth: 2, workingHeight: 2 } };
     },
     runBlurJobs: async (
@@ -110,11 +110,11 @@ function createHarness(options: {
     retainStfManualMask: (cache: { manualMask: Uint8Array; manualMaskKey: string }, key: string, mask: Uint8Array) => {
       cache.manualMask = mask; cache.manualMaskKey = key; return true;
     },
-    retainStfRawRatio: () => true,
-    restoreStfRawRatio: async () => null,
+    retainStfAnalysisMap: () => true,
+    restoreStfAnalysisMap: async () => null,
     restoreStfVolumeDelta: async () => null,
     persistStfVolumeDelta: () => Promise.resolve(),
-    persistStfRawRatio: () => Promise.resolve(),
+    persistStfAnalysisMap: () => Promise.resolve(),
     buildStfManualGateMaskInWorker: async () => {
       events.push("manual-mask");
       return Uint8Array.of(255, 128, 0, 128);
@@ -291,4 +291,56 @@ test("Actual Restore uses the same adopted base, feather and source replacement 
     "restore-tone-plan", "reference-frame-read", "actual-restore-blend",
     "restore-output", "terminate",
   ]);
+});
+
+
+test("Phase 3 reuses Graph Cut on Area guard / Sigmoid changes but reshapes the output", async () => {
+  const harness = createHarness({ graphCut: true, sigmoid: 75 });
+  const first = await harness.run();
+  harness.inputPlan.sigmoid = 100;
+  const nextSigmoid = await harness.run();
+  harness.inputPlan.areaExponent = 0.75;
+  const nextGuard = await harness.run();
+  const count = (label: string) => harness.events.filter((value) => value === label).length;
+  expect(count("graph-cut")).toBe(1);
+  expect(count("graph-boost")).toBe(3);
+  expect(count("sigmoid")).toBe(3);
+  expect(count("volume-close-unedited")).toBe(1);
+  expect(count("blur-gate-expansion")).toBe(3);
+  expect(first).toEqual(nextSigmoid); // harness sigmoid mock applies the same fixed shift
+  expect(nextSigmoid).toEqual(nextGuard); // harness graph mock applies the same shift
+  harness.inputPlan.subjectArea = 0.35;
+  harness.inputPlan.effectiveSubjectArea = 0.35;
+  await harness.run();
+  expect(count("graph-cut")).toBe(2);
+});
+
+test("Phase 3 invalidates cached Graph Cut when the Manual stroke version changes", async () => {
+  const harness = createHarness({ graphCut: true, manualMode: "gamma" });
+  await harness.run();
+  await harness.run();
+  const count = (label: string) => harness.events.filter((value) => value === label).length;
+  expect(count("graph-cut")).toBe(1);
+  harness.mergePlan.stfManualGate.version = 8;
+  await harness.run();
+  expect(count("graph-cut")).toBe(2);
+  expect(count("manual-mask")).toBe(2);
+});
+
+
+test("Phase 3 cache budget counts a shared ArrayBuffer once", () => {
+  const context = vm.createContext({ STF_GATE_CACHE_MAX_BYTES: 100 });
+  vm.runInContext(sourceOf("stfGateCacheBytes"), context);
+  vm.runInContext(sourceOf("canCacheStfBuffer"), context);
+  const shared = new Float32Array(20); // 80 bytes
+  const cache = { analysisMap: shared, closedConfidence: shared, manualMask: null,
+    mergedSource: null, shapedGate: null, blurProtectionGate: null, graphCutMask: null };
+  const count = vm.runInContext("stfGateCacheBytes", context) as (cache: unknown) => number;
+  const can = vm.runInContext("canCacheStfBuffer", context) as (cache: unknown, input: Float32Array) => boolean;
+  expect(count(cache)).toBe(80);
+  expect(can(cache, shared)).toBe(true);
+  expect(can(cache, new Float32Array(5))).toBe(true);
+  expect(can(cache, new Float32Array(6))).toBe(false);
+  // A sliced view must be charged for its entire owning allocation.
+  expect(can(cache, new Float32Array(20).subarray(0, 5))).toBe(false);
 });
