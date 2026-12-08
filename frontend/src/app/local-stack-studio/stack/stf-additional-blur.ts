@@ -519,6 +519,23 @@ export function normalizeStfLogRatioBufferInPlace(values: Float32Array): StfLogR
   return plan;
 }
 
+export function deriveStfFiniteMedian(rawSamples: ArrayLike<number>): number {
+  const finite = new Float64Array(rawSamples.length);
+  let finiteCount = 0;
+  for (let index = 0; index < rawSamples.length; index += 1) {
+    const value = Number(rawSamples[index]);
+    if (Number.isFinite(value)) finite[finiteCount++] = value;
+    else if (!Number.isNaN(value)) throw new Error("STF median input contains an unexpected infinity.");
+  }
+  if (finiteCount === 0) return 0;
+  const position = 0.5 * (finiteCount - 1);
+  const lowerIndex = Math.floor(position);
+  const lowerValue = selectStfOrderStatistic(finite, 0, finiteCount - 1, lowerIndex);
+  const upperValue = lowerIndex + 1 < finiteCount
+    ? smallestStfValueAfter(finite, lowerIndex, finiteCount) : lowerValue;
+  return lowerValue + (upperValue - lowerValue) * (position - lowerIndex);
+}
+
 export function deriveStfMedianSharpnessC(rawSamples: ArrayLike<number>): number {
   const sorted: number[] = [];
   for (let index = 0; index < rawSamples.length; index += 1) {
@@ -734,10 +751,12 @@ function dilateMaxSeparable(source: Float32Array, width: number, height: number,
   return output;
 }
 
-/** The exact unclosed production Gate map. EXP (raw ratio) returns this
- * output directly; normal Gate sends the same values to Volume Closing.
- * The fine and coarse buffers are overwritten in-place to avoid copies. */
-export function buildStfPreVolumeClosingRatioInto(
+/** Raw pre-Volume-Closing log ratio, before percentile normalization.
+ * Used by composite EXP diagnostics so no intermediate P3-P97 mapping occurs.
+ * A NaN represents zero fine-sharpness and is mapped to zero by the final
+ * percentile normalization, as in the production Gate.
+ */
+export function buildStfPreVolumeClosingLogRatioInto(
   fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,
   width: number, height: number,
 ): Float32Array {
@@ -747,6 +766,17 @@ export function buildStfPreVolumeClosingRatioInto(
     fine, width, height, STF_SHARPNESS_DILATED_PERCENTILE,
     resolveStfDilatedFineRadius(width, height), fine);
   buildStfDilatedLogRatioInto(dilatedFine, coarse, epsilon, coarse);
+  return coarse;
+}
+
+/** The exact unclosed production Gate map. EXP (raw ratio) returns this
+ * output directly; normal Gate sends the same values to Volume Closing.
+ * The fine and coarse buffers are overwritten in-place to avoid copies. */
+export function buildStfPreVolumeClosingRatioInto(
+  fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,
+  width: number, height: number,
+): Float32Array {
+  buildStfPreVolumeClosingLogRatioInto(fine, coarse, coarseSamples, width, height);
   normalizeStfLogRatioBufferInPlace(coarse);
   return coarse;
 }

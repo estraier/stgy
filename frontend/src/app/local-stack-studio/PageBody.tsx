@@ -360,6 +360,15 @@ export default function PageBody() {
                     <option value="gate-restore">Gate (restore)</option>
                     <option value="exp-raw-ratio">EXP (raw ratio)</option>
                     <option value="exp-coherence">EXP (coherence)</option>
+                    <option value="exp-coc">EXP (CoC)</option>
+                    <option value="exp-coc2">EXP (CoC2)</option>
+                    <option value="exp-raw-coc2">EXP (raw/CoC2)</option>
+                    <option value="exp-raw-coherence-coc2">EXP (raw*coherence/CoC2)</option>
+                    <option value="exp-raw-inverse-noise-c-coc2">EXP (raw*(1-noise C)/CoC2)</option>
+                    <option value="exp-noise-b">EXP (noise B)</option>
+                    <option value="exp-noise-c">EXP (noise C)</option>
+                    <option value="exp-inverse-noise-c">EXP (1-noise C)</option>
+                    <option value="exp-noise-d">EXP (noise D)</option>
                   </select>
                 </label>
                 <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">

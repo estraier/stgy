@@ -6,6 +6,9 @@ import {
   type StfAdditionalBlurWorkerReadyResponse,
   type StfFineAnalysisTimings,
   type StfAdditionalBlurWorkerAnalyzeStripeResponse,
+  type StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse,
+  type StfAdditionalBlurWorkerCoCRmsBaselineResponse,
+  type StfAdditionalBlurWorkerCoCRmsAnalyzeResponse,
   type StfAdditionalBlurWorkerGraphCutResponse,
   type StfAdditionalBlurWorkerVolumeClosingResponse,
   type StfAdditionalBlurWorkerDeltaAppliedResponse,
@@ -20,6 +23,8 @@ export type StfAdditionalBlurAnalyzeResult = {
   linear: Float32Array; fine: Float32Array;
   coarse: Float32Array; coarseSamples: Float64Array; groupCount: number;
   coherence?: Float32Array;
+  coc2?: Float32Array;
+  luminance?: Float32Array;
   referenceSample?: StfRestoreSampleStripe;
   timings?: StfFineAnalysisTimings;
 };
@@ -64,6 +69,30 @@ export class StfAdditionalBlurWorkerClient {
       return response;
     });
   }
+  analyzeRawCoC2Stripe(job: LinearMergeStripeJob, includeSource: boolean,
+    analysisMode: "normal" | "coherence", tau: number,
+    weightMode: "linear" | "squared", includeLuminance = false): Promise<StfAdditionalBlurAnalyzeResult> {
+    return this.request("analyze-raw-coc2-stripe-result", {
+      type: "analyze-raw-coc2-stripe", y: job.y, height: job.height,
+      includeSource, includeLuminance, analysisMode, tau, weightMode,
+    }, []).then((value) => {
+      const r = value as StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse;
+      return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
+        fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
+        coarse: new Float32Array(asBuffer(r.coarseBuffer, "coarse sharpness")),
+        coarseSamples: new Float64Array(asBuffer(r.coarseSamplesBuffer, "coarse P50 samples")),
+        groupCount: Number(r.groupCount),
+        coc2: new Float32Array(asBuffer(r.coc2Buffer, "CoC2 score")),
+        ...(r.luminanceBuffer ? { luminance: new Float32Array(asBuffer(r.luminanceBuffer, "linear luminance")) } : {}),
+        ...(r.coherenceBuffer ? { coherence: new Float32Array(asBuffer(r.coherenceBuffer, "coherence")) } : {}),
+        ...(r.timings ? { timings: r.timings } : {}),
+        ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
+          firstSampleY: Number(r.restoreSampleY),
+          sums: new Float64Array(asBuffer(r.restoreSampleBuffer, "Restore sample")),
+        } } : {}) };
+    });
+  }
+
   analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean,
     analysisMode: "normal" | "coherence"): Promise<StfAdditionalBlurAnalyzeResult> {
     return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height,
@@ -87,6 +116,19 @@ export class StfAdditionalBlurWorkerClient {
       type: "sample-brightness-stripe", y: job.y, height: job.height,
       stride: grid.stride, offsetX: grid.offsetX, offsetY: grid.offsetY,
     }, []).then((r) => new Float32Array(asBuffer(r.samplesBuffer, "brightness samples")));
+  }
+  sampleCoCRmsBaselineStripe(job: LinearMergeStripeJob, grid: StfSampleGrid): Promise<Float32Array> {
+    return this.request("sample-coc-rms-baseline-stripe-result", {
+      type: "sample-coc-rms-baseline-stripe", y: job.y, height: job.height,
+      stride: grid.stride, offsetX: grid.offsetX, offsetY: grid.offsetY,
+    }, []).then((r: StfAdditionalBlurWorkerCoCRmsBaselineResponse) =>
+      new Float32Array(asBuffer(r.samplesBuffer, "CoC RMS baseline samples")));
+  }
+  analyzeCoCRmsStripe(job: LinearMergeStripeJob, tau: number, weightMode: "linear" | "squared"): Promise<Float32Array> {
+    return this.request("analyze-coc-rms-stripe-result", {
+      type: "analyze-coc-rms-stripe", y: job.y, height: job.height, tau, weightMode,
+    }, []).then((r: StfAdditionalBlurWorkerCoCRmsAnalyzeResponse) =>
+      new Float32Array(asBuffer(r.scoreBuffer, "CoC RMS score")));
   }
   configureRelativeChannelFloors(fineFloors: StfPerImageChannelFloors, coarseFloors: StfPerImageChannelFloors):
     Promise<{ fineFloors: StfPerImageChannelFloors; coarseFloors: StfPerImageChannelFloors }> {

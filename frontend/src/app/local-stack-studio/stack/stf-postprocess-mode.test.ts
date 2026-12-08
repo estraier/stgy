@@ -9,7 +9,7 @@ describe("STF Postprocess production option specification", () => {
     expect([...STF_POSTPROCESS_MODE_VALUES]).toEqual([
       "none", "blur-weak", "blur-medium", "blur-strong", "restore",
       "restore-blur-weak", "restore-blur-medium", "restore-blur-strong", "gate-blur", "gate-restore",
-      "exp-raw-ratio", "exp-coherence",
+      "exp-raw-ratio", "exp-coherence", "exp-coc", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d",
     ]);
     expect([...STF_POSTPROCESS_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
     expect(STF_SUBJECT_AREA_VALUES).toHaveLength(17);
@@ -140,6 +140,7 @@ describe("STF Postprocess production option specification", () => {
 
   test("unsupported settings are rejected", () => {
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "invalid" as never })).toThrow();
+    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "exp-noise-a" as never })).toThrow();
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, subjectArea: 0.475 })).toThrow();
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, sigmoid: 74 })).toThrow();
   });
@@ -183,7 +184,7 @@ describe("STF Manual gate selection", () => {
   });
   test("independent diagnostics skip source merge, gate shaping, and manual controls", () => {
     for (const [mode, experimentMode] of [
-      ["exp-raw-ratio", "raw-ratio"], ["exp-coherence", "coherence"],
+      ["exp-raw-ratio", "raw-ratio"], ["exp-coherence", "coherence"], ["exp-raw-coc2", "raw-over-coc2"], ["exp-raw-coherence-coc2", "raw-sqrt-coherence-over-coc2"], ["exp-raw-inverse-noise-c-coc2", "raw-inverse-noise-c-over-coc2"], ["exp-noise-b", "noise-b"], ["exp-noise-c", "noise-c"], ["exp-inverse-noise-c", "inverse-noise-c"], ["exp-noise-d", "noise-d"],
     ] as const) {
       const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
         mode, manualGate: "edit" });
@@ -202,4 +203,77 @@ describe("STF Manual gate selection", () => {
       expect(buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode }).experimentMode).toBeNull();
     }
   });
+});
+
+test("EXP (CoC) and EXP (CoC2) use independent ungated and untuned previews", () => {
+  const coc = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "exp-coc", manualGate: "edit" });
+  expect(coc.experimentMode).toBe("coc");
+  expect(coc.enabled).toBe(true);
+  expect(coc.gateOnly).toBe(true);
+  expect(coc.manualGate).toBe("off");
+  expect(coc.blurEnabled).toBe(false);
+  expect(coc.restoreEnabled).toBe(false);
+  expect(coc.areaExponent).toBeNull();
+  expect(coc.effectiveSubjectArea).toBeNull();
+  expect(coc.blurStrengthMultiplier).toBeNull();
+  expect(() => resolveStfGateExpansionMultiplier(coc)).toThrow();
+  const coc2 = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
+    mode: "exp-coc2", manualGate: "edit" });
+  expect(coc2.experimentMode).toBe("coc2");
+  expect(coc2.enabled).toBe(true);
+  expect(coc2.gateOnly).toBe(true);
+  expect(coc2.manualGate).toBe("off");
+  expect(coc2.blurEnabled).toBe(false);
+  expect(coc2.restoreEnabled).toBe(false);
+  expect(coc2.areaExponent).toBeNull();
+  expect(coc2.effectiveSubjectArea).toBeNull();
+  expect(coc2.blurStrengthMultiplier).toBeNull();
+  expect(() => resolveStfGateExpansionMultiplier(coc2)).toThrow();
+});
+
+
+test("EXP (raw/CoC2) uses an independent ungated preview", () => {
+  const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "exp-raw-coc2", manualGate: "edit" });
+  expect(plan.experimentMode).toBe("raw-over-coc2");
+  expect(plan.enabled).toBe(true);
+  expect(plan.gateOnly).toBe(true);
+  expect(plan.manualGate).toBe("off");
+  expect(plan.blurEnabled).toBe(false);
+  expect(plan.restoreEnabled).toBe(false);
+  expect(plan.areaExponent).toBeNull();
+  expect(plan.effectiveSubjectArea).toBeNull();
+  expect(plan.blurStrengthMultiplier).toBeNull();
+  expect(() => resolveStfGateExpansionMultiplier(plan)).toThrow();
+});
+
+
+test("EXP (raw*coherence*CoC2) uses an independent ungated preview", () => {
+  const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "exp-raw-coherence-coc2", manualGate: "edit" });
+  expect(plan.experimentMode).toBe("raw-sqrt-coherence-over-coc2");
+  expect(plan.enabled).toBe(true);
+  expect(plan.gateOnly).toBe(true);
+  expect(plan.manualGate).toBe("off");
+  expect(plan.blurEnabled).toBe(false);
+  expect(plan.restoreEnabled).toBe(false);
+  expect(plan.areaExponent).toBeNull();
+  expect(plan.effectiveSubjectArea).toBeNull();
+  expect(plan.blurStrengthMultiplier).toBeNull();
+  expect(() => resolveStfGateExpansionMultiplier(plan)).toThrow();
+});
+
+
+test("EXP (noise B/C) use independent ungated previews", () => {
+  for (const [mode, experimentMode] of [["exp-noise-b", "noise-b"], ["exp-noise-c", "noise-c"], ["exp-inverse-noise-c", "inverse-noise-c"], ["exp-noise-d", "noise-d"]] as const) {
+    const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, manualGate: "edit" });
+    expect(plan.experimentMode).toBe(experimentMode);
+    expect(plan.enabled).toBe(true);
+    expect(plan.gateOnly).toBe(true);
+    expect(plan.manualGate).toBe("off");
+    expect(plan.blurEnabled).toBe(false);
+    expect(plan.restoreEnabled).toBe(false);
+    expect(plan.areaExponent).toBeNull();
+    expect(plan.effectiveSubjectArea).toBeNull();
+    expect(plan.blurStrengthMultiplier).toBeNull();
+    expect(() => resolveStfGateExpansionMultiplier(plan)).toThrow();
+  }
 });

@@ -618,7 +618,9 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
     settings.push({ label: "Radial attenuation", value: stfRadialAttenuation.selectedOptions[0]?.textContent || stfRadialAttenuation.value });
     settings.push({ label: "Frame generation", value: stfFrameGeneration.selectedOptions[0]?.textContent || stfFrameGeneration.value });
     settings.push({ label: "Postprocess", value: stfPostprocessMode.selectedOptions[0]?.textContent || stfPostprocessMode.value });
-    if (stfPostprocessMode.value !== "none" && !stfPostprocessMode.value.startsWith("exp-")) {
+    if (stfPostprocessMode.value === "exp-noise-c" || stfPostprocessMode.value === "exp-inverse-noise-c" || stfPostprocessMode.value === "exp-raw-inverse-noise-c-coc2") {
+      settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
+    } else if (stfPostprocessMode.value !== "none" && !stfPostprocessMode.value.startsWith("exp-")) {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
@@ -1123,6 +1125,10 @@ function isStfExperimentModeSelected() {
   return stfPostprocessMode.value.startsWith("exp-");
 }
 
+function isStfNoiseCExperimentSelected() {
+  return stfPostprocessMode.value === "exp-noise-c" || stfPostprocessMode.value === "exp-inverse-noise-c" || stfPostprocessMode.value === "exp-raw-inverse-noise-c-coc2";
+}
+
 function isStfRestoreModeSelected() {
   return stfPostprocessMode.value === "restore" || stfPostprocessMode.value.startsWith("restore-blur-");
 }
@@ -1148,11 +1154,15 @@ function selectedStfReferenceRank(): number | null {
 function updateStfPostprocessOptionsVisibility() {
   const isStf = mergeMode.value === "stf";
   const postprocessActive = isStf && stfPostprocessMode.value !== "none";
+  const noiseCActive = postprocessActive && isStfNoiseCExperimentSelected();
   const shapingActive = postprocessActive && !isStfExperimentModeSelected();
+  const primaryVisible = shapingActive || noiseCActive;
   const tuningVisible = shapingActive && stfPostprocessTuneExpanded;
 
-  stfPostprocessPrimaryOptions.classList.toggle("hidden", !shapingActive);
-  stfPostprocessPrimaryOptions.classList.toggle("flex", shapingActive);
+  stfPostprocessPrimaryOptions.classList.toggle("hidden", !primaryVisible);
+  stfPostprocessPrimaryOptions.classList.toggle("flex", primaryVisible);
+  stfPostprocessTune.classList.toggle("hidden", !shapingActive);
+  stfPostprocessTune.classList.toggle("flex", shapingActive);
   stfPostprocessTune.disabled = processingActive || !shapingActive;
   stfPostprocessTune.setAttribute("aria-expanded", String(tuningVisible));
   stfPostprocessTuneChevron.classList.toggle("rotate-180", tuningVisible);
@@ -1179,10 +1189,13 @@ function updateStfPostprocessOptionsVisibility() {
   stfReferenceFrameOption.classList.toggle("hidden", !referenceActive);
   stfReferenceFrameOption.classList.toggle("flex", referenceActive);
   stfReferenceFrame.disabled = processingActive || !referenceActive;
-  stfSubjectArea.disabled = processingActive || !shapingActive ||
-    ((stfPostprocessAreaGuard.value === "none" || dominant) && stfPostprocessSigmoid.value === "0");
+  const subjectAreaUnusedInProduction = (stfPostprocessAreaGuard.value === "none" || dominant) && stfPostprocessSigmoid.value === "0";
+  stfSubjectArea.disabled = processingActive || !primaryVisible || (shapingActive && subjectAreaUnusedInProduction);
   stfSubjectArea.title = stfSubjectArea.disabled && postprocessActive && !processingActive
-    ? "This setting is not used when area guard is none and sigmoid is 0%." : "";
+    ? shapingActive && subjectAreaUnusedInProduction
+      ? "This setting is not used when area guard is none and sigmoid is 0%."
+      : ""
+    : "";
 }
 
 function selectedInternalMergeMode() {
@@ -4275,6 +4288,553 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
   return finalizeStoredGamma2Result(stored, width, height, outputColorSpace);
 }
 
+// Both the ordinary Gate and EXP run the same built Worker, with the URL
+// revision changed whenever its protocol changes (rather than a stale cached JS).
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-exp-coc2-rms-20261208-v2";
+
+/** Independent noise structure diagnostics. B tests spatial coherence alone;
+ * C additionally tests the presence of nearby structured edge evidence. */
+async function renderStfNoiseDiagnostic(
+  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
+  width, height, outputColorSpace,
+  variant: "noise-b" | "noise-c" | "inverse-noise-c" | "noise-d",
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+) {
+  const modeName = variant === "noise-b" ? "EXP (noise B)"
+    : variant === "noise-c" ? "EXP (noise C)"
+    : variant === "inverse-noise-c" ? "EXP (1-noise C)" : "EXP (noise D)";
+  const startedAt = performance.now();
+  const [algorithm, poolModule, noise] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-noise-mask"),
+  ]);
+  const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
+  const normalKey = algorithm.buildStfRealGateCacheKey({
+    sessionId, width, height, alignmentPlan, matrices,
+    gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
+  });
+  const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
+  // Spatial noise evidence is computed from the STF-weighted merged RGB. Unlike
+  // raw/CoC2, it must be invalidated when the image merge weights change.
+  const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
+  const diagnosticKey = variant === "inverse-noise-c"
+    ? `${normalKey}:exp-inverse-noise-c-subject-linear-v3:${subjectArea}:${sourceWeightsKey}`
+    : `${normalKey}:${variant}-spatial-only-v7:${variant === "noise-c" ? subjectArea : "fixed"}:${sourceWeightsKey}`;
+  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
+    resetStfGateCache();
+    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
+      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
+      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
+      base: null, baseKey: null, expanded: null, expandedKey: null };
+  }
+  const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
+  let score = stfGateCache.rawRatio;
+  if (!score) {
+    score = await restoreStfRawRatio(identity);
+    if (score) retainStfRawRatio(stfGateCache, score);
+  }
+  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
+
+  const jobs = buildLinearMergeStripeJobs(width, height);
+  const hardwareConcurrency = typeof navigator === "object"
+    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
+  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
+  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
+  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
+    jobCount: jobs.length,
+    config: {
+      sessionId,
+      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
+        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
+      matrices,
+      gains: new Float32Array(mergePlan.gains),
+      scaledLogs: new Float32Array(mergePlan.scaledLogs),
+      weights: new Float32Array(mergePlan.weights),
+      fNumbers,
+    },
+    workerUrl, hardwareConcurrency,
+  });
+  try {
+    const sampleGrid = algorithm.buildStfSampleGrid(width, height);
+    const brightnessSamples = Array.from({ length: inputInfos.length },
+      () => [[], [], []] as [number[], number[], number[]]);
+    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
+    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
+      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
+    });
+    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
+    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    const coarseMap = new Float32Array(width * height);
+    const source = new Float32Array(width * height * 3);
+    const sharpnessSamples: number[] = [];
+    setProgress(`${modeName} analyzing noise evidence 0/${jobs.length}...`);
+    await pool.runAnalysisJobs(jobs, true, (job, result, completed, total) => {
+      const pixels = width * job.height;
+      if (result.linear.length !== pixels * 3 || result.coarse.length !== pixels) {
+        throw new Error(`${modeName} analysis geometry is invalid.`);
+      }
+      source.set(result.linear, job.y * width * 3);
+      coarseMap.set(result.coarse, job.y * width);
+      for (let index = 0; index < result.coarseSamples.length; index += 1) {
+        sharpnessSamples.push(result.coarseSamples[index]);
+      }
+      setProgress(`${modeName} analyzing noise evidence ${completed}/${total}...`);
+    }, "normal");
+    const spatialCoherence = noise.buildStfSpatialCoherenceFromLinear(source, width, height);
+    score = noise.buildStfNoiseMaskB(spatialCoherence);
+    if (variant === "noise-c" || variant === "inverse-noise-c" || variant === "noise-d") {
+      const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
+      score = noise.buildStfNoiseMaskC(score, coarseMap, spatialCoherence, width, height, coarseP50, score);
+      if (variant === "noise-c" || variant === "inverse-noise-c") {
+        score = noise.applyStfNoiseMaskSubjectAreaLinearInPlace(score, subjectArea);
+        if (variant === "inverse-noise-c") noise.invertStfNoiseMaskInPlace(score);
+      }
+      if (variant === "noise-d") {
+        const grain = noise.buildStfGrainMaskFromLinear(source, width, height);
+        score = noise.buildStfNoiseMaskD(score, grain, score);
+      }
+    }
+    retainStfRawRatio(stfGateCache, score);
+    void persistStfRawRatio(identity, score);
+  } finally {
+    pool.terminate();
+  }
+  infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
+  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+}
+
+async function renderStfCoCRmsDiagnostic(
+  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
+  width, height, outputColorSpace, weightMode: "linear" | "squared",
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+) {
+  const modeName = weightMode === "squared" ? "EXP (CoC2)" : "EXP (CoC)";
+  const startedAt = performance.now();
+  const [algorithm, poolModule, coc] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
+  ]);
+  const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
+  const groups = algorithm.buildStfApertureGroups(fNumbers);
+  const normalKey = algorithm.buildStfRealGateCacheKey({
+    sessionId, width, height, alignmentPlan, matrices,
+    gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
+  });
+  const diagnosticKey = `${normalKey}:${weightMode === "squared"
+    ? "exp-coc2-signed-rms-fweight2-p3p97-v2" : "exp-coc-signed-rms-fweight1-p3p97-v2"}`;
+  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
+    resetStfGateCache();
+    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
+      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
+      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
+      base: null, baseKey: null, expanded: null, expandedKey: null };
+  }
+  const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
+  let score = stfGateCache.rawRatio;
+  if (!score) {
+    score = await restoreStfRawRatio(identity);
+    if (score) retainStfRawRatio(stfGateCache, score);
+  }
+  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
+
+  const jobs = buildLinearMergeStripeJobs(width, height);
+  const hardwareConcurrency = typeof navigator === "object"
+    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
+  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
+  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
+  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
+    jobCount: jobs.length,
+    config: {
+      sessionId,
+      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
+        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
+      matrices,
+      gains: new Float32Array(mergePlan.gains),
+      scaledLogs: new Float32Array(mergePlan.scaledLogs),
+      weights: new Float32Array(mergePlan.weights),
+      fNumbers,
+    },
+    workerUrl, hardwareConcurrency,
+  });
+  try {
+    if (pool.ready.groupCount !== groups.groupFNumbers.length) {
+      throw new Error(`${modeName} F-number groups changed in the Worker.`);
+    }
+    const sampleGrid = algorithm.buildStfSampleGrid(width, height);
+    const brightnessSamples = Array.from({ length: inputInfos.length },
+      () => [[], [], []] as [number[], number[], number[]]);
+    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
+    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
+      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
+    });
+    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
+    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+    const baselineSamples: number[] = [];
+    setProgress(`${modeName} sampling maximum-F Sobel 0/${jobs.length}...`);
+    await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
+      setProgress(`${modeName} sampling maximum-F Sobel ${completed}/${total}...`);
+    });
+    const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+    score = new Float32Array(width * height);
+    setProgress(`${modeName} analyzing RMS 0/${jobs.length}...`);
+    await pool.runCoCRmsJobs(jobs, tau, weightMode, (job, values, completed, total) => {
+      if (values.length !== width * job.height) throw new Error(`${modeName} stripe geometry mismatch.`);
+      score!.set(values, job.y * width);
+      setProgress(`${modeName} analyzing RMS ${completed}/${total}...`);
+    });
+    // EXP CoC/CoC2 use one P3-P97 mapping on the complete RMS map,
+    // immediately before caching and visualizing it.
+    algorithm.normalizeStfLogRatioBufferInPlace(score);
+    retainStfRawRatio(stfGateCache, score);
+    void persistStfRawRatio(identity, score);
+  } finally {
+    pool.terminate();
+  }
+  infoTrace?.add(`STF ${modeName} RMS`, performance.now() - startedAt, "Merge");
+  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+}
+
+async function renderStfRawOverCoC2Diagnostic(
+  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
+  width, height, outputColorSpace,
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+) {
+  const modeName = "EXP (raw/CoC2)";
+  const startedAt = performance.now();
+  const [algorithm, poolModule, coc] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
+  ]);
+  const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
+  const groups = algorithm.buildStfApertureGroups(fNumbers);
+  const normalKey = algorithm.buildStfRealGateCacheKey({
+    sessionId, width, height, alignmentPlan, matrices,
+    gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
+  });
+  const diagnosticKey = `${normalKey}:exp-raw-over-coc2-one-p3p97-v2`;
+  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
+    resetStfGateCache();
+    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
+      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
+      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
+      base: null, baseKey: null, expanded: null, expandedKey: null };
+  }
+  const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
+  let score = stfGateCache.rawRatio;
+  if (!score) {
+    score = await restoreStfRawRatio(identity);
+    if (score) retainStfRawRatio(stfGateCache, score);
+  }
+  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
+
+  const jobs = buildLinearMergeStripeJobs(width, height);
+  const hardwareConcurrency = typeof navigator === "object"
+    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
+  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
+  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
+  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
+    jobCount: jobs.length,
+    config: {
+      sessionId,
+      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
+        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
+      matrices,
+      gains: new Float32Array(mergePlan.gains),
+      scaledLogs: new Float32Array(mergePlan.scaledLogs),
+      weights: new Float32Array(mergePlan.weights),
+      fNumbers,
+    },
+    workerUrl, hardwareConcurrency,
+  });
+  try {
+    if (pool.ready.groupCount !== groups.groupFNumbers.length) {
+      throw new Error(`${modeName} F-number groups changed in the Worker.`);
+    }
+    const sampleGrid = algorithm.buildStfSampleGrid(width, height);
+    const brightnessSamples = Array.from({ length: inputInfos.length },
+      () => [[], [], []] as [number[], number[], number[]]);
+    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
+    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
+      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
+    });
+    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
+    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+
+    const baselineSamples: number[] = [];
+    setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
+    await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
+      setProgress(`${modeName} sampling CoC2 baseline ${completed}/${total}...`);
+    });
+    const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+    const coc2Map = new Float32Array(width * height);
+    const fineMap = new Float32Array(width * height);
+    const coarseMap = new Float32Array(width * height);
+    const sharpnessSamples: number[] = [];
+    setProgress(`${modeName} analyzing raw ratio and CoC2 0/${jobs.length}...`);
+    await pool.runRawCoC2AnalysisJobs(jobs, false, tau, "squared", (job, result, completed, total) => {
+      const pixels = width * job.height;
+      if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
+        throw new Error(`${modeName} analysis geometry is invalid.`);
+      }
+      fineMap.set(result.fine, job.y * width);
+      coarseMap.set(result.coarse, job.y * width);
+      coc2Map.set(result.coc2, job.y * width);
+      for (let index = 0; index < result.coarseSamples.length; index += 1) {
+        sharpnessSamples.push(result.coarseSamples[index]);
+      }
+      setProgress(`${modeName} analyzing raw ratio and CoC2 ${completed}/${total}...`);
+    }, "normal");
+    const rawLogRatio = algorithm.buildStfPreVolumeClosingLogRatioInto(
+      fineMap, coarseMap, sharpnessSamples, width, height);
+    const epsilon = Math.max(1e-12, algorithm.deriveStfFiniteMedian(coc2Map) / 32);
+    score = new Float32Array(width * height);
+    coc.buildStfRawOverCoC2Into(rawLogRatio, coc2Map, epsilon, score);
+    // The only P3-P97 mapping is applied to the fully composed ratio.
+    algorithm.normalizeStfLogRatioBufferInPlace(score);
+    retainStfRawRatio(stfGateCache, score);
+    void persistStfRawRatio(identity, score);
+  } finally {
+    pool.terminate();
+  }
+  infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
+  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+}
+
+async function renderStfRawSqrtCoherenceOverCoC2Diagnostic(
+  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
+  width, height, outputColorSpace,
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+) {
+  const modeName = "EXP (raw*coherence/CoC2)";
+  const startedAt = performance.now();
+  const [algorithm, poolModule, coc] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
+  ]);
+  const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
+  const groups = algorithm.buildStfApertureGroups(fNumbers);
+  const normalKey = algorithm.buildStfRealGateCacheKey({
+    sessionId, width, height, alignmentPlan, matrices,
+    gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
+  });
+  const diagnosticKey = `${normalKey}:exp-raw-sqrt-coherence-over-coc2-one-p3p97-v2`;
+  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
+    resetStfGateCache();
+    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
+      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
+      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
+      base: null, baseKey: null, expanded: null, expandedKey: null };
+  }
+  const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
+  let score = stfGateCache.rawRatio;
+  if (!score) {
+    score = await restoreStfRawRatio(identity);
+    if (score) retainStfRawRatio(stfGateCache, score);
+  }
+  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
+
+  const jobs = buildLinearMergeStripeJobs(width, height);
+  const hardwareConcurrency = typeof navigator === "object"
+    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
+  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
+  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
+  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
+    jobCount: jobs.length,
+    config: {
+      sessionId,
+      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
+        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
+      matrices,
+      gains: new Float32Array(mergePlan.gains),
+      scaledLogs: new Float32Array(mergePlan.scaledLogs),
+      weights: new Float32Array(mergePlan.weights),
+      fNumbers,
+    },
+    workerUrl, hardwareConcurrency,
+  });
+  try {
+    if (pool.ready.groupCount !== groups.groupFNumbers.length) {
+      throw new Error(`${modeName} F-number groups changed in the Worker.`);
+    }
+    const sampleGrid = algorithm.buildStfSampleGrid(width, height);
+    const brightnessSamples = Array.from({ length: inputInfos.length },
+      () => [[], [], []] as [number[], number[], number[]]);
+    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
+    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
+      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
+    });
+    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
+    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+
+    const baselineSamples: number[] = [];
+    setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
+    await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
+      setProgress(`${modeName} sampling CoC2 baseline ${completed}/${total}...`);
+    });
+    const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+    const coc2Map = new Float32Array(width * height);
+    const fineMap = new Float32Array(width * height);
+    const coarseMap = new Float32Array(width * height);
+    const coherenceMap = new Float32Array(width * height);
+    const sharpnessSamples: number[] = [];
+    setProgress(`${modeName} analyzing raw ratio, coherence and CoC2 0/${jobs.length}...`);
+    await pool.runRawCoC2AnalysisJobs(jobs, false, tau, "squared", (job, result, completed, total) => {
+      const pixels = width * job.height;
+      if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.coherence || result.coherence.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
+        throw new Error(`${modeName} analysis geometry is invalid.`);
+      }
+      fineMap.set(result.fine, job.y * width);
+      coarseMap.set(result.coarse, job.y * width);
+      coherenceMap.set(result.coherence, job.y * width);
+      coc2Map.set(result.coc2, job.y * width);
+      for (let index = 0; index < result.coarseSamples.length; index += 1) {
+        sharpnessSamples.push(result.coarseSamples[index]);
+      }
+      setProgress(`${modeName} analyzing raw ratio, coherence and CoC2 ${completed}/${total}...`);
+    }, "coherence");
+    const rawLogRatio = algorithm.buildStfPreVolumeClosingLogRatioInto(
+      fineMap, coarseMap, sharpnessSamples, width, height);
+    const epsilon = Math.max(1e-12, algorithm.deriveStfFiniteMedian(coc2Map) / 32);
+    score = new Float32Array(width * height);
+    coc.buildStfRawOverCoC2Into(rawLogRatio, coc2Map, epsilon, score);
+    // Normalize once, before applying coherence. Never renormalize after the
+    // modulation: it may only suppress raw/CoC2, not boost highlights.
+    algorithm.normalizeStfLogRatioBufferInPlace(score);
+    coc.modulateStfUnitGateWithSqrtCoherenceInPlace(score, coherenceMap);
+    retainStfRawRatio(stfGateCache, score);
+    void persistStfRawRatio(identity, score);
+  } finally {
+    pool.terminate();
+  }
+  infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
+  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+}
+
+async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
+  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
+  width, height, outputColorSpace,
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+) {
+  const modeName = "EXP (raw*(1-noise C)/CoC2)";
+  const startedAt = performance.now();
+  const [algorithm, poolModule, coc, noise] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-noise-mask"),
+  ]);
+  const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
+  const groups = algorithm.buildStfApertureGroups(fNumbers);
+  const normalKey = algorithm.buildStfRealGateCacheKey({
+    sessionId, width, height, alignmentPlan, matrices,
+    gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
+  });
+  const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
+  const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
+  const diagnosticKey = `${normalKey}:exp-raw-inverse-noise-c-over-coc2-v3:${subjectArea}:${sourceWeightsKey}`;
+  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
+    resetStfGateCache();
+    stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
+      manualMask: null, manualMaskKey: null, source: null, sourceWeightsKey: null,
+      mask: null, maskSubjectArea: null, maskKey: null, maskInfo: null,
+      base: null, baseKey: null, expanded: null, expandedKey: null };
+  }
+  const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
+  let score = stfGateCache.rawRatio;
+  if (!score) {
+    score = await restoreStfRawRatio(identity);
+    if (score) retainStfRawRatio(stfGateCache, score);
+  }
+  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
+
+  const jobs = buildLinearMergeStripeJobs(width, height);
+  const hardwareConcurrency = typeof navigator === "object"
+    ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
+  const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
+  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
+  const pool = await poolModule.StfAdditionalBlurWorkerPool.create({
+    jobCount: jobs.length,
+    config: {
+      sessionId,
+      alignmentPlan: { normalizationMode: alignmentPlan.normalizationMode,
+        targetWidth: alignmentPlan.targetWidth, targetHeight: alignmentPlan.targetHeight },
+      matrices,
+      gains: new Float32Array(mergePlan.gains),
+      scaledLogs: new Float32Array(mergePlan.scaledLogs),
+      weights: new Float32Array(mergePlan.weights),
+      fNumbers,
+    },
+    workerUrl, hardwareConcurrency,
+  });
+  try {
+    if (pool.ready.groupCount !== groups.groupFNumbers.length) {
+      throw new Error(`${modeName} F-number groups changed in the Worker.`);
+    }
+    const sampleGrid = algorithm.buildStfSampleGrid(width, height);
+    const brightnessSamples = Array.from({ length: inputInfos.length },
+      () => [[], [], []] as [number[], number[], number[]]);
+    setProgress(`${modeName} sampling RGB brightness 0/${jobs.length}...`);
+    await pool.sampleBrightnessStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      algorithm.appendStfPerImageChannelSamplesFromPacked(brightnessSamples, values);
+      setProgress(`${modeName} sampling RGB brightness ${completed}/${total}...`);
+    });
+    const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
+    await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
+
+    const baselineSamples: number[] = [];
+    setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
+    await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
+      for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
+      setProgress(`${modeName} sampling CoC2 baseline ${completed}/${total}...`);
+    });
+    const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+    const coc2Map = new Float32Array(width * height);
+    const fineMap = new Float32Array(width * height);
+    const coarseMap = new Float32Array(width * height);
+    const luminance = new Float32Array(width * height);
+    const sharpnessSamples: number[] = [];
+    setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 0/${jobs.length}...`);
+    await pool.runRawCoC2AnalysisJobs(jobs, false, tau, "squared", (job, result, completed, total) => {
+      const pixels = width * job.height;
+      if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.luminance || result.luminance.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
+        throw new Error(`${modeName} analysis geometry is invalid.`);
+      }
+      fineMap.set(result.fine, job.y * width);
+      coarseMap.set(result.coarse, job.y * width);
+      coc2Map.set(result.coc2, job.y * width);
+      luminance.set(result.luminance, job.y * width);
+      for (let index = 0; index < result.coarseSamples.length; index += 1) {
+        sharpnessSamples.push(result.coarseSamples[index]);
+      }
+      setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 ${completed}/${total}...`);
+    }, "normal", true);
+
+    const rawLogRatio = algorithm.buildStfPreVolumeClosingLogRatioInto(
+      fineMap, coarseMap, sharpnessSamples, width, height);
+    const epsilon = Math.max(1e-12, algorithm.deriveStfFiniteMedian(coc2Map) / 32);
+    score = new Float32Array(width * height);
+    coc.buildStfRawOverCoC2Into(rawLogRatio, coc2Map, epsilon, score);
+    algorithm.normalizeStfLogRatioBufferInPlace(score);
+
+    const spatialCoherence = noise.buildStfSpatialCoherenceFromLuminance(luminance, width, height);
+    let inverseNoiseC = noise.buildStfNoiseMaskB(spatialCoherence);
+    const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
+    inverseNoiseC = noise.buildStfNoiseMaskC(inverseNoiseC, coarseMap, spatialCoherence, width, height, coarseP50, inverseNoiseC);
+    noise.applyStfNoiseMaskSubjectAreaLinearInPlace(inverseNoiseC, subjectArea);
+    noise.invertStfNoiseMaskInPlace(inverseNoiseC);
+    for (let i = 0; i < score.length; i += 1) {
+      score[i] = Math.fround(score[i] * inverseNoiseC[i]);
+    }
+
+    retainStfRawRatio(stfGateCache, score);
+    void persistStfRawRatio(identity, score);
+  } finally {
+    pool.terminate();
+  }
+  infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
+  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+}
+
 async function mergeStfWithPostprocess(
   sessionId, sessionCreatedAt, reader, alignmentPlan, matrices, inputInfos, mergePlan, width, height, outputColorSpace,
   infoTrace: { previewMs: number; add: (label: string, durationMs: number, includedIn?: string) => void; warnings: string[] } | null = null,
@@ -4284,6 +4844,27 @@ async function mergeStfWithPostprocess(
 ) {
   const plan = mergePlan.stfPostprocessPlan;
   if (!plan?.enabled) throw new Error("STF Postprocess was invoked while disabled.");
+  if (plan.experimentMode === "raw-over-coc2") {
+    return renderStfRawOverCoC2Diagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
+      inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
+  }
+  if (plan.experimentMode === "raw-sqrt-coherence-over-coc2") {
+    return renderStfRawSqrtCoherenceOverCoC2Diagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
+      inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
+  }
+  if (plan.experimentMode === "raw-inverse-noise-c-over-coc2") {
+    return renderStfRawInverseNoiseCOverCoC2Diagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
+      inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
+  }
+  if (plan.experimentMode === "noise-b" || plan.experimentMode === "noise-c" || plan.experimentMode === "inverse-noise-c" || plan.experimentMode === "noise-d") {
+    return renderStfNoiseDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
+      inputInfos, mergePlan, width, height, outputColorSpace, plan.experimentMode, infoTrace);
+  }
+  if (plan.experimentMode === "coc" || plan.experimentMode === "coc2") {
+    return renderStfCoCRmsDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
+      inputInfos, mergePlan, width, height, outputColorSpace,
+      plan.experimentMode === "coc2" ? "squared" : "linear", infoTrace);
+  }
   const manualMode = plan.manualGateProcessMode ?? "off";
   const manualInfo = manualMode !== "off" ? mergePlan.stfManualGate : null;
   if (manualMode !== "off" && (!manualInfo || !manualInfo.strokes?.length)) {
@@ -4306,7 +4887,7 @@ async function mergeStfWithPostprocess(
   // The production gate always uses the original 16MP Sobel map, without
   // Coherence. Isolate diagnostic maps and never reuse old coherent gate caches.
   const gateVariant = experimentMode === "raw-ratio" ? "exp-raw-ratio-production-preclose-v3"
-    : experimentMode === "coherence" ? "exp-coherence-v1" : "sobel-only-v1";
+    : experimentMode === "coherence" ? "exp-coherence-p3p97-v2" : "sobel-only-v1";
   const gateKey = `${standardGateKey}:${gateVariant}`;
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
@@ -4349,7 +4930,7 @@ async function mergeStfWithPostprocess(
   const hardwareConcurrency = typeof navigator === "object"
     ? Math.max(1, Math.floor(navigator.hardwareConcurrency || 4)) : 4;
   const workerUrl = new URL("/generated/local-stack-studio/stf-additional-blur.worker.js", window.location.origin);
-  workerUrl.searchParams.set("revision", "stf-exp-raw-ratio-production-preclose-20261208-v2");
+  workerUrl.searchParams.set("revision", STF_ADDITIONAL_BLUR_WORKER_REVISION);
   let pool = null;
   let source = null;
   let activeRatio = cache.ratio;
@@ -4492,7 +5073,10 @@ async function mergeStfWithPostprocess(
         cacheStfRestoreReferenceSample(restoreReferenceCapture.key, samples.finish());
       }
       if (coherenceMap) {
-        // Already [0,1]: directional agreement across all real frames.
+        // One final P3-P97 mapping for the independent coherence EXP.
+        // The composite mode instead uses its unnormalized coherence as an
+        // additional suppressor after normalizing raw/CoC2.
+        algorithm.normalizeStfLogRatioBufferInPlace(coherenceMap);
         rawRatio = coherenceMap;
         retainStfRawRatio(cache, rawRatio);
         void persistStfRawRatio(rawRatioIdentity, rawRatio);

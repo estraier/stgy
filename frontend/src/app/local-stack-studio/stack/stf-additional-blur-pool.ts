@@ -46,6 +46,20 @@ export class StfAdditionalBlurWorkerPool {
     analysisMode: "normal" | "coherence") {
     return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource, analysisMode), onComplete);
   }
+  runRawCoC2AnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean, tau: number,
+    weightMode: "linear" | "squared",
+    onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>,
+    analysisMode: "normal" | "coherence", includeLuminance = false) {
+    return this.runJobs(jobs, (client, job) => client.analyzeRawCoC2Stripe(job, includeSource, analysisMode, tau, weightMode, includeLuminance), onComplete);
+  }
+  sampleCoCRmsBaselineStripes(jobs: readonly LinearMergeStripeJob[], grid: StfSampleGrid,
+    onComplete: (job: LinearMergeStripeJob, values: Float32Array, completed: number, total: number) => void | Promise<void>) {
+    return this.runJobs(jobs, (client, job) => client.sampleCoCRmsBaselineStripe(job, grid), onComplete);
+  }
+  runCoCRmsJobs(jobs: readonly LinearMergeStripeJob[], tau: number, weightMode: "linear" | "squared",
+    onComplete: (job: LinearMergeStripeJob, values: Float32Array, completed: number, total: number) => void | Promise<void>) {
+    return this.runJobs(jobs, (client, job) => client.analyzeCoCRmsStripe(job, tau, weightMode), onComplete);
+  }
   runGateExpansionJobs(jobs: readonly LinearMergeStripeJob[],
     buildRequest: (job: LinearMergeStripeJob) => StfAdditionalBlurExpandGateRequest,
     onComplete: (job: LinearMergeStripeJob, result: Float32Array, completed: number, total: number) => void | Promise<void>) {
