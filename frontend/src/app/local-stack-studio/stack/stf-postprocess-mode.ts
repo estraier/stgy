@@ -2,7 +2,7 @@
 export const STF_POSTPROCESS_MODE_VALUES = [
   "none", "blur-weak", "blur-medium", "blur-strong", "restore",
   "restore-blur-weak", "restore-blur-medium", "restore-blur-strong",
-  "gate-blur", "gate-restore", "exp-raw-ratio", "exp-coherence", "exp-coc", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d",
+  "gate-blur", "gate-restore", "exp-raw-ratio", "exp-coherence", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d",
 ] as const;
 export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
 export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
@@ -22,7 +22,7 @@ export type StfPostprocessOptions = {
 
 export type StfPostprocessPlan = StfPostprocessOptions & {
   manualGate: StfManualGateMode;
-  experimentMode: "raw-ratio" | "coherence" | "coc" | "coc2" | "raw-over-coc2" | "raw-sqrt-coherence-over-coc2" | "raw-inverse-noise-c-over-coc2" | "noise-b" | "noise-c" | "inverse-noise-c" | "noise-d" | null;
+  experimentMode: "raw-ratio" | "coherence" | "coc2" | "raw-over-coc2" | "raw-sqrt-coherence-over-coc2" | "raw-inverse-noise-c-over-coc2" | "noise-b" | "noise-c" | "inverse-noise-c" | "noise-d" | null;
   manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2" | "gamma3";
   enabled: boolean;
   blurEnabled: boolean;
@@ -50,7 +50,6 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
   }
   const experimentMode = options.mode === "exp-raw-ratio" ? "raw-ratio"
     : options.mode === "exp-coherence" ? "coherence"
-    : options.mode === "exp-coc" ? "coc"
     : options.mode === "exp-coc2" ? "coc2"
     : options.mode === "exp-raw-coc2" ? "raw-over-coc2"
     : options.mode === "exp-raw-coherence-coc2" ? "raw-sqrt-coherence-over-coc2"

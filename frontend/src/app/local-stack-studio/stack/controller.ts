@@ -1158,7 +1158,6 @@ function updateStfPostprocessOptionsVisibility() {
   const shapingActive = postprocessActive && !isStfExperimentModeSelected();
   const primaryVisible = shapingActive || noiseCActive;
   const tuningVisible = shapingActive && stfPostprocessTuneExpanded;
-
   stfPostprocessPrimaryOptions.classList.toggle("hidden", !primaryVisible);
   stfPostprocessPrimaryOptions.classList.toggle("flex", primaryVisible);
   stfPostprocessTune.classList.toggle("hidden", !shapingActive);
@@ -4291,7 +4290,6 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
 const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-exp-coc2-rms-20261208-v2";
-
 /** Independent noise structure diagnostics. B tests spatial coherence alone;
  * C additionally tests the presence of nearby structured edge evidence. */
 async function renderStfNoiseDiagnostic(
@@ -4317,8 +4315,8 @@ async function renderStfNoiseDiagnostic(
   // raw/CoC2, it must be invalidated when the image merge weights change.
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
   const diagnosticKey = variant === "inverse-noise-c"
-    ? `${normalKey}:exp-inverse-noise-c-subject-linear-v3:${subjectArea}:${sourceWeightsKey}`
-    : `${normalKey}:${variant}-spatial-only-v7:${variant === "noise-c" ? subjectArea : "fixed"}:${sourceWeightsKey}`;
+    ? `${normalKey}:exp-inverse-noise-c-subject-linear-fixed4mp-v4:${subjectArea}:${sourceWeightsKey}`
+    : `${normalKey}:${variant}-spatial-fixed4mp-v8:${variant === "noise-b" ? "fixed" : subjectArea}:${sourceWeightsKey}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
@@ -4380,18 +4378,19 @@ async function renderStfNoiseDiagnostic(
       }
       setProgress(`${modeName} analyzing noise evidence ${completed}/${total}...`);
     }, "normal");
-    const spatialCoherence = noise.buildStfSpatialCoherenceFromLinear(source, width, height);
-    score = noise.buildStfNoiseMaskB(spatialCoherence);
-    if (variant === "noise-c" || variant === "inverse-noise-c" || variant === "noise-d") {
-      const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
-      score = noise.buildStfNoiseMaskC(score, coarseMap, spatialCoherence, width, height, coarseP50, score);
-      if (variant === "noise-c" || variant === "inverse-noise-c") {
-        score = noise.applyStfNoiseMaskSubjectAreaLinearInPlace(score, subjectArea);
-        if (variant === "inverse-noise-c") noise.invertStfNoiseMaskInPlace(score);
-      }
-      if (variant === "noise-d") {
+    const coarseP50 = variant === "noise-b" ? 0 : algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
+    if (variant === "noise-b") {
+      const spatialCoherence = noise.buildStfSpatialCoherenceFromLinear(source, width, height);
+      score = noise.buildStfNoiseMaskB(spatialCoherence);
+    } else {
+      const normalizedNoiseC = noise.buildStfNoiseCFromLinearAt4MP(source, coarseMap, width, height, coarseP50, subjectArea);
+      if (variant === "noise-c") {
+        score = normalizedNoiseC;
+      } else if (variant === "inverse-noise-c") {
+        score = noise.invertStfNoiseMaskInPlace(normalizedNoiseC);
+      } else {
         const grain = noise.buildStfGrainMaskFromLinear(source, width, height);
-        score = noise.buildStfNoiseMaskD(score, grain, score);
+        score = noise.buildStfNoiseMaskD(normalizedNoiseC, grain, normalizedNoiseC);
       }
     }
     retainStfRawRatio(stfGateCache, score);
@@ -4408,7 +4407,7 @@ async function renderStfCoCRmsDiagnostic(
   width, height, outputColorSpace, weightMode: "linear" | "squared",
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
-  const modeName = weightMode === "squared" ? "EXP (CoC2)" : "EXP (CoC)";
+  const modeName = "EXP (CoC)";
   const startedAt = performance.now();
   const [algorithm, poolModule, coc] = await Promise.all([
     import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
@@ -4419,8 +4418,7 @@ async function renderStfCoCRmsDiagnostic(
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  const diagnosticKey = `${normalKey}:${weightMode === "squared"
-    ? "exp-coc2-signed-rms-fweight2-p3p97-v2" : "exp-coc-signed-rms-fweight1-p3p97-v2"}`;
+  const diagnosticKey = `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v2`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
@@ -4500,7 +4498,7 @@ async function renderStfRawOverCoC2Diagnostic(
   width, height, outputColorSpace,
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
-  const modeName = "EXP (raw/CoC2)";
+  const modeName = "EXP (raw/CoC)";
   const startedAt = performance.now();
   const [algorithm, poolModule, coc] = await Promise.all([
     import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
@@ -4607,7 +4605,7 @@ async function renderStfRawSqrtCoherenceOverCoC2Diagnostic(
   width, height, outputColorSpace,
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
-  const modeName = "EXP (raw*coherence/CoC2)";
+  const modeName = "EXP (raw*coherence/CoC)";
   const startedAt = performance.now();
   const [algorithm, poolModule, coc] = await Promise.all([
     import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
@@ -4718,7 +4716,7 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
   width, height, outputColorSpace,
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
-  const modeName = "EXP (raw*(1-noise C)/CoC2)";
+  const modeName = "EXP (raw*(1-noise C)/CoC)";
   const startedAt = performance.now();
   const [algorithm, poolModule, coc, noise] = await Promise.all([
     import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-noise-mask"),
@@ -4731,7 +4729,7 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
   });
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = `${normalKey}:exp-raw-inverse-noise-c-over-coc2-v3:${subjectArea}:${sourceWeightsKey}`;
+  const diagnosticKey = `${normalKey}:exp-raw-inverse-noise-c-over-coc2-fixed4mp-v2:${subjectArea}:${sourceWeightsKey}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, rawRatio: null, ratio: null,
@@ -4816,12 +4814,11 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
     coc.buildStfRawOverCoC2Into(rawLogRatio, coc2Map, epsilon, score);
     algorithm.normalizeStfLogRatioBufferInPlace(score);
 
-    const spatialCoherence = noise.buildStfSpatialCoherenceFromLuminance(luminance, width, height);
-    let inverseNoiseC = noise.buildStfNoiseMaskB(spatialCoherence);
     const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
-    inverseNoiseC = noise.buildStfNoiseMaskC(inverseNoiseC, coarseMap, spatialCoherence, width, height, coarseP50, inverseNoiseC);
-    noise.applyStfNoiseMaskSubjectAreaLinearInPlace(inverseNoiseC, subjectArea);
-    noise.invertStfNoiseMaskInPlace(inverseNoiseC);
+    const maskStarted = performance.now();
+    const inverseNoiseC = noise.buildStfInverseNoiseCFromLuminanceAt4MP(
+      luminance, coarseMap, width, height, coarseP50, subjectArea);
+    console.info(`[STF noise C resolution] ${modeName}: fixed 4MP mask ${Math.round(performance.now() - maskStarted)}ms`);
     for (let i = 0; i < score.length; i += 1) {
       score[i] = Math.fround(score[i] * inverseNoiseC[i]);
     }
@@ -4860,10 +4857,9 @@ async function mergeStfWithPostprocess(
     return renderStfNoiseDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height, outputColorSpace, plan.experimentMode, infoTrace);
   }
-  if (plan.experimentMode === "coc" || plan.experimentMode === "coc2") {
+  if (plan.experimentMode === "coc2") {
     return renderStfCoCRmsDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
-      inputInfos, mergePlan, width, height, outputColorSpace,
-      plan.experimentMode === "coc2" ? "squared" : "linear", infoTrace);
+      inputInfos, mergePlan, width, height, outputColorSpace, "squared", infoTrace);
   }
   const manualMode = plan.manualGateProcessMode ?? "off";
   const manualInfo = manualMode !== "off" ? mergePlan.stfManualGate : null;

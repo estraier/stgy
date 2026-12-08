@@ -9,7 +9,7 @@ describe("STF Postprocess production option specification", () => {
     expect([...STF_POSTPROCESS_MODE_VALUES]).toEqual([
       "none", "blur-weak", "blur-medium", "blur-strong", "restore",
       "restore-blur-weak", "restore-blur-medium", "restore-blur-strong", "gate-blur", "gate-restore",
-      "exp-raw-ratio", "exp-coherence", "exp-coc", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d",
+      "exp-raw-ratio", "exp-coherence", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d",
     ]);
     expect([...STF_POSTPROCESS_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
     expect(STF_SUBJECT_AREA_VALUES).toHaveLength(17);
@@ -205,18 +205,7 @@ describe("STF Manual gate selection", () => {
   });
 });
 
-test("EXP (CoC) and EXP (CoC2) use independent ungated and untuned previews", () => {
-  const coc = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "exp-coc", manualGate: "edit" });
-  expect(coc.experimentMode).toBe("coc");
-  expect(coc.enabled).toBe(true);
-  expect(coc.gateOnly).toBe(true);
-  expect(coc.manualGate).toBe("off");
-  expect(coc.blurEnabled).toBe(false);
-  expect(coc.restoreEnabled).toBe(false);
-  expect(coc.areaExponent).toBeNull();
-  expect(coc.effectiveSubjectArea).toBeNull();
-  expect(coc.blurStrengthMultiplier).toBeNull();
-  expect(() => resolveStfGateExpansionMultiplier(coc)).toThrow();
+test("EXP (CoC2) uses an independent ungated and untuned preview", () => {
   const coc2 = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
     mode: "exp-coc2", manualGate: "edit" });
   expect(coc2.experimentMode).toBe("coc2");

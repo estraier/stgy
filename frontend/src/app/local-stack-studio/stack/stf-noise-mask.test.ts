@@ -7,9 +7,73 @@ import {
   applyStfNoiseMaskSubjectAreaLinearInPlace,
   invertStfNoiseMaskInPlace,
   buildStfNoiseMaskD,
+  downsampleStfNoiseCInputs,
+  benchmarkStfNoiseCResolutions,
+  buildStfInverseNoiseCAtResolution,
+  buildStfNoiseCFromLinearAt4MP,
+  buildStfInverseNoiseCFromLuminanceAt4MP,
+  upsampleStfNoiseCUnitMask,
 } from "./stf-noise-mask";
 
 describe("STF noise masks", () => {
+  test("noise C Full selection reproduces the independent original calculation", () => {
+    const width = 17, height = 13;
+    const luminance = Float32Array.from({ length: width * height }, (_, i) =>
+      ((i * 13 + Math.floor(i / width) * 5) % 67) / 67);
+    const coarse = Float32Array.from({ length: width * height }, (_, i) =>
+      ((i * 17 + 3) % 31) / 31);
+    const spatial = buildStfSpatialCoherenceFromLuminance(luminance, width, height);
+    let expected = buildStfNoiseMaskB(spatial);
+    expected = buildStfNoiseMaskC(expected, coarse, spatial, width, height, 0.4, expected);
+    applyStfNoiseMaskSubjectAreaLinearInPlace(expected, 0.3);
+    invertStfNoiseMaskInPlace(expected);
+    const actual = buildStfInverseNoiseCAtResolution(luminance, coarse, width, height, 0.4, 0.3, "full");
+    expect(Array.from(actual)).toEqual(Array.from(expected));
+  });
+
+  test("fixed 4MP noise C interpolates the normalized mask and inverse mask", () => {
+    const width = 2400, height = 2000; // 4.8MP: 8MP is exact Full, 4MP requires resize.
+    const pixels = width * height;
+    const luminance = new Float32Array(pixels);
+    const coarse = new Float32Array(pixels);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = y * width + x;
+        luminance[i] = Math.fround((0.25 + 0.3 * ((x % 37) / 37) + 0.2 * ((y % 43) / 43)));
+        coarse[i] = Math.fround(0.1 + 0.3 * ((x + y) % 29) / 29);
+      }
+    }
+    const rgb = new Float32Array(pixels * 3);
+    for (let p = 0, j = 0; p < pixels; p++, j += 3) {
+      rgb[j] = luminance[p];
+      rgb[j + 1] = Math.min(1, luminance[p] * 0.9 + 0.03);
+      rgb[j + 2] = Math.min(1, luminance[p] * 0.8 + 0.07);
+    }
+    const four = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3);
+    expect(four.length).toBe(pixels);
+    for (const i of [0, 1, 77, width + 7, Math.floor(pixels / 2), pixels - 1]) {
+      expect(four[i]).toBeGreaterThanOrEqual(0);
+      expect(four[i]).toBeLessThanOrEqual(1);
+    }
+    const inverse = buildStfInverseNoiseCFromLuminanceAt4MP(luminance, coarse, width, height, 0.2, 0.3);
+    for (let i = 0; i < pixels; i++) {
+      expect(inverse[i]).toBeCloseTo(1 - four[i], 5);
+    }
+    expect(() => buildStfInverseNoiseCAtResolution(luminance, coarse, width, height, 0.2, 0.3, "unknown" as "full")).toThrow();
+  });
+
+  test("noise C bilinear mask enlargement respects pixel centers and preserves constants", () => {
+    const values = Float32Array.from([0, 1, 1, 0]);
+    const enlarged = upsampleStfNoiseCUnitMask(values, 2, 2, 4, 4);
+    expect(Array.from(enlarged.subarray(0, 4))).toEqual([0, 0.25, 0.75, 1]);
+    expect(enlarged[5]).toBeCloseTo(0.375, 6);
+    expect(enlarged[10]).toBeCloseTo(0.375, 6);
+    expect(enlarged[15]).toBe(0);
+    const constant = upsampleStfNoiseCUnitMask(Float32Array.from([0.3]), 1, 1, 5, 5);
+    for (const v of constant) expect(v).toBeCloseTo(0.3, 6);
+    expect(() => upsampleStfNoiseCUnitMask(values, 2, 2, 1, 4)).toThrow();
+  });
+
   test("spatial coherence is high on a straight edge and low on a flat field", () => {
     const width = 9;
     const height = 9;
@@ -180,6 +244,60 @@ describe("STF noise masks", () => {
     expect(mapped[7]).toBeCloseTo(0.7 / 2.7, 7);
     expect(mapped[8]).toBeCloseTo(1.7 / 2.7, 7);
     expect(mapped[9]).toBe(1);
+  });
+
+  test("noise C benchmark downsample keeps linear luminance, coarse, and source arrays unchanged", () => {
+    const width = 12, height = 8, pixels = width * height;
+    const rgb = new Float32Array(pixels * 3);
+    const luma = new Float32Array(pixels);
+    const coarse = new Float32Array(pixels);
+    for (let i = 0; i < pixels; i += 1) {
+      rgb[i * 3] = 0.2;
+      rgb[i * 3 + 1] = 0.4;
+      rgb[i * 3 + 2] = 0.6;
+      luma[i] = Math.fround(0.2126 * 0.2 + 0.7152 * 0.4 + 0.0722 * 0.6);
+      coarse[i] = 0.75;
+    }
+    const rgbBefore = rgb.slice(), coarseBefore = coarse.slice();
+    const reducedRgb = downsampleStfNoiseCInputs(rgb, 3, coarse, width, height, 24);
+    const reducedLuma = downsampleStfNoiseCInputs(luma, 1, coarse, width, height, 24);
+    expect(reducedRgb.width * reducedRgb.height).toBeLessThanOrEqual(24);
+    expect(reducedRgb.width).toBe(reducedLuma.width);
+    expect(reducedRgb.height).toBe(reducedLuma.height);
+    for (let i = 0; i < reducedRgb.luminance.length; i += 1) {
+      expect(reducedRgb.luminance[i]).toBeCloseTo(luma[0], 6);
+      expect(reducedLuma.luminance[i]).toBeCloseTo(luma[0], 6);
+      expect(reducedRgb.coarse[i]).toBe(0.75);
+    }
+    expect(Array.from(rgb)).toEqual(Array.from(rgbBefore));
+    expect(Array.from(coarse)).toEqual(Array.from(coarseBefore));
+    expect(() => downsampleStfNoiseCInputs(luma, 1, coarse, width, height, pixels)).toThrow();
+    expect(() => downsampleStfNoiseCInputs(rgb, 1, coarse, width, height, 24)).toThrow();
+  });
+
+  test("noise C benchmark times reduced maps but does not alter full-resolution inputs", () => {
+    const width = 32, height = 24, pixels = width * height;
+    const luma = new Float32Array(pixels);
+    const coarse = new Float32Array(pixels);
+    for (let i = 0; i < pixels; i += 1) {
+      luma[i] = Math.fround(0.15 + 0.1 * (i % 9) / 8);
+      coarse[i] = Math.fround(0.03 + 0.01 * ((i * 7) % 11));
+    }
+    const luminanceBefore = luma.slice(), coarseBefore = coarse.slice();
+    const timings = benchmarkStfNoiseCResolutions(luma, 1, coarse, width, height, 0.05, 0.3, 12.5,
+      [["8MP", 300], ["4MP", 150]]);
+    expect(timings).toHaveLength(3);
+    expect(timings[0].resolution).toBe("Full");
+    expect(timings[0].noiseCMs).toBe(12.5);
+    for (const result of timings.slice(1)) {
+      expect(result.width * result.height).toBeGreaterThan(0);
+      expect(result.width * result.height).toBeLessThanOrEqual(result.resolution === "8MP" ? 300 : 150);
+      expect(result.noiseCMs).toBeGreaterThanOrEqual(0);
+      expect(result.totalMs).toBeGreaterThanOrEqual(result.noiseCMs);
+    }
+    expect(Array.from(luma)).toEqual(Array.from(luminanceBefore));
+    expect(Array.from(coarse)).toEqual(Array.from(coarseBefore));
+    expect(benchmarkStfNoiseCResolutions(luma, 1, coarse, width, height, 0.05, 0.3, 3)).toHaveLength(1);
   });
 
   test("EXP (1-noise C) is the exact complement after P70-P100 linear mapping", () => {

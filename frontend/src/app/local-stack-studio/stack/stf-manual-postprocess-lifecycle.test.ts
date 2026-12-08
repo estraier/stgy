@@ -107,7 +107,7 @@ test("Reference frame selection preserves baked Smart masks", () => {
   expect(state.preparations).toBe(1);
 });
 
-for (const mode of ["exp-raw-ratio", "exp-coherence", "exp-coc", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d"]) {
+for (const mode of ["exp-raw-ratio", "exp-coherence", "exp-coc2", "exp-raw-coc2", "exp-raw-coherence-coc2", "exp-raw-inverse-noise-c-coc2", "exp-noise-b", "exp-noise-c", "exp-inverse-noise-c", "exp-noise-d"]) {
   test(`EXP mode ${mode} skips Manual Edit background preparation`, () => {
     const state = setup();
     // Even if no aligned editor background exists, EXP does not use it.
