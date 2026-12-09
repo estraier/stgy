@@ -1666,8 +1666,8 @@ import type {
           const previousY = clamp(y - previousFactor * forwardY * flowGateFactor * scaleY, 0, height - 1);
           const previousX0 = Math.floor(previousX);
           const previousY0 = Math.floor(previousY);
-          const previousX1 = Math.min(width - 1, previousX0 + 1);
-          const previousY1 = Math.min(height - 1, previousY0 + 1);
+          const previousX1 = previousX0 < width - 1 ? previousX0 + 1 : previousX0;
+          const previousY1 = previousY0 < height - 1 ? previousY0 + 1 : previousY0;
           const previousFx = previousX - previousX0;
           const previousFy = previousY - previousY0;
           const previousW00 = (1 - previousFx) * (1 - previousFy);
@@ -1691,8 +1691,8 @@ import type {
           const nextY = clamp(y - nextFactor * backwardY * flowGateFactor * scaleY, 0, height - 1);
           const nextX0 = Math.floor(nextX);
           const nextY0 = Math.floor(nextY);
-          const nextX1 = Math.min(width - 1, nextX0 + 1);
-          const nextY1 = Math.min(height - 1, nextY0 + 1);
+          const nextX1 = nextX0 < width - 1 ? nextX0 + 1 : nextX0;
+          const nextY1 = nextY0 < height - 1 ? nextY0 + 1 : nextY0;
           const nextFx = nextX - nextX0;
           const nextFy = nextY - nextY0;
           const nextW00 = (1 - nextFx) * (1 - nextFy);

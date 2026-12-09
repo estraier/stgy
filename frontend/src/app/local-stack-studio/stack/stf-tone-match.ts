@@ -264,6 +264,26 @@ function getGeneratedRgb16DecodeLut(): Float32Array {
   return lut;
 }
 
+// Keep decoded*weight products at Float64 precision: rounding them to
+// Float32 before adding would change the existing accumulator pixels.
+// The key is the short-lived tone plan, so tables become collectible after
+// a Virtual Source transaction. Only full-size stripes amortize table setup.
+const neutralWeightedDecodeTables = new WeakMap<StfToneMatchLut, Map<number, Float64Array>>();
+function neutralWeightedDecodeTable(lut: StfToneMatchLut, weight: number): Float64Array {
+  let plans = neutralWeightedDecodeTables.get(lut);
+  if (!plans) {
+    plans = new Map();
+    neutralWeightedDecodeTables.set(lut, plans);
+  }
+  const hit = plans.get(weight);
+  if (hit) return hit;
+  const decoded = getGeneratedRgb16DecodeLut();
+  const weighted = new Float64Array(decoded.length);
+  for (let code = 0; code < decoded.length; code++) weighted[code] = decoded[code] * weight;
+  plans.set(weight, weighted);
+  return weighted;
+}
+
 /**
  * Streamed STF virtual RGB16 hot path: decode gamma-2, tone match, and add to
  * the destination accumulator without allocating an RGB Float32 stripe.
@@ -291,6 +311,15 @@ export function addStfGeneratedRgb16StripeToAccumulator(
   }
   const neutral = Math.abs(gain - 1) <= 1e-8 && Math.abs(scaledLog) <= 1e-8;
   const decode = getGeneratedRgb16DecodeLut();
+  if (neutral && length >= 32768) {
+    const weighted = neutralWeightedDecodeTable(lut, weight);
+    for (let i = 0; i < length; i += 3) {
+      accumulator[start + i] += weighted[encoded[i]];
+      accumulator[start + i + 1] += weighted[encoded[i + 1]];
+      accumulator[start + i + 2] += weighted[encoded[i + 2]];
+    }
+    return;
+  }
   for (let i = 0; i < length; i += 3) {
     let r = decode[encoded[i]];
     let g = decode[encoded[i + 1]];

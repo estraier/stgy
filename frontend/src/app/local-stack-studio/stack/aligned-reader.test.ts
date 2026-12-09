@@ -196,7 +196,7 @@ describe("AlignedImageReader full RGB16 reads", () => {
   });
 
   test("wide images use the pixel budget as well as the row limit", async () => {
-    const width = 5000, height = 129;
+    const width = 5000, height = 320;
     sources[0] = rgb(Array.from({ length: width * height }, (_, i) => (i % 29) / 28));
     const reader = new AlignedImageReader(session(width, height),
       { normalizationMode: "feature-match", targetWidth: width, targetHeight: height },
@@ -252,7 +252,36 @@ describe("AlignedImageReader gamma2 identity fast path", () => {
     expect(actual).toEqual(await reader.readGamma2Region(0, 0, 0, 3, 2, 4));
     expect(linear).toHaveBeenCalled();
     expect(profile.directCopyImages).toBe(0);
-    expect(profile.resampleMs).toBeGreaterThanOrEqual(0);
-    expect(profile.encodeMs).toBeGreaterThanOrEqual(0);
+    expect(profile.resampleMs).toBe(0);
+    expect(profile.encodeMs).toBe(0);
+    expect(profile.fusedResampleEncodeMs).toBeGreaterThan(0);
+  });
+
+  test("fuses Gamma2 encoding for projective, center-fill and non-identity affine paths", async () => {
+    const width = 17, height = 143;
+    sources[0] = rgb(Array.from({ length: width * height }, (_, i) =>
+      Math.fround((i % 83) / 40)));
+    const cases = [
+      { mode: "feature-match" as const, outputWidth: width, outputHeight: height,
+        matrix: new Float64Array([1, 0, 0.3, 0, 1, 0, 0.00001, 0, 1]) },
+      { mode: "center-fill" as const, outputWidth: width + 6, outputHeight: height + 3,
+        matrix: identity },
+      { mode: "feature-match" as const, outputWidth: width, outputHeight: height,
+        matrix: new Float64Array([1, 0.04, 0.1, -0.03, 1, -0.2, 0, 0, 1]) },
+    ];
+    for (const variant of cases) {
+      const reader = new AlignedImageReader(session(width, height),
+        { normalizationMode: variant.mode, targetWidth: variant.outputWidth,
+          targetHeight: variant.outputHeight },
+        { matrices: [variant.matrix] });
+      const profile = createAlignedGamma2ReadProfile();
+      const actual = await reader.readGamma2Image(0, 4, profile);
+      const legacy = await reader.readGamma2Region(0, 0, 0, variant.outputWidth, variant.outputHeight, 4);
+      expect(actual).toEqual(legacy);
+      expect(profile.resampleMs).toBe(0);
+      expect(profile.encodeMs).toBe(0);
+      expect(profile.fusedResampleEncodeMs).toBeGreaterThan(0);
+      expect(profile.directCopyImages).toBe(0);
+    }
   });
 });

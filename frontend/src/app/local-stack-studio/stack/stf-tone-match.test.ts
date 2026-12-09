@@ -142,6 +142,27 @@ describe("STF tone matching", () => {
     }
   });
 
+  test("large neutral virtual stripes preserve the historical Float32 accumulator bits", () => {
+    // Exercise the Float64 weighted-decode table (large-stripe hot path),
+    // including exact zeros, near-white values and both initial offsets.
+    const length = 5184 * 8 * 3;
+    const codes = Uint16Array.from({ length }, (_, i) =>
+      i % 127 === 0 ? 0 : i % 251 === 0 ? 65535 : (i * 3571 + (i % 97) * 103) % 65536);
+    const tone = buildStfToneMatchLut(1, 0);
+    for (const weight of [0, 0.0003, 0.23, 1.75]) {
+      const expected = Float32Array.from({ length: length + 21 }, (_, i) => (i % 11) * 0.003 - 0.01);
+      const actual = expected.slice();
+      const decoded = new Float32Array(length);
+      for (let i = 0; i < length; i++) {
+        const x = codes[i] / 65535;
+        decoded[i] = Math.fround(4 * x * x);
+      }
+      for (let i = 0; i < length; i++) expected[9 + i] += decoded[i] * weight;
+      addStfGeneratedRgb16StripeToAccumulator(actual, 9, codes, length, weight, 1, 0, tone);
+      expect(new Uint32Array(actual.buffer)).toEqual(new Uint32Array(expected.buffer));
+    }
+  });
+
   test("gamma-2 LUT closely matches the analytic tone mapping", () => {
     const gain = 1.12;
     const scaledLog = 1.3;

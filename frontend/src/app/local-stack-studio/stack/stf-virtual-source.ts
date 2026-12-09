@@ -1,7 +1,7 @@
 import { addStfGeneratedRgb16StripeToAccumulator, buildStfToneMatchLut, type StfToneMatchPlan, type StfToneMatchLut } from "./stf-tone-match";
 import { StfOpticalFlowClient, type StfFlowStripe } from "./stf-optical-flow-client";
 import { stfPairFarnebackWinsize } from "./stf-farneback-winsize";
-import type { AlignedImageReader } from "./aligned-reader";
+import { createAlignedGamma2ReadProfile, type AlignedImageReader } from "./aligned-reader";
 import type { StfOuterFrame } from "./stf-frame-generation";
 import type { OpticalFlowWarpMethod } from "../workers/protocols/optical-flow-protocol";
 import type { StfTonePreparedFrameSet } from "./stf-frame-density";
@@ -94,9 +94,23 @@ export function prepareStfVirtualSource(options: StfVirtualSourceOptions): {
     const read = readTail.then(async () => {
       const readStartedAt = performance.now();
       if (disposed) throw new Error("STF virtual Source preparation was disposed");
-      const image = await reader.readGamma2Image(imageIndex, 4);
+      const profile = options.onTiming ? createAlignedGamma2ReadProfile() : undefined;
+      const image = await reader.readGamma2Image(imageIndex, 4, profile);
       if (disposed) throw new Error("STF virtual Source preparation was disposed");
       options.onTiming?.(`Gamma2 image ${imageIndex + 1} canonical read`, performance.now() - readStartedAt);
+      if (profile) {
+        options.onTiming?.(`Gamma2 image ${imageIndex + 1} canonical rows (diagnostic)`, profile.canonicalReadMs);
+        if (profile.fusedResampleEncodeMs > 0) {
+          // The two legacy stages now run as one pass, so report their shared
+          // wall time rather than a misleading pair of zero-duration stages.
+          options.onTiming?.(`Gamma2 image ${imageIndex + 1} fused resample+encode (diagnostic)`, profile.fusedResampleEncodeMs);
+        } else {
+          options.onTiming?.(`Gamma2 image ${imageIndex + 1} alignment resample (diagnostic)`, profile.resampleMs);
+          options.onTiming?.(`Gamma2 image ${imageIndex + 1} gamma2 encode (diagnostic)`, profile.encodeMs);
+        }
+        options.onTiming?.(`Gamma2 image ${imageIndex + 1} canonical chunk fetch (diagnostic)`, profile.canonicalChunkMs);
+        options.onTiming?.(`Gamma2 image ${imageIndex + 1} canonical linear decode (diagnostic)`, profile.canonicalDecodeMs);
+      }
       imageCache.set(imageIndex, image);
       return image;
     });
@@ -288,6 +302,12 @@ export function prepareStfVirtualSource(options: StfVirtualSourceOptions): {
           if (Number.isFinite(pairPerformance.stripeAckWaitMs)) {
             options.onTiming?.(`${prefix} stripe ACK wait (overlap)`, pairPerformance.stripeAckWaitMs!);
           }
+          if (Number.isFinite(pairPerformance.inputCloneMs)) {
+            options.onTiming?.(`${prefix} RGB16 input clone (diagnostic)`, pairPerformance.inputCloneMs!);
+          }
+          if (Number.isFinite(pairPerformance.inputPostMs)) {
+            options.onTiming?.(`${prefix} RGB16 input postMessage (diagnostic)`, pairPerformance.inputPostMs!);
+          }
         }
         imageCache.delete(middle.previousIndex);
         if (prefetchEnabled) advancePrefetch(pairIndex);
@@ -325,6 +345,9 @@ export function prepareStfVirtualSource(options: StfVirtualSourceOptions): {
           if (openingStripeCount) options.onTiming?.(`opening frame ${outer.pairLabel} stripe RGB merge JS (${openingStripeCount} stripes)`, openingMergeMs);
           if (Number.isFinite(openingPerformance?.warpMs)) {
             options.onTiming?.(`opening frame ${outer.pairLabel} Warp worker`, openingPerformance.warpMs);
+          }
+          if (Number.isFinite(openingPerformance?.inputCloneMs)) {
+            options.onTiming?.(`opening frame ${outer.pairLabel} RGB16 input clone (diagnostic)`, openingPerformance.inputCloneMs!);
           }
           if (firstWarp) imageCache.delete(outer.previousIndex);
           firstWarp = false;

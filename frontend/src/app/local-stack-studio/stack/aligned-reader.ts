@@ -8,8 +8,10 @@ import {
 } from "./canonical-source";
 
 const CENTER_FILL_GRAY_LINEAR = 0.21586050011389926; // sRGB 128 / 255 decoded to linear.
-// Limit the aligned Float32 scratch image to ~6 MiB for typical full-width reads.
-const GAMMA2_IMAGE_STRIPE_PIXELS = 512 * 1024;
+// Gamma2 output is written directly into the final RGB16 image. The wider
+// source-row budget trades fewer Canonical reads for bounded Float32 scratch;
+// the previous intermediate aligned Float32 output stripe is no longer needed.
+const GAMMA2_IMAGE_STRIPE_PIXELS = 1024 * 1024;
 const GAMMA2_IMAGE_MAX_STRIPE_ROWS = 128;
 
 /** Optional STF reader timings. Values are inclusive and are not all additive. */
@@ -22,12 +24,15 @@ export type AlignedGamma2ReadProfile = {
   encodeMs: number;
   directCopyMs: number;
   directCopyImages: number;
+  /** Gamma2 encoding fused with the spatial sampling pass (no intermediate aligned Float32 stripe). */
+  fusedResampleEncodeMs: number;
 };
 
 export function createAlignedGamma2ReadProfile(): AlignedGamma2ReadProfile {
   return {
     canonicalReadMs: 0, canonicalChunkMs: 0, canonicalCopyMs: 0, canonicalDecodeMs: 0,
     resampleMs: 0, encodeMs: 0, directCopyMs: 0, directCopyImages: 0,
+    fusedResampleEncodeMs: 0,
   };
 }
 
@@ -162,7 +167,8 @@ export class AlignedImageReader {
   }
 
   private async readLinearRegionInternal(imageIndex: number, x: number, y: number, width: number, height: number,
-    stride: number, offsetX: number, offsetY: number, profile?: AlignedGamma2ReadProfile): Promise<Float32Array> {
+    stride: number, offsetX: number, offsetY: number, profile?: AlignedGamma2ReadProfile,
+    gamma2Target?: { pixels: Uint16Array; offset: number; linearRangeMax: 1 | 4 }): Promise<Float32Array> {
     const g = this.geometries[imageIndex];
     const inv = this.inverseMatrices[imageIndex];
     if (!g || !inv) throw new Error(`Aligned input ${imageIndex + 1} is unavailable.`);
@@ -210,7 +216,10 @@ export class AlignedImageReader {
     }
     const lut = useStored ? getCanonicalLinearDecodeLut() : null;
     const sourceRows = rowEnd - rowStart;
-    const output = new Float32Array(sampleWidth * sampleHeight * 3);
+    const output = gamma2Target ? new Float32Array(0) : new Float32Array(sampleWidth * sampleHeight * 3);
+    const gamma2Pixels = gamma2Target?.pixels;
+    const gamma2Offset = gamma2Target?.offset ?? 0;
+    const gamma2Scale = gamma2Target?.linearRangeMax === 4 ? 0.25 : 1;
     const resampleStarted = profile ? performance.now() : 0;
     // Keep projective transforms on the original mapping path. For ordinary
     // affine transforms, avoid two short-lived coordinate objects per pixel.
@@ -226,12 +235,17 @@ export class AlignedImageReader {
     let out = 0;
     for (let localY = 0; localY < sampleHeight; localY += 1) {
       const dy = firstY + localY * stride;
+      // For affine alignment these products are constant across the row.
+      // Keep the original addition order (xProduct + yProduct + offset)
+      // to avoid perturbing fractional interpolation coordinates.
+      const affineYx = fastAffine ? inv[1] * dy : 0;
+      const affineYy = fastAffine ? inv[4] * dy : 0;
       for (let localX = 0; localX < sampleWidth; localX += 1) {
         const dx = firstX + localX * stride;
         let px: number, py: number, fill = false;
         if (fastAffine) {
-          const nx = inv[0] * dx + inv[1] * dy + inv[2];
-          const ny = inv[3] * dx + inv[4] * dy + inv[5];
+          const nx = inv[0] * dx + affineYx + inv[2];
+          const ny = inv[3] * dx + affineYy + inv[5];
           if (mode === "feature-match") {
             px = nx; py = ny;
           } else if (mode === "center-crop") {
@@ -253,9 +267,18 @@ export class AlignedImageReader {
           px = p.x; py = p.y; fill = p.fill;
         }
         if (fill || !Number.isFinite(px) || !Number.isFinite(py)) {
-          output[out++] = CENTER_FILL_GRAY_LINEAR;
-          output[out++] = CENTER_FILL_GRAY_LINEAR;
-          output[out++] = CENTER_FILL_GRAY_LINEAR;
+          if (gamma2Pixels) {
+            // Preserve the Float32 assignment of the legacy two-pass path.
+            const normalized = Math.min(1, Math.max(0, Math.fround(CENTER_FILL_GRAY_LINEAR) * gamma2Scale));
+            const code = Math.round(Math.sqrt(normalized) * 65535);
+            gamma2Pixels[gamma2Offset + out++] = code;
+            gamma2Pixels[gamma2Offset + out++] = code;
+            gamma2Pixels[gamma2Offset + out++] = code;
+          } else {
+            output[out++] = CENTER_FILL_GRAY_LINEAR;
+            output[out++] = CENTER_FILL_GRAY_LINEAR;
+            output[out++] = CENTER_FILL_GRAY_LINEAR;
+          }
           continue;
         }
         const sx = clamp(px, minXBound, maxXBound);
@@ -272,13 +295,25 @@ export class AlignedImageReader {
         const w00 = (1-fx)*(1-fy), w10 = fx*(1-fy), w01 = (1-fx)*fy, w11 = fx*fy;
         for (let c=0;c<3;c+=1) {
           const p00 = source[i00+c], p10 = source[i10+c], p01 = source[i01+c], p11 = source[i11+c];
-          output[out++] = lut
+          const linear = lut
             ? lut[p00]*w00 + lut[p10]*w10 + lut[p01]*w01 + lut[p11]*w11
             : p00*w00 + p10*w10 + p01*w01 + p11*w11;
+          if (gamma2Pixels) {
+            // Canonical encodeStoredRgb16Channel's gamma20/range4 or range1
+            // calculation, specialized without repeated transfer/scale checks.
+            const normalized = Math.min(1, Math.max(0, Math.fround(linear) * gamma2Scale));
+            gamma2Pixels[gamma2Offset + out++] = Math.round(Math.sqrt(normalized) * 65535);
+          } else {
+            output[out++] = linear;
+          }
         }
       }
     }
-    if (profile) profile.resampleMs += performance.now() - resampleStarted;
+    if (profile) {
+      const elapsed = performance.now() - resampleStarted;
+      if (gamma2Target) profile.fusedResampleEncodeMs += elapsed;
+      else profile.resampleMs += elapsed;
+    }
     return output;
   }
 
@@ -330,7 +365,10 @@ export class AlignedImageReader {
         !Number.isInteger(this.height) || this.height <= 0 ||
         mode === "center-fill" || mode === "top-left-fill" ||
         Math.abs(inv[6]) >= 1e-12 || Math.abs(inv[7]) >= 1e-12) {
-      return this.readGamma2Region(imageIndex, 0, 0, this.width, this.height, linearRangeMax, profile);
+      const output = new Uint16Array(this.width * this.height * 3);
+      await this.readLinearRegionInternal(imageIndex, 0, 0, this.width, this.height, 1, 0, 0, profile,
+        { pixels: output, offset: 0, linearRangeMax });
+      return output;
     }
     const rowsPerStripe = Math.max(1, Math.min(GAMMA2_IMAGE_MAX_STRIPE_ROWS,
       Math.floor(GAMMA2_IMAGE_STRIPE_PIXELS / this.width)));
@@ -341,18 +379,20 @@ export class AlignedImageReader {
     const sourceRowSpan = Math.abs(
       normalizedToSource(geometry, left.x, left.y).y - normalizedToSource(geometry, right.x, right.y).y);
     if (!Number.isFinite(sourceRowSpan) || sourceRowSpan > rowsPerStripe * 2) {
-      return this.readGamma2Region(imageIndex, 0, 0, this.width, this.height, linearRangeMax, profile);
+      const output = new Uint16Array(this.width * this.height * 3);
+      await this.readLinearRegionInternal(imageIndex, 0, 0, this.width, this.height, 1, 0, 0, profile,
+        { pixels: output, offset: 0, linearRangeMax });
+      return output;
     }
     const output = new Uint16Array(this.width * this.height * 3);
     for (let y = 0; y < this.height; y += rowsPerStripe) {
       const rows = Math.min(rowsPerStripe, this.height - y);
-      const linear = await this.readLinearRegionInternal(imageIndex, 0, y, this.width, rows, 1, 0, y, profile);
       const offset = y * this.width * 3;
-      const encodeStarted = profile ? performance.now() : 0;
-      for (let i = 0; i < linear.length; i += 1) {
-        output[offset + i] = encodeStoredRgb16Channel(linear[i], "gamma20", linearRangeMax);
-      }
-      if (profile) profile.encodeMs += performance.now() - encodeStarted;
+      // Store each interpolated pixel directly in the final RGB16 image.
+      // Math.fround in readLinearRegionInternal retains the exact Float32
+      // boundary of the old resample -> Float32 stripe -> encode pipeline.
+      await this.readLinearRegionInternal(imageIndex, 0, y, this.width, rows, 1, 0, y, profile,
+        { pixels: output, offset, linearRangeMax });
     }
     return output;
   }
