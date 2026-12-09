@@ -134,11 +134,16 @@ function createHarness(options: {
     buildLinearMergeStripeJobs: () => jobs,
     setProgress: () => {},
     STF_ADDITIONAL_BLUR_WORKER_REVISION: "test-version",
-    STF_GATE_CACHE_MAX_BYTES: 192 * 1024 * 1024,
+    STF_GATE_CACHE_MAX_BYTES: 208 * 1024 * 1024,
+    resolveStfRestoreFeatherRadius: () => 1,
+    retainStfRestoreFeatherGate: (cache: { restoreFeatherGate?: Float32Array; restoreFeatherGateKey?: string },
+      key: string, gate: Float32Array) => {
+      cache.restoreFeatherGate = gate; cache.restoreFeatherGateKey = key; return true;
+    },
     resolveStfGateExpansionMultiplier: () => 2,
-    featherStfRestoreGate: (values: Float32Array) => {
+    featherStfRestoreGateOptimized: async (values: Float32Array) => {
       events.push("restore-feather");
-      return values.map((v) => Math.fround(v * 0.75));
+      return { gate: values.map((v) => Math.fround(v * 0.75)), backend: "WASM SIMD" };
     },
     stfRestoreReferenceSamples: new Map([["reference-key", { test: "reference sample" }]]),
     cacheStfRestoreReferenceSample: () => {},
@@ -260,6 +265,21 @@ test("Restore Gate previews the same feathered mask used for replacement", async
   expect(testRun.events).toEqual([
     "shared-base-confidence", "volume-close-unedited", "restore-feather", "preview", "terminate",
   ]);
+});
+
+test("Restore feather cache reuses the exact gate and invalidates on shaping changes", async () => {
+  const harness = createHarness({ restoreGateOnly: true, sigmoid: 75 });
+  const original = await harness.run();
+  const repeated = await harness.run();
+  expect(repeated).toEqual(original);
+  expect(harness.events.filter((event) => event === "restore-feather")).toHaveLength(1);
+  harness.inputPlan.sigmoid = 100;
+  await harness.run();
+  expect(harness.events.filter((event) => event === "restore-feather")).toHaveLength(2);
+  harness.inputPlan.subjectArea = 0.35;
+  harness.inputPlan.effectiveSubjectArea = 0.35;
+  await harness.run();
+  expect(harness.events.filter((event) => event === "restore-feather")).toHaveLength(3);
 });
 
 test("Manual Dominant does not demand Sobel, CoC or adopted confidence", async () => {

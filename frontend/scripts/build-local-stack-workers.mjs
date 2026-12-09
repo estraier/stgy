@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { verifyStfFineSobelWasm } from "./check-stf-fine-sobel-wasm.mjs";
+import { verifyStfRestoreFeatherWasm } from "./check-stf-restore-feather-wasm.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const frontendDir = dirname(scriptDir);
@@ -53,6 +54,8 @@ if (checked.status !== 0) {
 // frontend builds use the checked-in WASM: Clang is optional.
 const fineSobelAsset = join(frontendDir, "src", "app", "local-stack-studio", "wasm", "stf-fine-sobel.wasm");
 verifyStfFineSobelWasm(await readFile(fineSobelAsset));
+const restoreFeatherAsset = join(frontendDir, "src", "app", "local-stack-studio", "wasm", "stf-restore-feather.wasm");
+verifyStfRestoreFeatherWasm(await readFile(restoreFeatherAsset));
 
 const stagingDir = `${destinationDir}.staging-${process.pid}`;
 await rm(stagingDir, { recursive: true, force: true });
@@ -71,6 +74,7 @@ try {
     });
   }
   await copyFile(fineSobelAsset, join(stagingDir, "stf-fine-sobel.wasm"));
+  await copyFile(restoreFeatherAsset, join(stagingDir, "stf-restore-feather.wasm"));
   // Keep the previous successfully built assets until every new entry point
   // has compiled. If replacement fails, restore the old directory.
   const backupDir = `${destinationDir}.backup-${process.pid}`;

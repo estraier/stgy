@@ -22,6 +22,8 @@ export type LocalStackStudioInfoReport = {
   referenceFileName: string | null;
   totalMs: number;
   timings: StackInfoTiming[];
+  /** Non-additive Worker statistics and measured transfer sizes, not warnings. */
+  performanceDetails?: string[];
   resultWidth: number;
   resultHeight: number;
   outputColorSpace: string;
@@ -91,8 +93,12 @@ export function formatStackInfoText(report: LocalStackStudioInfoReport): string 
     `  Reference image: ${report.referenceFileName ?? "Not applicable"}`,
   );
   for (const setting of report.settings) lines.push(`  ${setting.label}: ${setting.value}`);
-  lines.push("", `Total processing time: ${formatStackDuration(report.totalMs)}`, "Stages (elapsed wall time):");
+  lines.push("", `Total processing time: ${formatStackDuration(report.totalMs)}`, "Stages (wall time unless marked as overlapping Worker sums):");
   for (const timing of report.timings) lines.push(`  ${timing.label}: ${formatStackDuration(timing.durationMs)}${timing.includedIn ? ` (included in ${timing.includedIn})` : ""}`);
+  if (report.performanceDetails?.length) {
+    lines.push("", "Performance details (Worker stripe sums overlap; do not add to wall time):");
+    for (const detail of report.performanceDetails) lines.push(`  ${detail}`);
+  }
   lines.push("", "Memory and storage:",
     `  Retained output buffers: ${formatStackBytes(report.retainedOutputBufferBytes)}`,
     `  Alignment frame cache: ${formatStackBytes(report.alignmentFrameCacheBytes)}`,

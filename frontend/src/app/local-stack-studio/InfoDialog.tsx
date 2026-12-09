@@ -104,11 +104,17 @@ export default function InfoDialog({ report, onClose }: Props) {
           </dl>
         </Section>
         <Section title="Processing time">
+          {report.performanceDetails?.length ? <p className="mb-2 text-xs text-gray-500">Stripe Worker times are summed overlapping durations and must not be added to wall times.</p> : null}
           <dl className="divide-y divide-gray-100">
             {report.timings.map((t, i) => <InfoRow key={`${i}:${t.label}`} label={t.label} value={`${formatStackDuration(t.durationMs)}${t.includedIn ? ` (part of ${t.includedIn})` : ""}`}/>)}
             <InfoRow label="Total wall time" value={formatStackDuration(report.totalMs)}/>
           </dl>
         </Section>
+        {report.performanceDetails?.length ? <Section title="Performance details">
+          <p className="mb-2 text-xs text-gray-500">Worker stripe totals overlap; they are not additional wall time.</p>
+          <ul className="space-y-1 text-xs text-gray-700">{report.performanceDetails.map((detail, i) =>
+            <li key={i}>{detail}</li>)}</ul>
+        </Section> : null}
         <Section title="Memory and storage">
           <dl className="divide-y divide-gray-100">
             <InfoRow label="Retained output image buffers" value={formatStackBytes(report.retainedOutputBufferBytes)}/>

@@ -1,0 +1,62 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { featherStfRestoreGate, resolveStfRestoreFeatherRadius } from "./stf-restore-blend";
+import { featherStfRestoreGateOptimized } from "./stf-restore-feather-wasm";
+
+const wasm = readFileSync(resolve(__dirname, "../wasm/stf-restore-feather.wasm"));
+
+describe("STF Restore SIMD feathering", () => {
+  const initialFetch = globalThis.fetch;
+  const initialWindow = (globalThis as { window?: unknown }).window;
+  beforeAll(() => {
+    (globalThis as { window?: unknown }).window = { location: { origin: "http://localhost:3000" } };
+    globalThis.fetch = jest.fn(async () => ({
+      ok: true, arrayBuffer: async () => wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength),
+    })) as unknown as typeof fetch;
+  });
+  afterAll(() => {
+    globalThis.fetch = initialFetch;
+    (globalThis as { window?: unknown }).window = initialWindow;
+  });
+
+  test.each([
+    [1, 1, 1], [2, 3, 1], [3, 2, 2], [9, 5, 2], [4, 27, 4],
+    [41, 29, 1], [41, 29, 3], [41, 29, 9], [65, 40, 19],
+    [101, 113, 7],
+  ])("matches the original JS bits for %i x %i, radius %i", async (width, height, radius) => {
+    const input = Float32Array.from({ length: width * height }, (_, i) => {
+      if (i % 37 === 0) return 0;
+      if (i % 53 === 0) return 1;
+      return Math.fround((Math.sin(i * 0.8417) + 1) / 2);
+    });
+    const untouched = input.slice();
+    const js = featherStfRestoreGate(input, width, height, radius);
+    const accelerated = await featherStfRestoreGateOptimized(input, width, height, radius);
+    expect(accelerated.backend).toBe("WASM SIMD");
+    // Compare Float32 representation (including sign of zero) not approximate pixels.
+    expect(new Uint32Array(accelerated.gate.buffer)).toEqual(new Uint32Array(js.buffer));
+    expect(input).toEqual(untouched);
+  });
+
+  test("constant masks and radius zero retain the exact original output", async () => {
+    const constant = new Float32Array(253).fill(0.6);
+    const actual = await featherStfRestoreGateOptimized(constant, 23, 11, 12);
+    expect(actual.backend).toBe("WASM SIMD");
+    expect(actual.gate).toEqual(featherStfRestoreGate(constant, 23, 11, 12));
+    const zero = await featherStfRestoreGateOptimized(constant, 23, 11, 0);
+    expect(zero.gate).toEqual(featherStfRestoreGate(constant, 23, 11, 0));
+  });
+
+  test("rejects invalid geometry; automatic radius is unchanged", async () => {
+    expect(resolveStfRestoreFeatherRadius(5184, 3456)).toBe(19);
+    await expect(featherStfRestoreGateOptimized(new Float32Array(4), 2, 3, 1)).rejects.toThrow();
+  });
+
+  test("compiled WASM module is reused without retaining linear image memory", async () => {
+    const first = await featherStfRestoreGateOptimized(new Float32Array(30).fill(0.7), 6, 5, 2);
+    const second = await featherStfRestoreGateOptimized(new Float32Array(42).fill(0.3), 7, 6, 3);
+    expect(first.backend).toBe("WASM SIMD");
+    expect(second.backend).toBe("WASM SIMD");
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+});

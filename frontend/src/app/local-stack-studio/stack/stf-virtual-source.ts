@@ -85,7 +85,9 @@ export async function appendStfVirtualSource(
     const pending = pendingImages.get(imageIndex);
     if (pending) return pending;
     const read = readTail.then(async () => {
+      const readStartedAt = performance.now();
       const image = await reader.readGamma2Image(imageIndex, 4);
+      options.onTiming?.(`Gamma2 image ${imageIndex + 1} canonical read`, performance.now() - readStartedAt);
       imageCache.set(imageIndex, image);
       return image;
     });
@@ -170,11 +172,17 @@ export async function appendStfVirtualSource(
         }
       }
       if (prefetchEnabled) {
+        const prefetchWaitStartedAt = performance.now();
         const error = await prefetched.get(pairIndex);
+        options.onTiming?.(`pair ${pairIndex + 1}/${pairs.length} Flow prefetch wait (may overlap other work)`,
+          performance.now() - prefetchWaitStartedAt);
         if (error) throw error;
       }
+      const inputWaitStartedAt = performance.now();
       const previous = await getImage(middle.previousIndex);
       const next = await getImage(middle.nextIndex);
+      options.onTiming?.(`pair ${pairIndex + 1}/${pairs.length} input buffer wait`,
+        performance.now() - inputWaitStartedAt);
       const isLastPair = middleIndex + pairFrames.length === frameSet.middleFrames.length;
       const openingAverageRadiusSpan = openingOuterFrames.length > 0 && pairIndex < openingAveragePairCount
         ? 1 / frameSet.allFNumbers[middle.previousIndex] - 1 / frameSet.allFNumbers[middle.nextIndex]
@@ -187,6 +195,8 @@ export async function appendStfVirtualSource(
       );
       options.progress?.(`Generating ${pairFrames.length} STF virtual frame(s) for pair ${middle.pairLabel}...`);
       const closingTone = isLastPair && closingOuterFrame ? toneForOuter(closingOuterFrame) : null;
+      let stripeMergeMs = 0;
+      let stripeMergeCount = 0;
       const pairPerformance = await client.generateStripes({
         width: reader.width, height: reader.height,
         previousImageId: middle.previousIndex, nextImageId: middle.nextIndex,
@@ -203,6 +213,7 @@ export async function appendStfVirtualSource(
         winsize: pairWinsize,
         inputOwnership: { previous: true, next: isLastPair },
       }, (stripe) => {
+        const mergeStartedAt = options.onTiming ? performance.now() : 0;
         if (stripe.kind === "additional") {
           if (!closingTone || !closingOuterFrame) throw new Error("Unexpected STF closing outer frame stripe");
           mergeGeneratedStripe(accumulator, stripe, closingOuterFrame.weight,
@@ -215,7 +226,12 @@ export async function appendStfVirtualSource(
           mergeGeneratedStripe(accumulator, stripe, selected.weight,
             reader.width, selectedTone, toneLut(selectedTone));
         }
+        if (options.onTiming) {
+          stripeMergeMs += performance.now() - mergeStartedAt;
+          stripeMergeCount++;
+        }
       }, () => advancePrefetch(pairIndex));
+      if (stripeMergeCount) options.onTiming?.(`pair ${pairIndex + 1}/${pairs.length} stripe RGB merge JS (${stripeMergeCount} stripes)`, stripeMergeMs);
       // Worker-reported CPU/warp durations are diagnostic breakdowns, not
       // additive wall time: Flow prefetch may overlap with adjacent pairs.
       if (pairPerformance) {
@@ -248,6 +264,8 @@ export async function appendStfVirtualSource(
         options.progress?.(`Generating STF Average Flow frame ${outer.pairLabel}...`);
         const source = firstWarp ? await getImage(outer.previousIndex) : undefined;
         const tone = toneForOuter(outer);
+        let openingMergeMs = 0;
+        let openingStripeCount = 0;
         const openingPerformance = await client.warpOpeningAverageStripes({
           width: reader.width, height: reader.height,
           sourceImageId: outer.previousIndex, variant: outer.variant,
@@ -257,9 +275,15 @@ export async function appendStfVirtualSource(
           sourceGamma2: source, transferSourceOwnership: firstWarp,
         }, (stripe) => {
           if (stripe.kind !== "primary") throw new Error("Unexpected STF Average Flow stripe kind");
+          const mergeStartedAt = options.onTiming ? performance.now() : 0;
           mergeGeneratedStripe(accumulator, stripe, outer.weight,
             reader.width, tone, toneLut(tone));
+          if (options.onTiming) {
+            openingMergeMs += performance.now() - mergeStartedAt;
+            openingStripeCount++;
+          }
         });
+        if (openingStripeCount) options.onTiming?.(`opening frame ${outer.pairLabel} stripe RGB merge JS (${openingStripeCount} stripes)`, openingMergeMs);
         if (Number.isFinite(openingPerformance?.warpMs)) {
           options.onTiming?.(`opening frame ${outer.pairLabel} Warp worker`, openingPerformance.warpMs);
         }

@@ -200,6 +200,11 @@ export class StfAdditionalBlurWorkerClient {
     });
   }
   blurStripe(r: StfAdditionalBlurBlurRequest): Promise<Float32Array> {
+    return this.blurStripeMeasured(r).then((result) => result.pixels);
+  }
+  blurStripeMeasured(r: StfAdditionalBlurBlurRequest): Promise<{
+    pixels: Float32Array; workerComputeMs: number;
+  }> {
     const sourceBuffer = r.source.buffer as ArrayBuffer;
     const gateBuffer = r.gate.buffer as ArrayBuffer;
     return this.request("blur-stripe-result", {
@@ -207,7 +212,8 @@ export class StfAdditionalBlurWorkerClient {
       coreHeight: r.coreHeight, radius: r.radius, sourceBuffer, gateBuffer,
     }, [sourceBuffer, gateBuffer]).then((value: StfAdditionalBlurWorkerBlurStripeResponse) => {
       checkVersion(value.protocolVersion);
-      return new Float32Array(asBuffer(value.linearBuffer, "blurred linear"));
+      return { pixels: new Float32Array(asBuffer(value.linearBuffer, "blurred linear")),
+        workerComputeMs: value.computeMs ?? 0 };
     });
   }
   terminate(): void {

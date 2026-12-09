@@ -104,7 +104,10 @@ import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
 import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
-import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe, featherStfRestoreGate } from "./stf-restore-blend";
+import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe,
+  resolveStfRestoreFeatherRadius } from "./stf-restore-blend";
+import { featherStfRestoreGateOptimized } from "./stf-restore-feather-wasm";
+import { StfFineTimingSummary, StfBlurTimingSummary } from "./stf-performance-metrics";
 import { applyStfToneMatchInPlace, buildStfToneMatchLut } from "./stf-tone-match";
 import { StfManualGateEditor } from "./stf-manual-gate-editor";
 import { createStfManualPreviewToneSource, renderStfManualPreviewTone } from "./stf-manual-preview-tone";
@@ -1487,6 +1490,7 @@ listen(processButton, "click", async () => {
   const trace = {
     previewMs: 0,
     warnings: [] as string[],
+    performanceDetails: [] as string[],
     canonicalCacheReused: false,
     transformCacheReused: null as boolean | null,
     add: (label: string, durationMs: number, includedIn?: string) => {
@@ -1757,6 +1761,7 @@ listen(processButton, "click", async () => {
       referenceFileName: referenceIndex === null ? null : files[referenceIndex].name,
       totalMs: performance.now() - startedAt,
       timings,
+      performanceDetails: trace.performanceDetails,
       resultWidth: currentStackResult.width,
       resultHeight: currentStackResult.height,
       outputColorSpace: formatColorSpaceName(currentPreviewColorSpace),
@@ -4233,13 +4238,17 @@ async function mergeLinearFromWorkerPool(
 
 // Only the current canonical/alignment/merge combination may reuse a derived gate.
 // Full-resolution float images are kept only under a strict cache memory budget.
-const STF_GATE_CACHE_MAX_BYTES = 192 * 1024 * 1024;
+// Three 17.9MP Float32 maps need ~205 MiB. The former 192 MiB limit
+// prevented keeping expensive base evidence, closed confidence AND a Restore
+// alpha. The 16 MiB increase allows exactly three, not a fourth full map.
+const STF_GATE_CACHE_MAX_BYTES = 208 * 1024 * 1024;
 let stfGateCache = null;
 function resetStfGateCache() { stfGateCache = null; }
 function stfGateCacheBytes(cache) {
   const buffers = new Set();
   for (const value of [cache?.analysisMap, cache?.closedConfidence, cache?.manualMask,
-    cache?.mergedSource, cache?.shapedGate, cache?.blurProtectionGate, cache?.graphCutMask]) {
+    cache?.mergedSource, cache?.shapedGate, cache?.blurProtectionGate, cache?.graphCutMask,
+    cache?.restoreFeatherGate]) {
     if (value?.buffer) buffers.add(value.buffer);
   }
   let bytes = 0;
@@ -4252,7 +4261,7 @@ function canCacheStfBuffer(cache, buffer) {
   // Counting the same ArrayBuffer twice would reject an otherwise free cache
   // entry, forcing needless Graph Cut / Sigmoid / expansion work on the next run.
   const buffers = [cache.analysisMap, cache.closedConfidence, cache.manualMask, cache.mergedSource,
-    cache.shapedGate, cache.blurProtectionGate, cache.graphCutMask];
+    cache.shapedGate, cache.blurProtectionGate, cache.graphCutMask, cache.restoreFeatherGate];
   const alreadyOwned = buffers.some((value) => value?.buffer === buffer.buffer);
   return stfGateCacheBytes(cache) + (alreadyOwned ? 0 : buffer.buffer.byteLength) <= STF_GATE_CACHE_MAX_BYTES;
 }
@@ -4267,6 +4276,7 @@ function retainStfAnalysisMap(cache, values) {
     cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
     cache.shapedGate = null; cache.shapedGateKey = null;
     cache.graphCutMask = null; cache.graphCutMaskKey = null; cache.graphCutMaskInfo = null;
+    cache.restoreFeatherGate = null; cache.restoreFeatherGateKey = null;
     // Retain the compact, unchanged Manual mask alongside the costly Sobel ratio.
     if (!canCacheStfBuffer(cache, values)) { cache.manualMask = null; cache.manualMaskKey = null; }
     cache.closedConfidence = null;
@@ -4285,11 +4295,31 @@ function retainStfManualMask(cache, key, mask) {
     cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
     cache.shapedGate = null; cache.shapedGateKey = null;
     cache.graphCutMask = null; cache.graphCutMaskKey = null; cache.graphCutMaskInfo = null;
+    cache.restoreFeatherGate = null; cache.restoreFeatherGateKey = null;
   }
   if (!canCacheStfBuffer(cache, mask)) cache.closedConfidence = null;
   if (!canCacheStfBuffer(cache, mask)) return false;
   cache.manualMask = mask;
   cache.manualMaskKey = key;
+  return true;
+}
+
+// Restore alpha is less expensive than the adopted analysis map but much
+// more expensive than the derived shaped/expanded gates. Never evict analysis
+// or Volume Closing solely to cache this map. Keep all retained buffers under
+// the same 208 MiB cap; no separate unbounded full-image cache.
+function retainStfRestoreFeatherGate(cache, key, values) {
+  if (!cache || !(values instanceof Float32Array)) return false;
+  if (cache.restoreFeatherGateKey === key && cache.restoreFeatherGate === values) return true;
+  cache.restoreFeatherGate = null; cache.restoreFeatherGateKey = null;
+  if (!canCacheStfBuffer(cache, values)) {
+    cache.mergedSource = null; cache.mergedSourceWeightsKey = null;
+    cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
+    cache.shapedGate = null; cache.shapedGateKey = null;
+  }
+  if (!canCacheStfBuffer(cache, values)) return false;
+  cache.restoreFeatherGate = values;
+  cache.restoreFeatherGateKey = key;
   return true;
 }
 
@@ -4309,7 +4339,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gate-evidence-luminance-only-20261209-v1";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-performance-measurement-20261209-v1";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4744,7 +4774,8 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
 async function getOrBuildStfBaseConfidence(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height,
-  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null = null,
+  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void;
+    performanceDetails?: string[] } | null = null,
 ) {
   const modeName = "STF base confidence";
   const phaseStartedAt = performance.now();
@@ -4854,8 +4885,10 @@ async function getOrBuildStfBaseConfidence(
     const coarseMap = new Float32Array(width * height);
     const luminance = new Float32Array(width * height);
     const sharpnessSamples: number[] = [];
+    const sobelWorkerTimings = infoTrace ? new StfFineTimingSummary() : null;
     setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 0/${jobs.length}...`);
     await pool.runRawCoC2AnalysisJobs(jobs, false, tau, (job, result, completed, total) => {
+      sobelWorkerTimings?.record(result.timings);
       const pixels = width * job.height;
       if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.luminance || result.luminance.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
         throw new Error(`${modeName} analysis geometry is invalid.`);
@@ -4870,6 +4903,9 @@ async function getOrBuildStfBaseConfidence(
       setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 ${completed}/${total}...`);
     }, "normal", true);
     mark("16MP/1MP Sobel + CoC + luminance [fresh]", analysisStartedAt);
+    sobelWorkerTimings?.report(infoTrace!.add, infoTrace?.performanceDetails);
+    if (infoTrace) infoTrace.performanceDetails?.push(
+      `Sobel/CoC analysis peak owned full-resolution evidence: 4 Float32 maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB (excluding Worker scratch, samples and caches).`);
     const composeStartedAt = performance.now();
 
     // Record the ORIGINAL 1MP coarse input before the destructive raw-ratio
@@ -4904,6 +4940,8 @@ async function getOrBuildStfBaseConfidence(
       stfGateEvidenceCache.retain(evidenceKey, {
         normalizedRawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
       });
+      infoTrace?.performanceDetails?.push(
+        `Retained STF gate evidence: ${((normalizedRawOverCoC.byteLength + reducedCoarse.byteLength) / 1048576).toFixed(1)} MiB (normalized raw/CoC + reduced coarse; subject to cache limit).`);
     }
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
@@ -4931,7 +4969,8 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
 
 async function mergeStfWithPostprocess(
   sessionId, sessionCreatedAt, reader, alignmentPlan, matrices, inputInfos, mergePlan, width, height, outputColorSpace,
-  infoTrace: { previewMs: number; add: (label: string, durationMs: number, includedIn?: string) => void; warnings: string[] } | null = null,
+  infoTrace: { previewMs: number; add: (label: string, durationMs: number, includedIn?: string) => void;
+    warnings: string[]; performanceDetails?: string[] } | null = null,
   sourceOverride = null,
   sourceCacheKey = null,
   restoreReferenceCapture: { key: string; index: number } | null = null,
@@ -5018,6 +5057,7 @@ async function mergeStfWithPostprocess(
       cache.graphCutMask = null; cache.graphCutMaskKey = null; cache.graphCutMaskInfo = null;
       cache.shapedGate = null; cache.shapedGateKey = null;
       cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
+      cache.restoreFeatherGate = null; cache.restoreFeatherGateKey = null;
     }
     manualMask = cache.manualMask;
     const maskWasCached = Boolean(manualMask);
@@ -5131,6 +5171,18 @@ async function mergeStfWithPostprocess(
     const manualKey = manualMode === "off" ? null :
       [manualMode, manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version];
     const shapedGateKey = JSON.stringify([effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
+    const restoreFeatherKey = JSON.stringify([
+      "stf-restore-feather-simd-v1", gateKey, shapedGateKey,
+      resolveStfRestoreFeatherRadius(width, height), width, height,
+    ]);
+    const getOrFeatherRestoreGate = async () => {
+      if (cache.restoreFeatherGateKey === restoreFeatherKey && cache.restoreFeatherGate) {
+        return { gate: cache.restoreFeatherGate, status: "RAM hit" };
+      }
+      const { gate, backend } = await featherStfRestoreGateOptimized(base, width, height);
+      retainStfRestoreFeatherGate(cache, restoreFeatherKey, gate);
+      return { gate, status: `${backend} fresh` };
+    };
     // The max-flow graph depends on the post-Closing confidence and target
     // subject area, NOT on the subsequent Area-guard exponent or Sigmoid.
     // Keep its small <=32K mask while recomputing only the cheap shaping step.
@@ -5214,9 +5266,11 @@ async function mergeStfWithPostprocess(
     // source merge, virtual frames, or the tone/color reference image.
     if (plan.gateOnly) {
       const previewStartedAt = performance.now();
-      const previewGate = plan.restoreGateOnly
-        ? featherStfRestoreGate(base, width, height)
-        : expanded;
+      const featherStartedAt = performance.now();
+      const featheredPreview = plan.restoreGateOnly ? await getOrFeatherRestoreGate() : null;
+      const previewGate = featheredPreview ? featheredPreview.gate : expanded;
+      if (featheredPreview) infoTrace?.add(`STF P5 Restore gate feathering [Gate preview, ${featheredPreview.status}]`,
+        performance.now() - featherStartedAt, "Merge");
       if (!previewGate) throw new Error("STF gate preview is missing.");
       const result = finalizeStfBasicGate(previewGate, width, height, outputColorSpace);
       infoTrace?.add("STF P5 Gate preview encoding", performance.now() - previewStartedAt, "Merge");
@@ -5252,7 +5306,11 @@ async function mergeStfWithPostprocess(
     // point, so switching modes never reuses a previously replaced source.
     if (sourceCacheKey) stfSourceCache.put(sourceCacheKey, source);
     const restoring = plan.restoreEnabled;
-    const restoreGate = restoring ? featherStfRestoreGate(base, width, height) : null;
+    const featherStartedAt = performance.now();
+    const featheredRestore = restoring ? await getOrFeatherRestoreGate() : null;
+    const restoreGate = featheredRestore?.gate ?? null;
+    if (featheredRestore) infoTrace?.add(`STF P5 Restore gate feathering [${featheredRestore.status}]`,
+      performance.now() - featherStartedAt, "Merge");
     const referenceIndex = restoring ? mergePlan.stfRestoreReferenceIndex : -1;
     const gain = restoring ? mergePlan.gains[referenceIndex] : 1;
     const scaledLog = restoring ? mergePlan.scaledLogs[referenceIndex] : 0;
@@ -5294,14 +5352,28 @@ async function mergeStfWithPostprocess(
         realSample, targetSample, sampleWidth, sampleHeight);
       infoTrace?.add("STF Restore tone and color match", performance.now() - matchStartedAt, "Merge");
     }
+    const blurPreparation = { sourceCopyMs: 0, referenceReadMs: 0, referenceToneMs: 0,
+      restoreMatchMs: 0, restoreBlendMs: 0, gateCopyMs: 0 };
     const prepareSourceStripe = async (regionY: number, regionHeight: number): Promise<Float32Array> => {
+      const copyStartedAt = performance.now();
       const start = regionY * width * 3;
       const region = source.slice(start, start + regionHeight * width * 3);
+      blurPreparation.sourceCopyMs += performance.now() - copyStartedAt;
       if (restoring) {
+        const readStartedAt = performance.now();
         const reference = await reader.readLinearRegion(referenceIndex, 0, regionY, width, regionHeight);
+        blurPreparation.referenceReadMs += performance.now() - readStartedAt;
+        const toneStartedAt = performance.now();
         applyStfToneMatchInPlace(reference, gain, scaledLog, referenceLut);
-        if (restorePlan) restore.applyStfRestoreInPlace(reference, restorePlan);
+        blurPreparation.referenceToneMs += performance.now() - toneStartedAt;
+        if (restorePlan) {
+          const matchStartedAt = performance.now();
+          restore.applyStfRestoreInPlace(reference, restorePlan);
+          blurPreparation.restoreMatchMs += performance.now() - matchStartedAt;
+        }
+        const blendStartedAt = performance.now();
         blendStfRestoreStripe(region, reference, restoreGate!, width, regionY);
+        blurPreparation.restoreBlendMs += performance.now() - blendStartedAt;
       }
       return region;
     };
@@ -5386,21 +5458,30 @@ async function mergeStfWithPostprocess(
     const blurred = new Float32Array(source.length);
     setProgress(`STF guarded Gaussian blur 0/${jobs.length}...`);
     const blurJobsStartedAt = performance.now();
+    const blurWorkerTimings = infoTrace ? new StfBlurTimingSummary() : null;
     await p.runBlurJobs(jobs,
       async (job) => {
         const regionY = Math.max(0, job.y - blurRadius);
         const regionEnd = Math.min(height, job.y + job.height + blurRadius);
+        const regionSource = await prepareSourceStripe(regionY, regionEnd - regionY);
+        const gateCopyStartedAt = performance.now();
+        const gate = expanded.slice(regionY * width, regionEnd * width);
+        blurPreparation.gateCopyMs += performance.now() - gateCopyStartedAt;
         return { regionHeight: regionEnd - regionY, coreOffsetY: job.y - regionY,
           coreHeight: job.height, radius: blurRadius,
-          source: await prepareSourceStripe(regionY, regionEnd - regionY),
-          gate: expanded.slice(regionY * width, regionEnd * width) };
+          source: regionSource, gate };
       },
       (job, stripe, completed, total) => {
         if (stripe.length !== width * job.height * 3) throw new Error("STF Gaussian stripe has invalid size.");
         blurred.set(stripe, job.y * width * 3);
         setProgress(`STF guarded Gaussian blur ${completed}/${total}...`);
-      });
+      },
+      blurWorkerTimings ? (timing) => blurWorkerTimings.record(timing) : undefined);
     infoTrace?.add("STF P5 Blur stripes (including Restore if enabled)", performance.now() - blurJobsStartedAt, "Merge");
+    blurWorkerTimings?.report(infoTrace!.add, infoTrace?.performanceDetails);
+    if (infoTrace) for (const [label, ms] of Object.entries(blurPreparation)) {
+      infoTrace.add(`STF P5 Blur ${label} [summed across stripes]`, ms, "Merge");
+    }
     const finalStartedAt = performance.now();
     const result = finalizeStoredResult(blurred, width, height, outputColorSpace, true);
     infoTrace?.add("STF P5 Blur final output", performance.now() - finalStartedAt, "Merge");

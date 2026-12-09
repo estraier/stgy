@@ -23,6 +23,7 @@
     "check:opencv": "node scripts/check-opencv-unified.mjs",
     "build:local-stack-workers": "node scripts/build-local-stack-workers.mjs",
     "build:stf-fine-sobel-wasm": "node scripts/build-stf-fine-sobel-wasm.mjs",
+    "build:stf-restore-feather-wasm": "node scripts/build-stf-restore-feather-wasm.mjs",
     "check:stf-fine-sobel-wasm": "node scripts/check-stf-fine-sobel-wasm.mjs",
     "prestart": "node ../scripts/check-workspace-builds.mjs"
   },

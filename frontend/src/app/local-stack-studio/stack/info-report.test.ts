@@ -36,6 +36,7 @@ describe("user-facing stack info", () => {
       inputs: [{ fileName: "a.tif", bytes: 1024, format: "TIFF", width: 10, height: 10, bitsPerChannel: 16, fNumber: 8, exposureTime: null, iso: null }],
       settings: [{ label: "Blur", value: "none" }], mergeMode: "STF", alignmentMode: "Auto", actualAlignmentMode: "ECC",
       referenceFileName: "a.tif", totalMs: 2345, timings: [{ label: "Merge", durationMs: 1024 }],
+      performanceDetails: ["Sobel Workers: 4 stripes; Fine WASM 28 calls; JS fallback 0 calls."],
       resultWidth: 10, resultHeight: 10, outputColorSpace: "sRGB", outputFormat: "JPEG",
       outputWidth: 10, outputHeight: 10, outputBitsPerChannel: 8, encodedBytes: null,
       retainedOutputBufferBytes: 800, alignmentFrameCacheBytes: 0, canonicalChunkCacheBytes: 0, canonicalCachePayloadBytes: 600, pageJsHeapBytes: null, warnings: [],
@@ -45,5 +46,7 @@ describe("user-facing stack info", () => {
     expect(content).toContain("1,024 bytes");
     expect(content).toContain("Alignment: Auto (actual: ECC)");
     expect(content).toContain("not a total or peak");
+    expect(content).toContain("Worker stripe sums overlap");
+    expect(content).toContain("Fine WASM 28 calls");
   });
 });

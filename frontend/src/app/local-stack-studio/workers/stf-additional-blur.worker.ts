@@ -276,10 +276,12 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
           source.length !== reader!.width * regionHeight * 3 || gate.length !== reader!.width * regionHeight) {
         throw new Error("STF Guarded Gaussian Worker geometry is invalid.");
       }
+      const blurComputeStartedAt = performance.now();
       const output = applyGuardedGaussianBlurRegion(source, reader!.width, regionHeight,
         gate, radius, coreOffsetY, coreHeight, guardedBlurWorkspace);
+      const computeMs = performance.now() - blurComputeStartedAt;
       post({ type: "blur-stripe-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
-        coreHeight, linearBuffer: output.buffer as ArrayBuffer }, [output.buffer as ArrayBuffer]);
+        coreHeight, linearBuffer: output.buffer as ArrayBuffer, computeMs }, [output.buffer as ArrayBuffer]);
       return;
     }
     throw new Error(`Unsupported STF Additional blur Worker request: ${String((message as { type?: unknown }).type)}`);

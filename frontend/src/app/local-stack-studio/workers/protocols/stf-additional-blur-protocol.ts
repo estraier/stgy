@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gate-evidence-luminance-only-v39-20261209";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-performance-measurement-v40-20261209";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -108,7 +108,7 @@ export type StfAdditionalBlurWorkerExpandGateStripeResponse = {
 };
 export type StfAdditionalBlurWorkerBlurStripeResponse = {
   type: "blur-stripe-result"; requestId: number; protocolVersion: string;
-  coreHeight: number; linearBuffer: ArrayBuffer;
+  coreHeight: number; linearBuffer: ArrayBuffer; computeMs?: number;
 };
 export type StfAdditionalBlurWorkerResponse =
   | StfAdditionalBlurWorkerReadyResponse

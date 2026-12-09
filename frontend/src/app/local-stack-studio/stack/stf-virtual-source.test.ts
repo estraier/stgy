@@ -208,13 +208,21 @@ test("virtual Source timings report pair and opening Warp without changing RGB o
   const actual = await timed.run(1, "extrapolation-2");
   const expected = await virtualHarness(true).run(1, "extrapolation-2");
   expect(actual).toEqual(expected);
-  expect(stages.map(({ name }) => name)).toEqual([
+  const names = stages.map(({ name }) => name);
+  // New input/stripe diagnostics must not change the established pair and
+  // opening-frame ordering or the numerical output.
+  expect(names.filter((name) => name === "pair 1/1 Flow + Warp + merge" ||
+      name.endsWith("Warp worker") || name.endsWith("Warp + merge"))).toEqual([
     "pair 1/1 Flow + Warp + merge",
     "opening frame first-ext1 Warp worker",
     "opening frame first-ext1 Warp + merge",
     "opening frame first-ext2 Warp worker",
     "opening frame first-ext2 Warp + merge",
   ]);
+  expect(names).toContain("pair 1/1 input buffer wait");
+  expect(names.some((name) => name.startsWith("Gamma2 image ") && name.endsWith(" canonical read"))).toBe(true);
+  expect(names.some((name) => name.startsWith("pair 1/1 stripe RGB merge JS"))).toBe(true);
+  expect(names.some((name) => name.startsWith("opening frame first-ext1 stripe RGB merge JS"))).toBe(true);
   expect(stages.every(({ ms }) => Number.isFinite(ms) && ms >= 0)).toBe(true);
 });
 

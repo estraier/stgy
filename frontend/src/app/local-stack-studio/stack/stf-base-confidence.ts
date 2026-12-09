@@ -103,15 +103,23 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
 
   // This routine mutates 'coarse', so nothing below can consult the original
   // coarse sharpness again. The denoise above is already complete.
+  const rawStartedAt = evidence.onTiming ? performance.now() : 0;
   const rawLogRatio = buildStfPreVolumeClosingLogRatioInto(
     fine, coarse, coarseSamples, width, height);
+  evidence.onTiming?.("raw ratio + dilation", performance.now() - rawStartedAt);
+  const medianStartedAt = evidence.onTiming ? performance.now() : 0;
   const cocEpsilon = Math.max(1e-12, deriveStfFiniteMedian(coc) / 32);
+  evidence.onTiming?.("CoC P50", performance.now() - medianStartedAt);
   // Each quotient reads CoC[p] before overwriting it. All CoC percentiles
   // have already been collected; its buffer can be the confidence output.
   const confidence = coc;
+  const quotientStartedAt = evidence.onTiming ? performance.now() : 0;
   buildStfRawOverCoC2Into(rawLogRatio, coc, cocEpsilon, confidence);
-  normalizeStfLogRatioBufferInPlace(confidence);
+  evidence.onTiming?.("raw/CoC quotient", performance.now() - quotientStartedAt);
+  normalizeStfLogRatioBufferInPlace(confidence, evidence.onTiming);
+  const retentionStartedAt = evidence.onTiming ? performance.now() : 0;
   evidence.onNormalizedRawOverCoC?.(confidence);
+  evidence.onTiming?.("normalized evidence retention", performance.now() - retentionStartedAt);
   evidence.onTiming?.("raw/CoC + P3-P97 normalization", performance.now() - ratioStartedAt);
   const modulationStartedAt = evidence.onTiming ? performance.now() : 0;
   for (let i = 0; i < pixels; i++) {

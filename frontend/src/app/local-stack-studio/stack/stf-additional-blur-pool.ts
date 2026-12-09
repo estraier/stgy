@@ -5,6 +5,7 @@ import {
   type StfAdditionalBlurExpandGateRequest,
 } from "./stf-additional-blur-client";
 import type { LinearMergeStripeJob } from "./linear-merge-pool";
+import type { StfBlurJobTiming } from "./stf-performance-metrics";
 import {
   STF_ADDITIONAL_BLUR_MAX_WORKERS, type StfPerImageChannelFloors,
   type StfSampleGrid, validateStfPerImageChannelFloors,
@@ -76,8 +77,27 @@ export class StfAdditionalBlurWorkerPool {
   }
   runBlurJobs(jobs: readonly LinearMergeStripeJob[],
     buildRequest: (job: LinearMergeStripeJob) => StfAdditionalBlurBlurRequest | Promise<StfAdditionalBlurBlurRequest>,
-    onComplete: (job: LinearMergeStripeJob, result: Float32Array, completed: number, total: number) => void | Promise<void>) {
-    return this.runJobs(jobs, async (client, job) => client.blurStripe(await buildRequest(job)), onComplete);
+    onComplete: (job: LinearMergeStripeJob, result: Float32Array, completed: number, total: number) => void | Promise<void>,
+    onTiming?: (timing: StfBlurJobTiming) => void) {
+    if (!onTiming) {
+      return this.runJobs(jobs, async (client, job) => client.blurStripe(await buildRequest(job)), onComplete);
+    }
+    return this.runJobs(jobs, async (client, job) => {
+      const prepareStartedAt = performance.now();
+      const request = await buildRequest(job);
+      const preparationMs = performance.now() - prepareStartedAt;
+      const bytesSent = request.source.byteLength + request.gate.byteLength;
+      const runStartedAt = performance.now();
+      const result = await client.blurStripeMeasured(request);
+      const roundTripMs = performance.now() - runStartedAt;
+      return { ...result, preparationMs, roundTripMs, bytesSent };
+    }, async (job, result, completed, total) => {
+      const completionStartedAt = performance.now();
+      await onComplete(job, result.pixels, completed, total);
+      onTiming({ preparationMs: result.preparationMs, roundTripMs: result.roundTripMs,
+        workerComputeMs: result.workerComputeMs, completionMs: performance.now() - completionStartedAt,
+        bytesSent: result.bytesSent, bytesReturned: result.pixels.byteLength });
+    });
   }
   sampleBrightnessStripes(jobs: readonly LinearMergeStripeJob[], grid: StfSampleGrid,
     onComplete: (job: LinearMergeStripeJob, samples: Float32Array, completed: number, total: number) => void | Promise<void>) {

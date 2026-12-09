@@ -27,6 +27,23 @@ export function resolveStfRestoreFeatherRadius(width: number, height: number): n
   return Math.max(1, Math.round(Math.hypot(width, height) * 0.003));
 }
 
+/** Keep Gaussian weights and normalization bit-identical for JS and SIMD backends. */
+export function buildStfRestoreFeatherWeights(radius: number): Float64Array {
+  if (!Number.isInteger(radius) || radius < 0) {
+    throw new Error("STF Restore feather radius is invalid.");
+  }
+  const sigma = Math.max(0.5, radius / 2);
+  const weights = new Float64Array(radius * 2 + 1);
+  let sum = 0;
+  for (let offset = -radius; offset <= radius; offset++) {
+    const weight = Math.exp(-0.5 * (offset / sigma) ** 2);
+    weights[offset + radius] = weight;
+    sum += weight;
+  }
+  for (let i = 0; i < weights.length; i++) weights[i] /= sum;
+  return weights;
+}
+
 /**
  * Shape the blur gate with a 0.7-centered sigmoid, then feather the resulting
  * Restore alpha (not the RGB image) with a centered, separable Gaussian.
@@ -42,17 +59,10 @@ export function featherStfRestoreGate(
   }
   // Precompute the sigmoid once per pixel rather than inside every Gaussian
   // tap. Reuse this allocation as the final output to avoid a third image map.
-  const result = Float32Array.from(gate, shapeStfRestoreGateValue);
+  const result = new Float32Array(gate.length);
+  for (let i = 0; i < gate.length; i++) result[i] = shapeStfRestoreGateValue(gate[i]);
   if (radius === 0) return result;
-  const sigma = Math.max(0.5, radius / 2);
-  const weights = new Float64Array(radius * 2 + 1);
-  let sum = 0;
-  for (let offset = -radius; offset <= radius; offset++) {
-    const weight = Math.exp(-0.5 * (offset / sigma) ** 2);
-    weights[offset + radius] = weight;
-    sum += weight;
-  }
-  for (let i = 0; i < weights.length; i++) weights[i] /= sum;
+  const weights = buildStfRestoreFeatherWeights(radius);
   const horizontal = new Float32Array(gate.length);
   for (let y = 0; y < height; y++) {
     const row = y * width;

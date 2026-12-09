@@ -464,11 +464,17 @@ export function normalizeStfLogRatioValue(value: number, plan: StfLogRatioNormal
   return clampUnit((value - plan.lowerValue) / plan.range);
 }
 
-export function normalizeStfLogRatioBufferInPlace(values: Float32Array): StfLogRatioNormalizationPlan {
+export function normalizeStfLogRatioBufferInPlace(
+  values: Float32Array, onTiming?: (stage: string, durationMs: number) => void,
+): StfLogRatioNormalizationPlan {
+  const selectStart = onTiming ? performance.now() : 0;
   const plan = buildStfLogRatioNormalizationPlan(values);
+  onTiming?.("P3-P97 percentile selection", performance.now() - selectStart);
+  const mapStart = onTiming ? performance.now() : 0;
   for (let index = 0; index < values.length; index += 1) {
     values[index] = normalizeStfLogRatioValue(values[index], plan);
   }
+  onTiming?.("P3-P97 mapping", performance.now() - mapStart);
   return plan;
 }
 
