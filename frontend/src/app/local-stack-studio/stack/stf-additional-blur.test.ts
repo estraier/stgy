@@ -1,4 +1,4 @@
-import {
+import { deriveStfFiniteMedian, buildStfLogRatioNormalizationPlan,
   buildStfApertureGroups, buildStfApertureGroupWeights, deriveStfSharpnessFBiasExponent, sameStfFNumber,
   STF_FINE_BRIGHTNESS_P50_DIVISOR, STF_COARSE_BRIGHTNESS_P50_DIVISOR,
   STF_FINE_BRIGHTNESS_GAMMA, STF_COARSE_BRIGHTNESS_GAMMA, STF_SHARPNESS_F_BIAS_PER_STOP,
@@ -9,7 +9,7 @@ import {
   deriveStfRatioEpsilon, STF_SHARPNESS_RATIO_P50_DIVISOR, STF_SHARPNESS_RATIO_FINE_EXPONENT,
   normalizeStfLogRatioBufferInPlace, buildStfDilatedLogRatioInto,
   buildStfPreVolumeClosingRatioInto, buildStfPreVolumeClosingLogRatioInto,
-  normalizeStfLogRatioValue, buildStfLogRatioNormalizationPlan,
+  normalizeStfLogRatioValue,
   buildStfSigmoidPlan, applyStfSigmoidGateInPlace,
   resolveStfAdditionalBlurRadius, applyStfGateExpansion, applyGuardedGaussianBlurRegion,
   createStfGuardedGaussianBlurWorkspace,
@@ -712,5 +712,31 @@ describe("STF official dilated fine sharpness", () => {
     expect(Array.from(dilated)).toEqual([8, 8, 8, 8]);
     expect(resolveStfDilatedFineRadius(5184, 3888)).toBe(3);
     expect(resolveStfDilatedFineRadius(1, 1)).toBe(1);
+  });
+});
+
+
+describe("STF full-image percentile scratch reuse", () => {
+  test("Float32 median and P3/P97 produce identical values with reusable workspaces", () => {
+    const values = Float32Array.from({ length: 10003 }, (_, i) =>
+      (i % 103 === 0 ? Number.NaN : Math.fround(Math.abs(Math.sin(i * 0.1743) * (i % 271)) / 17)));
+
+    const median = deriveStfFiniteMedian(values);
+    expect(deriveStfFiniteMedian(values, new Float32Array(values.length))).toBe(median);
+    const a = buildStfLogRatioNormalizationPlan(values);
+    const b = buildStfLogRatioNormalizationPlan(values, undefined, undefined, new Float32Array(values.length));
+    expect(a).toEqual(b);
+    const x = values.slice(), y = values.slice();
+    const px = normalizeStfLogRatioBufferInPlace(x);
+    const py = normalizeStfLogRatioBufferInPlace(y, undefined, new Float32Array(y.length));
+    expect(px).toEqual(py);
+    expect(x).toEqual(y);
+  });
+  test("rejects scratch aliasing and unsupported input precision", () => {
+
+    const values = Float32Array.of(0.3, 0.1, 0.7);
+    expect(() => deriveStfFiniteMedian(values, values)).toThrow();
+    expect(() => buildStfLogRatioNormalizationPlan(values, 0.03, 0.97, values)).toThrow();
+    expect(() => deriveStfFiniteMedian([1, 2, 3], new Float32Array(3))).toThrow();
   });
 });

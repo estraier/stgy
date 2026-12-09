@@ -108,7 +108,10 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
     fine, coarse, coarseSamples, width, height);
   evidence.onTiming?.("raw ratio + dilation", performance.now() - rawStartedAt);
   const medianStartedAt = evidence.onTiming ? performance.now() : 0;
-  const cocEpsilon = Math.max(1e-12, deriveStfFiniteMedian(coc) / 32);
+  // Dilation has finished; the fine map is dead. Use it as the destructive
+  // order-statistic workspace rather than allocating 136+ MiB of Float64 at
+  // full resolution. Both maps store exactly the same Float32 numeric values.
+  const cocEpsilon = Math.max(1e-12, deriveStfFiniteMedian(coc, fine) / 32);
   evidence.onTiming?.("CoC P50", performance.now() - medianStartedAt);
   // Each quotient reads CoC[p] before overwriting it. All CoC percentiles
   // have already been collected; its buffer can be the confidence output.
@@ -116,7 +119,9 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   const quotientStartedAt = evidence.onTiming ? performance.now() : 0;
   buildStfRawOverCoC2Into(rawLogRatio, coc, cocEpsilon, confidence);
   evidence.onTiming?.("raw/CoC quotient", performance.now() - quotientStartedAt);
-  normalizeStfLogRatioBufferInPlace(confidence, evidence.onTiming);
+  // The raw logarithm has been consumed by quotient generation. Its coarse
+  // buffer can serve as the P3/P97 selection workspace (no 68-MiB copy).
+  normalizeStfLogRatioBufferInPlace(confidence, evidence.onTiming, rawLogRatio);
   const retentionStartedAt = evidence.onTiming ? performance.now() : 0;
   evidence.onNormalizedRawOverCoC?.(confidence);
   evidence.onTiming?.("normalized evidence retention", performance.now() - retentionStartedAt);

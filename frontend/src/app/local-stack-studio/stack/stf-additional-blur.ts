@@ -400,6 +400,7 @@ export function buildStfLogRatioNormalizationPlan(
   rawSamples: ArrayLike<number>,
   lowerPercentile = STF_LOG_RATIO_NORMALIZATION_LOWER_PERCENTILE,
   upperPercentile = STF_LOG_RATIO_NORMALIZATION_UPPER_PERCENTILE,
+  workspace?: Float32Array,
 ): StfLogRatioNormalizationPlan {
   if (!(Number.isFinite(lowerPercentile) && Number.isFinite(upperPercentile)
     && lowerPercentile >= 0 && upperPercentile <= 1 && lowerPercentile < upperPercentile)) {
@@ -411,9 +412,13 @@ export function buildStfLogRatioNormalizationPlan(
   // A typed workspace avoids materializing tens of millions of boxed numbers.
   // Float32 input stays Float32 so that percentile interpolation is identical
   // to sorting the original numbers; other inputs retain Float64 precision.
-  const finite: Float32Array | Float64Array = rawSamples instanceof Float32Array
+  if (workspace && (!(rawSamples instanceof Float32Array) || workspace.length !== rawSamples.length ||
+      workspace.buffer === rawSamples.buffer)) {
+    throw new Error("STF percentile workspace must be an independent Float32 buffer of matching length.");
+  }
+  const finite: Float32Array | Float64Array = workspace ?? (rawSamples instanceof Float32Array
     ? new Float32Array(rawSamples.length)
-    : new Float64Array(rawSamples.length);
+    : new Float64Array(rawSamples.length));
   let finiteCount = 0;
   for (let index = 0; index < rawSamples.length; index += 1) {
     const value = Number(rawSamples[index]);
@@ -466,9 +471,11 @@ export function normalizeStfLogRatioValue(value: number, plan: StfLogRatioNormal
 
 export function normalizeStfLogRatioBufferInPlace(
   values: Float32Array, onTiming?: (stage: string, durationMs: number) => void,
+  workspace?: Float32Array,
 ): StfLogRatioNormalizationPlan {
   const selectStart = onTiming ? performance.now() : 0;
-  const plan = buildStfLogRatioNormalizationPlan(values);
+  const plan = buildStfLogRatioNormalizationPlan(values,
+    STF_LOG_RATIO_NORMALIZATION_LOWER_PERCENTILE, STF_LOG_RATIO_NORMALIZATION_UPPER_PERCENTILE, workspace);
   onTiming?.("P3-P97 percentile selection", performance.now() - selectStart);
   const mapStart = onTiming ? performance.now() : 0;
   for (let index = 0; index < values.length; index += 1) {
@@ -478,8 +485,16 @@ export function normalizeStfLogRatioBufferInPlace(
   return plan;
 }
 
-export function deriveStfFiniteMedian(rawSamples: ArrayLike<number>): number {
-  const finite = new Float64Array(rawSamples.length);
+export function deriveStfFiniteMedian(rawSamples: ArrayLike<number>, workspace?: Float32Array): number {
+  if (workspace && (!(rawSamples instanceof Float32Array) || workspace.length !== rawSamples.length ||
+      workspace.buffer === rawSamples.buffer)) {
+    throw new Error("STF median workspace must be an independent Float32 buffer of matching length.");
+  }
+  // All values of a Float32 input are exactly representable in Float32.
+  // Avoid the old Float64 full-resolution allocation, and reuse an already
+  // consumed full-resolution map when the caller owns one.
+  const finite: Float32Array | Float64Array = workspace ?? (rawSamples instanceof Float32Array
+    ? new Float32Array(rawSamples.length) : new Float64Array(rawSamples.length));
   let finiteCount = 0;
   for (let index = 0; index < rawSamples.length; index += 1) {
     const value = Number(rawSamples[index]);

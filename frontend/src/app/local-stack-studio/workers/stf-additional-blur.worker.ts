@@ -528,9 +528,22 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
   };
   let referenceSample: StfRestoreSampleStripe | null = null;
 
+  // Keep at most one canonical input read in flight while the preceding frame
+  // runs Fine/Coarse Sobel. IDB chunk retrieval can overlap CPU work without
+  // retaining a seven-frame RGB cache or changing frame summation order.
+  const startRead = (index: number): Promise<Float32Array> => {
+    const request = reader!.readLinearRegion(index, 0, regionY, width, regionHeight);
+    // A prefetched failure is still reported when that frame is awaited.
+    // Attach a handler immediately to prevent an unobserved early rejection.
+    void request.catch(() => undefined);
+    return request;
+  };
+  let pendingRead = startRead(0);
+  let fineWasm = await getFineWasm();
   for (let imageIndex = 0; imageIndex < reader!.imageCount; imageIndex += 1) {
     const readStart = performance.now();
-    const linear = await reader!.readLinearRegion(imageIndex, 0, regionY, width, regionHeight);
+    const linear = await pendingRead;
+    if (imageIndex + 1 < reader!.imageCount) pendingRead = startRead(imageIndex + 1);
     const lut = toneMatchLuts![imageIndex];
     if (lut) applyStfToneMatchInPlace(linear, gains![imageIndex], scaledLogs![imageIndex], lut);
     timings.readMs += performance.now() - readStart;
@@ -556,7 +569,6 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     }
 
     const fineLinear = linear.subarray(fineOffsetInRead, fineOffsetInRead + finePixels * 3);
-    const fineWasm = await getFineWasm();
     if (fineWasm) {
       try {
         const measured = fineWasm.run(fineLinear, width, fineRegionHeight, fineScale, fineMap,
@@ -566,6 +578,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
         timings.wasmCalls++;
       } catch {
         fineWasmPromise = Promise.resolve(null);
+        fineWasm = null;
         const fallbackStart = performance.now();
         calculateFineInJs(fineLinear, fineChannelFloors![imageIndex], fineBrightnessLuts![imageIndex]);
         timings.fineComputeMs += performance.now() - fallbackStart;

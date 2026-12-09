@@ -10,6 +10,8 @@ test("fine analysis breakdown sums overlapping Worker stripes without changing w
   const details: string[] = [];
   stats.report((label, ms) => stages.push({ label, ms }), details);
   expect(stats.count).toBe(2);
+  expect(stages.find((t) => t.label.includes("RGB ready wait"))?.ms).toBe(20);
+  expect(details.join(" ")).toContain("prefetched one frame ahead");
   expect(stats.totals.totalMs).toBe(135);
   expect(stages.find((t) => t.label.includes("total execution"))?.ms).toBe(135);
   expect(stages.find((t) => t.label.includes("slowest stripe"))?.ms).toBe(70);

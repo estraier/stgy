@@ -4,6 +4,7 @@
  * Rare out-of-range values retain embedded fdlibm pow() as an exact fallback.
  */
 #include <stdint.h>
+#include <wasm_simd128.h>
 extern double pow(double, double);
 #define LUT_MIN_EXP (-80)
 #define LUT_MAX_EXP 8
@@ -49,25 +50,92 @@ static inline double sample_v(const float *src, int x, int width, int height, in
   const int farY = bound(nearY + direction, height - 1);
   return near + ((double)src[farY * width + x] - near) * frac;
 }
+/* Interior convolution is independent for each output pixel. Process two
+ * adjacent pixels per f64x2 SIMD operation; retain double intermediate math,
+ * the original operation order, and the same Float32 rounding after each pass.
+ * The scalar boundary code keeps the exact clamped-edge interpolation. */
+static inline v128_t two_f32_as_f64(const float *source) {
+  return wasm_f64x2_promote_low_f32x4(wasm_v128_load64_zero(source));
+}
+static inline void store_two_f32(float *destination, v128_t doubles) {
+  wasm_v128_store64_lane(destination, wasm_f32x4_demote_f64x2_zero(doubles), 0);
+}
+static inline v128_t sample_two(const float *near, const float *far, v128_t fraction) {
+  const v128_t left = two_f32_as_f64(near);
+  return wasm_f64x2_add(left,
+    wasm_f64x2_mul(wasm_f64x2_sub(two_f32_as_f64(far), left), fraction));
+}
 static void blur_h(const float *src, float *dst, int width, int height, int step, double frac) {
+  const v128_t fraction = wasm_f64x2_splat(frac);
+  const v128_t twice = wasm_f64x2_splat(2.0);
+  const v128_t quarter = wasm_f64x2_splat(0.25);
+  /* Require a one-pixel room on each side for fractional interpolation. */
+  const int interiorStart = step + 1;
+  const int interiorEnd = width - step - 1; // Exclusive, allow x+1.
   for (int y = 0; y < height; y++) {
-    int row = y * width;
-    for (int x = 0; x < width; x++) {
-      double a = sample_h(src, row, width, x, -1, step, frac);
-      double b = (double)src[row + x];
-      double c = sample_h(src, row, width, x, 1, step, frac);
+    const int row = y * width;
+    int x = 0;
+    for (; x < interiorStart && x < width; x++) {
+      const double a = sample_h(src, row, width, x, -1, step, frac);
+      const double b = (double)src[row + x];
+      const double c = sample_h(src, row, width, x, 1, step, frac);
+      dst[row + x] = (float)((a + b * 2.0 + c) * 0.25);
+    }
+    for (; x + 1 < interiorEnd; x += 2) {
+      const float *center = src + row + x;
+      const v128_t a = frac > 0.0
+        ? sample_two(center - step, center - step - 1, fraction)
+        : two_f32_as_f64(center - step);
+      const v128_t b = two_f32_as_f64(center);
+      const v128_t c = frac > 0.0
+        ? sample_two(center + step, center + step + 1, fraction)
+        : two_f32_as_f64(center + step);
+      store_two_f32(dst + row + x,
+        wasm_f64x2_mul(wasm_f64x2_add(wasm_f64x2_add(a, wasm_f64x2_mul(b, twice)), c), quarter));
+    }
+    for (; x < width; x++) {
+      const double a = sample_h(src, row, width, x, -1, step, frac);
+      const double b = (double)src[row + x];
+      const double c = sample_h(src, row, width, x, 1, step, frac);
       dst[row + x] = (float)((a + b * 2.0 + c) * 0.25);
     }
   }
 }
 static void blur_v(const float *src, float *dst, int width, int height, int step, double frac) {
+  const v128_t fraction = wasm_f64x2_splat(frac);
+  const v128_t twice = wasm_f64x2_splat(2.0);
+  const v128_t quarter = wasm_f64x2_splat(0.25);
+  const int interiorStart = step + 1;
+  const int interiorEnd = height - step - 1;
   for (int y = 0; y < height; y++) {
-    int row = y * width;
-    for (int x = 0; x < width; x++) {
-      double a = sample_v(src, x, width, height, y, -1, step, frac);
-      double b = (double)src[row + x];
-      double c = sample_v(src, x, width, height, y, 1, step, frac);
-      dst[row + x] = (float)((a + b * 2.0 + c) * 0.25);
+    const int row = y * width;
+    if (y < interiorStart || y >= interiorEnd) {
+      for (int x = 0; x < width; x++) {
+        const double a = sample_v(src, x, width, height, y, -1, step, frac);
+        const double b = (double)src[row + x];
+        const double c = sample_v(src, x, width, height, y, 1, step, frac);
+        dst[row + x] = (float)((a + b * 2.0 + c) * 0.25);
+      }
+    } else {
+      int x = 0;
+      for (; x + 1 < width; x += 2) {
+        const float *center = src + row + x;
+        const v128_t a = frac > 0.0
+          ? sample_two(center - step * width, center - (step + 1) * width, fraction)
+          : two_f32_as_f64(center - step * width);
+        const v128_t b = two_f32_as_f64(center);
+        const v128_t c = frac > 0.0
+          ? sample_two(center + step * width, center + (step + 1) * width, fraction)
+          : two_f32_as_f64(center + step * width);
+        store_two_f32(dst + row + x,
+          wasm_f64x2_mul(wasm_f64x2_add(wasm_f64x2_add(a, wasm_f64x2_mul(b, twice)), c), quarter));
+      }
+      for (; x < width; x++) {
+        const double a = sample_v(src, x, width, height, y, -1, step, frac);
+        const double b = (double)src[row + x];
+        const double c = sample_v(src, x, width, height, y, 1, step, frac);
+        dst[row + x] = (float)((a + b * 2.0 + c) * 0.25);
+      }
     }
   }
 }

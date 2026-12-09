@@ -33,7 +33,7 @@ export class StfFineSobelWasm {
     this.nextTablePtr = Math.ceil(heapBase / 16) * 16;
   }
 
-  static async load(url = "/generated/local-stack-studio/stf-fine-sobel.wasm?revision=stf-fine-normal-only-20261208-v1"): Promise<StfFineSobelWasm> {
+  static async load(url = "/generated/local-stack-studio/stf-fine-sobel.wasm?revision=stf-fine-simd-interior-20261209-v1"): Promise<StfFineSobelWasm> {
     const response = await fetch(url, { cache: "no-store" });
     if (!response.ok) throw new Error(`STF Fine Sobel WASM fetch failed (${response.status}).`);
     const bytes = await response.arrayBuffer();

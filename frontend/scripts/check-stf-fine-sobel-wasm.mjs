@@ -3,6 +3,7 @@
  * are checked before workers are published. No compiler or app server needed.
  */
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,6 +34,13 @@ const cases = [
       0.03319034352898598, 0.02085132524371147,
     ],
   },
+];
+
+const interiorCases = [
+  { width: 53, height: 40, scale: 1.058, mode: "random", sha256: "c6ad1e3dd04e188e69833c8c9d99fc546bcbe5f80e90841727c38751df3a07ef" },
+  { width: 53, height: 40, scale: 2.7, mode: "dark", sha256: "88d60cce3deb95f77fe57af8325dd5ace19adb67525e5e950c62f02e6bdae439" },
+  { width: 71, height: 83, scale: 1, mode: "random", sha256: "9350119f3b6a4694cd2dc97c4e5ec2b4fda377642595fd3edb10131e171c4a65" },
+  { width: 71, height: 83, scale: 0.6, mode: "dark", sha256: "350d81f22d15575793024b3868923056fcab007ec0adc63974cb81bb28b49440" },
 ];
 
 function makeInput(pixelCount, mode) {
@@ -101,7 +109,36 @@ export function verifyStfFineSobelWasm(bytes = readFileSync(asset)) {
       }
     }
   }
-  return { cases: cases.length, bytes: bytes.byteLength, channelLength };
+  // Full interior SIMD coverage, odd widths, fractional and integer steps.
+  // Reference digests were generated from the original scalar WASM (pre-Phase 2).
+  // Comparing raw Float32 bytes guards against changes to edge clamping,
+  // arithmetic association, LUT interpolation and per-pass rounding.
+  for (const check of interiorCases) {
+    const count = check.width * check.height;
+    const floors = [0.003, 0.009, 0.015];
+    const input = makeInput(count, check.mode);
+    const lut = buildLut(floors);
+    const lutPtr = Math.ceil(heapBase / 16) * 16;
+    const inputPtr = Math.ceil((lutPtr + lut.byteLength) / 16) * 16;
+    const outputPtr = inputPtr + count * 3 * 4;
+    const scratchPtr = outputPtr + count * 4;
+    const needed = scratchPtr + count * 3 * 4;
+    if (exports.memory.buffer.byteLength < needed) {
+      exports.memory.grow(Math.ceil((needed - exports.memory.buffer.byteLength) / 65536));
+    }
+    new Float32Array(exports.memory.buffer, lutPtr, lut.length).set(lut);
+    new Float32Array(exports.memory.buffer, inputPtr, input.length).set(input);
+    if (exports.stf_fine_sobel(inputPtr, outputPtr, scratchPtr, lutPtr,
+        check.width, check.height, check.scale, ...floors) !== 1) {
+      throw new Error(`Fine Sobel SIMD case ${check.width}x${check.height} failed.`);
+    }
+    const output = new Uint8Array(exports.memory.buffer, outputPtr, count * 4);
+    const digest = createHash("sha256").update(output).digest("hex");
+    if (digest !== check.sha256) {
+      throw new Error(`Fine Sobel SIMD scalar reference mismatch for ${check.width}x${check.height} scale=${check.scale}: ${digest}.`);
+    }
+  }
+  return { cases: cases.length + interiorCases.length, bytes: bytes.byteLength, channelLength };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

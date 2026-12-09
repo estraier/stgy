@@ -32,7 +32,7 @@ export class StfFineTimingSummary {
     if (this.count === 0) return;
     const addSum = (label: string, field: FineField) =>
       add(`STF P5 Sobel Workers ${label} [sum of overlapping stripes]`, this.totals[field], "Merge");
-    addSum("RGB read + tone match", "readMs");
+    addSum("RGB ready wait + tone match (one-frame prefetch)", "readMs");
     addSum("Fine Sobel calculation", "fineComputeMs");
     addSum("Fine Sobel WASM copy", "fineCopyMs");
     addSum("Coarse Sobel", "coarseMs");
@@ -41,7 +41,8 @@ export class StfFineTimingSummary {
     addSum("total execution", "totalMs");
     add("STF P5 Sobel Workers slowest stripe [single Worker elapsed]", this.maxStripeMs, "Merge");
     details?.push(`Sobel Workers: ${this.count} analyzed stripes; Fine WASM ${this.wasmCalls} calls; JS fallback ${this.jsCalls} calls.`,
-      "Sobel Worker phase durations above sum overlapping tasks across Workers; do not add them to wall time.");
+      "Sobel Worker phase durations above sum overlapping tasks across Workers; do not add them to wall time.",
+      "Canonical input reads are prefetched one frame ahead; RGB ready wait excludes I/O hidden behind earlier Sobel computation.");
   }
 }
 
