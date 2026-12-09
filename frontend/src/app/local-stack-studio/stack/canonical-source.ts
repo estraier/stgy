@@ -690,12 +690,6 @@ export async function materializeCanonicalLinearImage(session: CanonicalReadable
   return readCanonicalLinearRows(session, imageIndex, 0, meta.height);
 }
 
-export async function materializeCanonicalStoredImage(session: CanonicalReadableSession, imageIndex: number): Promise<Uint16Array> {
-  const meta = session.images[imageIndex];
-  if (!meta) throw new Error(`Canonical input ${imageIndex + 1} is unavailable.`);
-  return readCanonicalStoredRows(session, imageIndex, 0, meta.height);
-}
-
 // Only the LSS-owned stores are examined. A session record is written before
 // its image chunks, so an interrupted Process still leaves a dated owner record.
 // Do not update timestamps during processing: cleanup is triggered at Process

@@ -29,11 +29,11 @@ async function getWasmModule(): Promise<WebAssembly.Module | null> {
       url.searchParams.set("revision", "stf-restore-feather-simd-20261209-v1");
       const response = await fetch(url);
       if (!response.ok) throw new Error(`STF Restore feather WASM fetch failed (${response.status}).`);
-      const module = await WebAssembly.compile(await response.arrayBuffer());
-      if (WebAssembly.Module.imports(module).length !== 0) {
+      const compiledModule = await WebAssembly.compile(await response.arrayBuffer());
+      if (WebAssembly.Module.imports(compiledModule).length !== 0) {
         throw new Error("STF Restore feather WASM must have zero imports.");
       }
-      return module;
+      return compiledModule;
     })().catch((error: unknown) => {
       console.warn("STF Restore feather SIMD unavailable; using the original JS calculation.", error);
       return null;
@@ -42,14 +42,14 @@ async function getWasmModule(): Promise<WebAssembly.Module | null> {
   return wasmModulePromise;
 }
 
-function runWasm(module: WebAssembly.Module, gate: Float32Array,
+function runWasm(compiledModule: WebAssembly.Module, gate: Float32Array,
     width: number, height: number, radius: number): Float32Array {
   const count = width * height;
   if (!Number.isSafeInteger(count) || count <= 0 || count !== gate.length ||
       !Number.isInteger(radius) || radius <= 0 || radius > 8192 || count > 134217728) {
     throw new Error("STF Restore SIMD geometry is invalid.");
   }
-  const instance = new WebAssembly.Instance(module);
+  const instance = new WebAssembly.Instance(compiledModule);
   const wasm = instance.exports as unknown as RestoreFeatherExports;
   if (!(wasm.memory instanceof WebAssembly.Memory) ||
       !(wasm.__heap_base instanceof WebAssembly.Global) ||
@@ -97,10 +97,10 @@ export async function featherStfRestoreGateOptimized(
   if (radius === 0) {
     return { gate: featherStfRestoreGate(gate, width, height, radius), backend: "JS fallback" };
   }
-  const module = await getWasmModule();
-  if (module) {
+  const compiledModule = await getWasmModule();
+  if (compiledModule) {
     try {
-      return { gate: runWasm(module, gate, width, height, radius), backend: "WASM SIMD" };
+      return { gate: runWasm(compiledModule, gate, width, height, radius), backend: "WASM SIMD" };
     } catch (error) {
       // Unsupported image sizes / memory ceilings must remain functional.
       console.warn("STF Restore SIMD failed; using original JS calculation.", error);

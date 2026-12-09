@@ -24,7 +24,6 @@ function sourceOf(name: string): string {
   }).outputText;
 }
 
-type Harness = ReturnType<typeof createHarness>;
 function createHarness(options: {
   manualMode?: "off" | "gamma" | "dominant";
   restoreGateOnly?: boolean;

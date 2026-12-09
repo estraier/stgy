@@ -25,7 +25,17 @@ function controllerFunction(name: string): string {
 
 test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B→A", async () => {
   const events: string[] = [], disk = new Map<string, Float32Array>();
-  const jobs = [{ index: 0, y: 0, height: 2 }], width = 3, height = 2;
+  const jobs = [{ index: 0, y: 0, height: 2 }];
+  type MockStripeComplete<T> = (
+    job: (typeof jobs)[number], payload: T, width: number, height: number,
+  ) => void | Promise<void>;
+  type MockRawCoCAnalysis = {
+    fine: Float32Array;
+    coarse: Float32Array;
+    coc2: Float32Array;
+    coarseSamples: Float64Array;
+    luminance: Float32Array;
+  };
   const evidence = new StfGateEvidenceCache();
   const weightedLuminance = new StfWeightedLuminanceCache();
   let weights = Float32Array.of(0.4, 0.6), alignmentKey = "aligned-A";
@@ -61,12 +71,12 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   };
   const pool = {
     ready: { groupCount: 2 }, terminate: () => {},
-    sampleBrightnessStripes: async (_jobs: unknown, _grid: unknown, onComplete: Function) =>
+    sampleBrightnessStripes: async (_jobs: unknown, _grid: unknown, onComplete: MockStripeComplete<Float32Array>) =>
       onComplete(jobs[0], Float32Array.of(0.2, 0.4, 0.6), 1, 1),
     configureRelativeChannelFloors: async () => {},
-    sampleCoCRmsBaselineStripes: async (_jobs: unknown, _grid: unknown, onComplete: Function) =>
+    sampleCoCRmsBaselineStripes: async (_jobs: unknown, _grid: unknown, onComplete: MockStripeComplete<Float32Array>) =>
       onComplete(jobs[0], Float32Array.of(0.1), 1, 1),
-    runRawCoC2AnalysisJobs: async (_jobs: unknown, _source: boolean, _tau: number, onComplete: Function) => {
+    runRawCoC2AnalysisJobs: async (_jobs: unknown, _source: boolean, _tau: number, onComplete: MockStripeComplete<MockRawCoCAnalysis>) => {
       events.push("full-Sobel-CoC");
       await onComplete(jobs[0], {
         fine: Float32Array.of(1, 1, 1, 1, 1, 1),
@@ -76,7 +86,7 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
         luminance: Float32Array.from({ length: 6 }, () => weights[0]),
       }, 1, 1);
     },
-    sampleWeightedLuminanceStripes: async (_jobs: unknown, onComplete: Function) => {
+    sampleWeightedLuminanceStripes: async (_jobs: unknown, onComplete: MockStripeComplete<Float32Array>) => {
       events.push("weighted-luminance-only");
       await onComplete(jobs[0], Float32Array.from({ length: 6 }, () => weights[0]), 1, 1);
     },

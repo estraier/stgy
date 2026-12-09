@@ -30,7 +30,6 @@ import {
   type ImageEditClarityMap,
 } from "@/components/image-editor/clarity";
 
-export const STACK_LOGARITHM_LIMIT = 20;
 const STACK_FINAL_ROLLOFF_PERCENTILE = 0.998;
 const STACK_FINAL_ROLLOFF_A = FINAL_DISPLAY_ROLLOFF_A;
 const STACK_FINAL_ROLLOFF_SAVING_LIMIT = ROLLOFF_SAVING_LIMIT_FACTOR;
@@ -278,30 +277,6 @@ export function sampleStackClaheGain(
     sourceWidth,
     sourceHeight,
   );
-}
-
-export function buildStackClaheMap(
-  sourceLinear: Float32Array,
-  width: number,
-  height: number,
-  exposureEv: number,
-  shadow: number,
-  highlight: number,
-  scaledLog: number,
-  sigmoid: number,
-  clahe: number,
-): StackClaheMap | null {
-  const toneAdjusted = buildStackToneAdjustedLinearData(
-    sourceLinear,
-    width,
-    height,
-    exposureEv,
-    shadow,
-    highlight,
-    scaledLog,
-    sigmoid,
-  );
-  return buildStackClaheMapFromToneAdjusted(toneAdjusted, width, height, clahe);
 }
 
 export function buildStackClaheMapFromToneAdjusted(

@@ -168,15 +168,6 @@ export function isStackScratchCanonicalSessionDeleted(
   });
 }
 
-export function stackRgbTileKey(
-  sessionId: string,
-  imageIndex: number,
-  tileX: number,
-  tileY: number,
-): string {
-  return `${sessionId}:${imageIndex}:${tileY}:${tileX}`;
-}
-
 export type StackScratchBufferWrite = {
   key: string;
   buffer: ArrayBuffer;
@@ -299,20 +290,6 @@ export function getStackScratchBufferForCanonicalSession(
       reject(error);
     }
   });
-}
-
-export async function getStackRgbTiles(
-  db: IDBDatabase,
-  sessionId: string,
-  imageCount: number,
-  tileX: number,
-  tileY: number,
-): Promise<Uint16Array[]> {
-  const keys = Array.from({ length: imageCount }, (_, imageIndex) =>
-    stackRgbTileKey(sessionId, imageIndex, tileX, tileY),
-  );
-  const buffers = await getStackScratchBuffers(db, keys, `Median scratch tile ${tileX},${tileY}`);
-  return buffers.map((buffer) => new Uint16Array(buffer));
 }
 
 export function deleteStackScratchBuffers(

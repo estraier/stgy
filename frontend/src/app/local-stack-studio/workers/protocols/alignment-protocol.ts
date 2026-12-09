@@ -1,8 +1,6 @@
 import type { AlignmentErrorKind } from "../alignment-error";
 import type { AlignmentExposureMatchSource } from "../alignment-preprocess";
 
-export type AlignmentAlgorithm = "ECC" | "ORB";
-
 export type AlignmentInitRequest = {
   type: "init";
   requestId: number;

@@ -70,35 +70,6 @@ export class AlignmentFrameWorkerClient {
   terminate(): void { this.failAll(new Error("Alignment frame worker terminated.")); this.worker.terminate(); }
 }
 
-/** Starts immediately; individual frames become available before `done`. */
-export function startParallelAlignmentFrames({ sessionId, jobs, hardwareConcurrency, onFrame } : {
-  sessionId: string; jobs: FramePreparationJob[]; hardwareConcurrency: number;
-  onFrame: (index: number, frame: PreparedAlignmentFrame, timing: FrameTiming) => void;
-}): { done: Promise<void>; stop: () => void } {
-  if (!jobs.length) return { done: Promise.resolve(), stop: () => {} };
-  // Preserve the existing two-worker limit to leave headroom for ORB.
-  const workers = Array.from({ length: Math.min(2, Math.max(1, hardwareConcurrency - 1), jobs.length) },
-    () => new AlignmentFrameWorkerClient(new URL("/generated/local-stack-studio/alignment-frame.worker.js", window.location.origin)));
-  let next = 0;
-  const stop = () => workers.forEach((worker) => worker.terminate());
-  const done = (async () => {
-    try {
-      await Promise.all(workers.map(async (worker, workerIndex) => {
-        await worker.initialize(sessionId);
-        while (next < jobs.length) {
-          const job = jobs[next++];
-          const requestStartedAt = performance.now();
-          const { frame, timing } = await worker.generate(job);
-          const wallMs = performance.now() - requestStartedAt;
-          onFrame(job.index, frame, { ...timing, workerIndex: workerIndex + 1,
-            wallMs, queueMs: Math.max(0, wallMs - timing.totalMs) });
-        }
-      }));
-    } finally { stop(); }
-  })();
-  return { done, stop };
-}
-
 /** One bounded pool for ECC 16MP or ORB 1MP alignment proxies and optional
  * 8MP ORB refinements. Coarse jobs take priority. `coarseDone` is independent
  * of `done`, so matching can start before all frames have been produced.
