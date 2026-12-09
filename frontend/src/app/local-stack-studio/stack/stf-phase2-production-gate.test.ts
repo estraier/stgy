@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
+import { StfGraphCutMaskCache } from "./stf-graph-cut-mask-cache";
 
 const controllerFile = ts.createSourceFile("controller.ts",
   readFileSync(join(__dirname, "controller.ts"), "utf8"),
@@ -104,6 +105,7 @@ function createHarness(options: {
   };
   const context = vm.createContext({
     stfGateCache: null,
+    stfGraphCutMaskCache: new StfGraphCutMaskCache(),
     resetStfGateCache: () => { context.stfGateCache = null; },
     stfGateCacheBytes: () => 0,
     canCacheStfBuffer: () => true,
@@ -333,6 +335,20 @@ test("Phase 3 reuses Graph Cut on Area guard / Sigmoid changes but reshapes the 
   harness.inputPlan.effectiveSubjectArea = 0.35;
   await harness.run();
   expect(count("graph-cut")).toBe(2);
+});
+
+
+test("Phase 8 returns to the prior Subject area without repeating Graph Cut", async () => {
+  const harness = createHarness({ graphCut: true });
+  const first = await harness.run();
+  harness.inputPlan.subjectArea = 0.35;
+  harness.inputPlan.effectiveSubjectArea = 0.35;
+  await harness.run();
+  harness.inputPlan.subjectArea = 0.3;
+  harness.inputPlan.effectiveSubjectArea = 0.3;
+  const returned = await harness.run();
+  expect(harness.events.filter((event) => event === "graph-cut")).toHaveLength(2);
+  expect(returned).toEqual(first);
 });
 
 test("Phase 3 invalidates cached Graph Cut when the Manual stroke version changes", async () => {

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
 import { StfGateEvidenceCache } from "./stf-gate-evidence-cache";
+import { StfWeightedLuminanceCache, buildStfWeightedLuminanceCacheKey } from "./stf-weighted-luminance-cache";
 
 const controllerFile = ts.createSourceFile("controller.ts",
   readFileSync(join(__dirname, "controller.ts"), "utf8"),
@@ -26,6 +27,7 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   const events: string[] = [], disk = new Map<string, Float32Array>();
   const jobs = [{ index: 0, y: 0, height: 2 }], width = 3, height = 2;
   const evidence = new StfGateEvidenceCache();
+  const weightedLuminance = new StfWeightedLuminanceCache();
   let weights = Float32Array.of(0.4, 0.6), alignmentKey = "aligned-A";
   const analysisKey = (realKey: string, subject: number, source: ArrayLike<number>) =>
     JSON.stringify([realKey, subject, Array.from(source)]);
@@ -49,11 +51,12 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   };
   const fakeNoise = {
     STF_NOISE_C_FIXED_TARGET_PIXELS: 4_000_000,
-    buildStfInverseNoiseCFromCachedCoarseAt4MP: (luma: Float32Array,
-      _coarse: Float32Array, _w: number, _h: number, _p50: number,
-      _subject: number, out: Float32Array) => {
-      for (let i = 0; i < luma.length; i++) out[i] = Math.fround(0.9 - luma[i] * 0.1);
-      return out;
+    buildStfInverseNoiseCFromReducedLuminanceAt4MP: (luma: Float32Array,
+      _coarse: Float32Array, _rw: number, _rh: number, w: number, h: number,
+      _p50: number, _subject: number, out?: Float32Array) => {
+      const result = out ?? new Float32Array(w * h);
+      for (let i = 0; i < result.length; i++) result[i] = Math.fround(0.9 - luma[i] * 0.1);
+      return result;
     },
   };
   const pool = {
@@ -88,6 +91,8 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   const context = vm.createContext({
     stfGateCache: null,
     stfGateEvidenceCache: evidence,
+    stfWeightedLuminanceCache: weightedLuminance,
+    buildStfWeightedLuminanceCacheKey,
     STF_GATE_EVIDENCE_MAX_BYTES: 128 * 1024 * 1024,
     resetStfGateCache: () => { context.stfGateCache = null; },
     retainStfAnalysisMap: (cache: { analysisMap: Float32Array | null }, value: Float32Array) => {
@@ -104,6 +109,7 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
     Float32Array,
     Math,
     Promise,
+    performance: { now: () => 0 },
     require: (name: string) => {
       if (!(name in modules)) throw new Error(`Unexpected import: ${name}`);
       return modules[name];
@@ -120,17 +126,22 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   };
   const a = await run();
   expect(events).toEqual(["full-Sobel-CoC"]);
+  // Same weights, different Subject area: no second Worker or Canonical read.
+  const subjectOnly = await run(0.4);
+  expect(Array.from(subjectOnly)).toEqual(Array.from(a)); // Mock noise C does not use Subject area.
+  expect(events).toEqual(["full-Sobel-CoC"]);
   weights = Float32Array.of(0.2, 0.8); // Radial/Frame change
   const b = await run();
   expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only"]);
   expect(Array.from(a)).not.toEqual(Array.from(b));
   weights = Float32Array.of(0.4, 0.6); // A again
+  disk.clear(); // Simulate a failed/quota-limited IDB persist: RAM must suffice.
   const backToA = await run();
   expect(Array.from(backToA)).toEqual(Array.from(a));
   expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only"]);
   weights = Float32Array.of(0.2, 0.8);
   await run(0.4); // Subject area only: same real evidence
-  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only", "weighted-luminance-only"]);
+  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only"]);
   alignmentKey = "aligned-B"; // Actual pixel/geometry change
   await run();
   expect(events[events.length - 1]).toBe("full-Sobel-CoC");

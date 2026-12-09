@@ -30,6 +30,8 @@ import {
 import { cleanupLssTemporaryCacheOnNewSession, deleteLssSession } from "./cache-cleanup";
 import { persistStfAnalysisMap, restoreStfAnalysisMap } from "./stf-analysis-cache";
 import { StfGateEvidenceCache, STF_GATE_EVIDENCE_MAX_BYTES } from "./stf-gate-evidence-cache";
+import { StfWeightedLuminanceCache, buildStfWeightedLuminanceCacheKey } from "./stf-weighted-luminance-cache";
+import { StfGraphCutMaskCache } from "./stf-graph-cut-mask-cache";
 import { persistStfVolumeDelta, restoreStfVolumeDelta } from "./stf-volume-delta-cache";
 import {
   createStackScratchSessionId as createMedianScratchSessionId,
@@ -546,6 +548,10 @@ async function finishPendingOldSessionDeletion() {
 // Keep only one complete STF Source, separate from the real-only Sobel/Gate.
 const stfSourceCache = new StfSourceCache();
 const stfGateEvidenceCache = new StfGateEvidenceCache();
+// Weight-dependent but Subject-area-independent 4MP luminance. A/B/A
+// adjustments can reuse it without another real-frame Worker read.
+const stfWeightedLuminanceCache = new StfWeightedLuminanceCache();
+const stfGraphCutMaskCache = new StfGraphCutMaskCache();
 // Tone-matched, aligned reference-frame RGB samples. Keys include the selected
 // frame, image/alignment/tone, but not STF weights or frame-generation mode.
 // Each sample is <=0.75 MiB and is cleared with its canonical session.
@@ -563,6 +569,8 @@ function cacheStfRestoreReferenceSample(key: string, pixels: Float32Array): void
 function resetStfProcessCaches() {
   stfSourceCache.clear();
   stfGateEvidenceCache.clear();
+  stfWeightedLuminanceCache.clear();
+  stfGraphCutMaskCache.clear();
   stfRestoreReferenceSamples.clear();
 }
 let currentPreviewColorSpace = "srgb";
@@ -4804,10 +4812,16 @@ async function getOrBuildStfBaseConfidence(
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const diagnosticKey = base.buildStfBaseConfidenceCacheKey(normalKey, subjectArea, mergePlan.weights);
   const evidenceKey = base.buildStfGateEvidenceCacheKey(normalKey);
+  const luminanceKey = buildStfWeightedLuminanceCacheKey(normalKey, mergePlan.weights);
   const reusableEvidence = stfGateEvidenceCache.get(evidenceKey, width, height);
   // Never pin a different alignment/session's large evidence while a new
   // full Sobel/CoC analysis may allocate its working buffers.
-  if (!reusableEvidence) stfGateEvidenceCache.clear();
+  if (!reusableEvidence) {
+    stfGateEvidenceCache.clear();
+    // These small maps belong to the same real-frame analysis, and must not
+    // outlive its alignment/tone identity.
+    stfWeightedLuminanceCache.clear();
+  }
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4832,30 +4846,57 @@ async function getOrBuildStfBaseConfidence(
 
   const jobs = buildLinearMergeStripeJobs(width, height);
   const reusable = reusableEvidence;
-  const workerStartedAt = performance.now();
-  const pool = await createStfDiagnosticWorkerPool(
-    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
-  mark("base Worker setup", workerStartedAt);
+  // Defer creating Workers until their input is really needed. A reduced
+  // luminance RAM hit completes a Subject-area edit without any image reads.
+  let pool: Awaited<ReturnType<typeof createStfDiagnosticWorkerPool>> | null = null;
+  const getPool = async () => {
+    if (!pool) {
+      const workerStartedAt = performance.now();
+      pool = await createStfDiagnosticWorkerPool(
+        poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
+      mark("base Worker setup", workerStartedAt);
+    }
+    return pool;
+  };
   try {
     if (reusable) {
-      // Changing Radial attenuation or Frame generation changes weights, not
-      // Sobel/CoC. Only re-read the real frames to obtain the exact newly
-      // weighted luminance with the original per-RGB Float32 accumulation.
+      // Subject area is not part of the reduced luminance identity. Only
+      // when real-frame weights change must the full-resolution weighted
+      // luminance be sampled again. Keep its exact pixel-center reduction,
+      // not a second resampling of an already reduced image.
       const luminanceStartedAt = performance.now();
-      const luminance = new Float32Array(width * height);
-      setProgress(`${modeName} sampling newly weighted luminance 0/${jobs.length}...`);
-      await pool.sampleWeightedLuminanceStripes(jobs, (job, stripe, completed, total) => {
-        if (stripe.length !== width * job.height) {
-          throw new Error("STF cached evidence luminance stripe geometry is invalid.");
-        }
-        luminance.set(stripe, job.y * width);
-        setProgress(`${modeName} sampling newly weighted luminance ${completed}/${total}...`);
-      });
-      mark("weighted luminance [evidence hit]", luminanceStartedAt);
+      let reduced = stfWeightedLuminanceCache.get(luminanceKey, width, height);
+      let output: Float32Array | undefined;
+      if (reduced) {
+        mark("weighted luminance [4MP RAM hit]", luminanceStartedAt);
+      } else {
+        const luminance = new Float32Array(width * height);
+        const readerPool = await getPool();
+        setProgress(`${modeName} sampling newly weighted luminance 0/${jobs.length}...`);
+        await readerPool.sampleWeightedLuminanceStripes(jobs, (job, stripe, completed, total) => {
+          if (stripe.length !== width * job.height) {
+            throw new Error("STF cached evidence luminance stripe geometry is invalid.");
+          }
+          luminance.set(stripe, job.y * width);
+          setProgress(`${modeName} sampling newly weighted luminance ${completed}/${total}...`);
+        });
+        mark("weighted luminance [evidence hit]", luminanceStartedAt);
+        const smaller = width * height > noise.STF_NOISE_C_FIXED_TARGET_PIXELS
+          ? noise.downsampleStfNoiseCLuminanceOnly(
+              luminance, width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS)
+          : { luminance: luminance.slice(), width, height };
+        reduced = { width, height, reducedWidth: smaller.width,
+          reducedHeight: smaller.height, luminance: smaller.luminance };
+        stfWeightedLuminanceCache.retain(luminanceKey, reduced);
+        // The full-resolution samples are dead and may be overwritten by
+        // the final expanded denoise result, as in the old code path.
+        output = luminance;
+      }
       const denoiseStartedAt = performance.now();
-      const denoise = noise.buildStfInverseNoiseCFromCachedCoarseAt4MP(
-        luminance, reusable.coarseForNoiseC, width, height, reusable.coarseP50,
-        subjectArea, luminance);
+      const denoise = noise.buildStfInverseNoiseCFromReducedLuminanceAt4MP(
+        reduced.luminance, reusable.coarseForNoiseC,
+        reduced.reducedWidth, reduced.reducedHeight,
+        width, height, reusable.coarseP50, subjectArea, output);
       mark("4MP denoise [evidence hit]", denoiseStartedAt);
       const modulationStartedAt = performance.now();
       for (let i = 0; i < denoise.length; i++) {
@@ -4869,6 +4910,7 @@ async function getOrBuildStfBaseConfidence(
       return score;
     }
 
+    const pool = await getPool();
     if (pool.ready.groupCount !== groups.groupFNumbers.length) {
       throw new Error(`${modeName} F-number groups changed in the Worker.`);
     }
@@ -4924,11 +4966,12 @@ async function getOrBuildStfBaseConfidence(
       STF_GATE_EVIDENCE_MAX_BYTES;
     const coarseP50 = canRetainEvidence
       ? algorithm.deriveStfMedianSharpnessC(sharpnessSamples) : 0;
-    const reducedCoarse = !canRetainEvidence ? null
+    const reducedInputs = !canRetainEvidence ? null
       : width * height <= noise.STF_NOISE_C_FIXED_TARGET_PIXELS
-        ? coarseMap.slice()
+        ? { luminance: luminance.slice(), coarse: coarseMap.slice(), width, height }
         : noise.downsampleStfNoiseCInputs(luminance, 1, coarseMap,
-            width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS).coarse;
+            width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS);
+    const reducedCoarse = reducedInputs?.coarse ?? null;
     if (canRetainEvidence) {
       mark("4MP Coarse evidence preparation [fresh]", evidenceRetentionStartedAt);
     }
@@ -4944,9 +4987,13 @@ async function getOrBuildStfBaseConfidence(
         normalizedRawOverCoC = values.slice();
       } } : {}),
     });
-    if (normalizedRawOverCoC && reducedCoarse) {
-      stfGateEvidenceCache.retain(evidenceKey, {
-        normalizedRawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
+    if (normalizedRawOverCoC && reducedCoarse && reducedInputs &&
+        stfGateEvidenceCache.retain(evidenceKey, {
+          normalizedRawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
+        })) {
+      stfWeightedLuminanceCache.retain(luminanceKey, {
+        width, height, reducedWidth: reducedInputs.width,
+        reducedHeight: reducedInputs.height, luminance: reducedInputs.luminance,
       });
       infoTrace?.performanceDetails?.push(
         `Retained STF gate evidence: ${((normalizedRawOverCoC.byteLength + reducedCoarse.byteLength) / 1048576).toFixed(1)} MiB (normalized raw/CoC + reduced coarse; subject to cache limit).`);
@@ -4956,7 +5003,7 @@ async function getOrBuildStfBaseConfidence(
     mark("4MP denoise + raw/CoC + P3-P97 [fresh]", composeStartedAt);
     mark("base confidence total [fresh]", phaseStartedAt);
   } finally {
-    pool.terminate();
+    pool?.terminate();
   }
   return score;
 }
@@ -5202,15 +5249,25 @@ async function mergeStfWithPostprocess(
       if (plan.areaExponent !== null) {
         if (!cache.graphCutMask || !cache.graphCutMaskInfo || cache.graphCutSubjectArea !== effectiveSubjectArea ||
             cache.graphCutMaskKey !== graphMaskKey) {
-          const graphCutStartedAt = performance.now();
-          const p = await ensurePool();
-          setProgress("STF computing Graph Cut mask...");
-          const graph = await p.graphCut(ratio.slice(), width, height, effectiveSubjectArea);
-          infoTrace?.add("STF P5 Graph Cut max-flow [fresh]", performance.now() - graphCutStartedAt, "Merge");
-          cache.graphCutMask = graph.mask;
-          cache.graphCutMaskInfo = graph.info;
-          cache.graphCutSubjectArea = effectiveSubjectArea;
-          cache.graphCutMaskKey = graphMaskKey;
+          const remembered = stfGraphCutMaskCache.get(graphMaskKey);
+          if (remembered) {
+            cache.graphCutMask = remembered.mask;
+            cache.graphCutMaskInfo = remembered.info;
+            cache.graphCutSubjectArea = effectiveSubjectArea;
+            cache.graphCutMaskKey = graphMaskKey;
+            infoTrace?.add("STF P5 Graph Cut max-flow [LRU hit]", 0, "Merge");
+          } else {
+            const graphCutStartedAt = performance.now();
+            const p = await ensurePool();
+            setProgress("STF computing Graph Cut mask...");
+            const graph = await p.graphCut(ratio.slice(), width, height, effectiveSubjectArea);
+            infoTrace?.add("STF P5 Graph Cut max-flow [fresh]", performance.now() - graphCutStartedAt, "Merge");
+            cache.graphCutMask = graph.mask;
+            cache.graphCutMaskInfo = graph.info;
+            cache.graphCutSubjectArea = effectiveSubjectArea;
+            cache.graphCutMaskKey = graphMaskKey;
+            stfGraphCutMaskCache.retain(graphMaskKey, graph);
+          }
         } else {
           infoTrace?.add("STF P5 Graph Cut max-flow [RAM hit]", 0, "Merge");
         }

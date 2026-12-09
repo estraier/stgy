@@ -360,6 +360,55 @@ export function downsampleStfNoiseCLuminanceOnly(
   return { luminance: out, width: outWidth, height: outHeight };
 }
 
+/** Rebuild noise C from an already reduced linear-luminance map. This is
+ * exactly the latter half of buildStfInverseNoiseCFromCachedCoarseAtTargetPixels,
+ * and deliberately skips its bilinear downsampling step on a cache hit.
+ * The original Float32 reduction is retained rather than resampling a reduced
+ * image a second time. Subject area does not affect the reduced luminance.
+ */
+export function buildStfInverseNoiseCFromReducedLuminanceAtTargetPixels(
+  reducedLuminance: Float32Array, coarseReduced: Float32Array,
+  reducedWidth: number, reducedHeight: number, width: number, height: number,
+  coarseP50: number, subjectArea: number, targetPixels: number,
+  output?: Float32Array,
+): Float32Array {
+  if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0 &&
+      Number.isInteger(reducedWidth) && reducedWidth > 0 &&
+      Number.isInteger(reducedHeight) && reducedHeight > 0 &&
+      Number.isInteger(targetPixels) && targetPixels > 0 &&
+      Number.isSafeInteger(width * height) &&
+      Number.isFinite(coarseP50) && coarseP50 >= 0 &&
+      Number.isFinite(subjectArea) && subjectArea >= 0.1 && subjectArea <= 0.9 &&
+      reducedLuminance.length === reducedWidth * reducedHeight &&
+      coarseReduced.length === reducedWidth * reducedHeight &&
+      (!output || (output.length === width * height &&
+        output.buffer !== coarseReduced.buffer && output.buffer !== reducedLuminance.buffer)))) {
+    throw new Error("STF reduced luminance noise C inputs are invalid.");
+  }
+  const expectedScale = Math.sqrt(targetPixels / (width * height));
+  const expectedWidth = width * height <= targetPixels ? width : Math.max(1, Math.floor(width * expectedScale));
+  const expectedHeight = width * height <= targetPixels ? height : Math.max(1, Math.floor(height * expectedScale));
+  if (reducedWidth !== expectedWidth || reducedHeight !== expectedHeight) {
+    throw new Error("STF cached luminance noise C grid is invalid.");
+  }
+  const normalized = buildStfNoiseCFromPreparedLuminance(
+    reducedLuminance, coarseReduced, reducedWidth, reducedHeight, coarseP50, subjectArea);
+  const result = output ?? new Float32Array(width * height);
+  if (reducedWidth === width && reducedHeight === height) result.set(normalized);
+  else upsampleStfNoiseCUnitMask(normalized, reducedWidth, reducedHeight, width, height, result);
+  return invertStfNoiseMaskInPlace(result);
+}
+
+export function buildStfInverseNoiseCFromReducedLuminanceAt4MP(
+  reducedLuminance: Float32Array, coarseReduced: Float32Array,
+  reducedWidth: number, reducedHeight: number, width: number, height: number,
+  coarseP50: number, subjectArea: number, output?: Float32Array,
+): Float32Array {
+  return buildStfInverseNoiseCFromReducedLuminanceAtTargetPixels(
+    reducedLuminance, coarseReduced, reducedWidth, reducedHeight, width, height,
+    coarseP50, subjectArea, STF_NOISE_C_FIXED_TARGET_PIXELS, output);
+}
+
 /** Recombine a weight-independent 4MP coarse map with freshly weighted real
  * luminance. No Sobel/CoC recomputation, and no lossy coarse round-trip. */
 export function buildStfInverseNoiseCFromCachedCoarseAt4MP(
