@@ -529,3 +529,49 @@ test("STF Flow-consumed notification refills prefetch before the first Warp stri
     else Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+test("Phase 3 Flow cache check proceeds before pending Canonical RGB16 is ready", async () => {
+  const oldWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  let resolvePrevious!: (value: Uint16Array) => void;
+  let resolveNext!: (value: Uint16Array) => void;
+  const previous = new Promise<Uint16Array>((resolve) => { resolvePrevious = resolve; });
+  const next = new Promise<Uint16Array>((resolve) => { resolveNext = resolve; });
+  const messages: string[] = [];
+  class FakeWorker {
+    onmessage: ((event: MessageEvent<OpticalFlowWorkerResponse>) => void) | null = null;
+    onerror = null;
+    onmessageerror = null;
+    postMessage(message: OpticalFlowWorkerRequest) {
+      messages.push(message.type);
+      if (message.type === "prefetch-check") queueMicrotask(() => this.onmessage?.({ data: {
+        type: "prefetch-status", requestId: message.requestId, needsGray: false,
+      } as OpticalFlowWorkerResponse } as MessageEvent<OpticalFlowWorkerResponse>));
+    }
+    terminate() {}
+  }
+  Object.defineProperty(globalThis, "Worker", { configurable: true, value: FakeWorker });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true, value: { location: { origin: "https://stgy.example" } },
+  });
+  try {
+    const client = new StfOpticalFlowClient();
+    try {
+      // A cached Flow requires no Gray8 calculation, and cache lookup must
+      // finish even while the real-frame reader is still unresolved.
+      await client.prefetchFlow({ width: 2, height: 2, previousImageId: 0, nextImageId: 1,
+        previousGamma2: previous, nextGamma2: next, winsize: 21,
+        sessionId: "session", sessionCreatedAt: 1, alignmentKey: "align" });
+      expect(messages).toEqual(["prefetch-check"]);
+    } finally {
+      resolvePrevious(new Uint16Array(12));
+      resolveNext(new Uint16Array(12));
+      client.terminate();
+    }
+  } finally {
+    if (oldWorker) Object.defineProperty(globalThis, "Worker", oldWorker);
+    else Reflect.deleteProperty(globalThis, "Worker");
+    if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+  }
+});

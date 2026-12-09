@@ -756,3 +756,80 @@ test("opening Average Flow uses production Forward Splat without experimental mo
     });
     expect(received).toEqual(["forward-splat"]);
 });
+
+// Phase 3: the controller can prepare Flow before starting the real-frame merge.
+// This must not change which RGB16 buffers are used by ordered Warp/merge.
+test("Phase 3 prefetch starts before real Source is ready and gives identical virtual RGB", async () => {
+  const { prepareStfVirtualSource } = jest.requireActual<typeof import("./stf-virtual-source")>("./stf-virtual-source");
+  const f = [2, 2.5, 4];
+  const real = f.map((_, index) => testPixels(21000 + index * 1900));
+  const stats = computeCanonicalToneStatisticsFromStoredRgb16(real[0], 2, 2);
+  const frameSet = prepareStfFrameSetForTone(buildStfFrameSet(f, 1, "interpolation"), f,
+    f.map(() => ({ gain: 1, scaledLog: 0 })), stats.p95, 1);
+  const events: string[] = [];
+  let terminations = 0;
+  const makeClient = () => ({
+    prefetchFlow: async (args: Parameters<StfOpticalFlowClient["prefetchFlow"]>[0]) => {
+      events.push(`prefetch:${args.previousImageId}-${args.nextImageId}`);
+      const [previous, next] = await Promise.all([args.previousGamma2, args.nextGamma2]);
+      expect(previous.length).toBe(12);
+      expect(next.length).toBe(12);
+    },
+    generateStripes: async (args: Parameters<StfOpticalFlowClient["generateStripes"]>[0],
+      consume: Parameters<StfOpticalFlowClient["generateStripes"]>[1],
+      flowConsumed?: () => void) => {
+      events.push(`warp:${args.previousImageId}-${args.nextImageId}`);
+      flowConsumed?.();
+      await consume({ kind: "primary", y: 0, height: 2, pixels: testPixels(24000) });
+      return { flowCacheHit: false, flowWallMs: 0, warpMs: 0 } as never;
+    },
+    warpOpeningAverageStripes: async () => { throw new Error("No extrapolation in this test"); },
+    releaseRetained: () => {},
+    terminate: () => { terminations++; },
+  });
+  const opts = { frameSet, sessionId: "early-flow", sessionCreatedAt: 1,
+    alignmentKey: "aligned", reader: {
+      width: 2, height: 2,
+      readGamma2Image: async (index: number) => real[index],
+    } as never, createFlowClient: makeClient as never };
+  const staged = prepareStfVirtualSource(opts);
+  expect(events).toEqual(["prefetch:0-1", "prefetch:1-2"]);
+  // Model work performed by the real-frame merge before the accumulator exists.
+  await Promise.resolve();
+  await Promise.resolve();
+  const earlyOutput = new Float32Array(12);
+  await staged.append(earlyOutput);
+  staged.dispose(); // idempotent, even if the controller also disposes
+  expect(events.filter((entry) => entry.startsWith("warp:"))).toEqual(["warp:0-1", "warp:1-2"]);
+  expect(terminations).toBe(1);
+  const normal = new Float32Array(12);
+  await appendStfVirtualSource(normal, opts);
+  expect(new Uint32Array(earlyOutput.buffer)).toEqual(new Uint32Array(normal.buffer));
+  expect(terminations).toBe(2);
+});
+
+test("Phase 3 preparation disposal during failed real merge releases Flow exactly once", async () => {
+  const { prepareStfVirtualSource } = jest.requireActual<typeof import("./stf-virtual-source")>("./stf-virtual-source");
+  const f = [2, 2.5, 4];
+  const real = f.map(() => testPixels(18000));
+  const stats = computeCanonicalToneStatisticsFromStoredRgb16(real[0], 2, 2);
+  const frameSet = prepareStfFrameSetForTone(buildStfFrameSet(f, 1, "interpolation"), f,
+    f.map(() => ({ gain: 1, scaledLog: 0 })), stats.p95, 1);
+  let terminated = 0;
+  const prepared = prepareStfVirtualSource({
+    frameSet, sessionId: "aborted", sessionCreatedAt: 1, alignmentKey: "same",
+    reader: { width: 2, height: 2, readGamma2Image: async (index: number) => real[index] } as never,
+    createFlowClient: (() => ({
+      prefetchFlow: async (args: Parameters<StfOpticalFlowClient["prefetchFlow"]>[0]) => {
+        await Promise.all([args.previousGamma2, args.nextGamma2]);
+      },
+      generateStripes: async () => { throw new Error("Must not warp after aborted real Source"); },
+      warpOpeningAverageStripes: async () => { throw new Error("Must not warp"); },
+      releaseRetained: () => {}, terminate: () => { terminated++; },
+    })) as never,
+  });
+  prepared.dispose();
+  prepared.dispose();
+  expect(terminated).toBe(1);
+  await expect(prepared.append(new Float32Array(12))).rejects.toThrow("no longer available");
+});

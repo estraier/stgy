@@ -222,7 +222,8 @@ export class StfOpticalFlowClient {
   async prefetchFlow(args: {
     width: number; height: number;
     previousImageId: number; nextImageId: number;
-    previousGamma2: Uint16Array; nextGamma2: Uint16Array;
+    previousGamma2: Uint16Array | Promise<Uint16Array>;
+    nextGamma2: Uint16Array | Promise<Uint16Array>;
     winsize: number; sessionId: string; sessionCreatedAt: number; alignmentKey: string;
   }): Promise<void> {
     const identity = {
@@ -231,9 +232,15 @@ export class StfOpticalFlowClient {
       winsize: args.winsize, sessionId: args.sessionId,
       sessionCreatedAt: args.sessionCreatedAt, alignmentKey: args.alignmentKey,
     };
+    // IndexedDB validation runs in parallel with the Canonical RGB16 reads.
+    // In particular, a Flow cache hit does not have to wait for images just
+    // to confirm the cache: the ordered Warp consumer still awaits them.
+    const images = Promise.all([args.previousGamma2, args.nextGamma2]);
+    void images.catch(() => {}); // A cache hit may return before pending I/O rejects.
     const check = await this.request({ type: "prefetch-check", ...identity });
     if (check.type !== "prefetch-status") throw new Error("Invalid STF Flow prefetch check response");
     if (!check.needsGray) return;
+    const [previousGamma2, nextGamma2] = await images;
     const started = performance.now();
     const { width, height } = stfFlowWorkingSize(args.width, args.height);
     const grayFor = (index: number, rgb: Uint16Array): Uint8Array => {
@@ -243,8 +250,8 @@ export class StfOpticalFlowClient {
       this.grayPrefetchCache.set(index, gray);
       return gray;
     };
-    const previousGray = grayFor(args.previousImageId, args.previousGamma2);
-    const nextGray = grayFor(args.nextImageId, args.nextGamma2);
+    const previousGray = grayFor(args.previousImageId, previousGamma2);
+    const nextGray = grayFor(args.nextImageId, nextGamma2);
     const prepareFlowInputsMs = performance.now() - started;
     // Keep only proxies that an adjacent in-flight pair might use.
     for (const index of this.grayPrefetchCache.keys()) {

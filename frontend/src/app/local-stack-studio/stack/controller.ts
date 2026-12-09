@@ -97,7 +97,7 @@ import { DEFAULT_STF_RADIAL_ATTENUATION } from "./stf-weights";
 import { parseStfRadialAttenuation } from "./stf-radial-weights";
 import { buildStfFrameSet, isStfFrameGenerationMode } from "./stf-frame-generation";
 import { prepareStfFrameSetForTone, createStfSourceTonePlans } from "./stf-frame-density";
-import { appendStfVirtualSource } from "./stf-virtual-source";
+import { prepareStfVirtualSource } from "./stf-virtual-source";
 import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForFinalRolloff,
   StfSourceCache } from "./stf-process-cache";
 import { selectUniqueStfInputs } from "./stf-input-selection";
@@ -4036,29 +4036,37 @@ async function alignAndMergeFilesWithOpenCv(
     // No Flow and no source merge for a cache hit, irrespective of Postprocess settings.
     const getStfSource = () => stfSourceKey ? stfSourceCache.get(stfSourceKey, sourceLength) : null;
     const buildStfSource = async () => {
-      const realMergeStartedAt = performance.now();
-      const source = await mergeLinearFromWorkerPool(
-        canonicalSession.id, reader, alignmentPlan, matrices, mergePlan, width, height,
-        restoreReferenceCapture,
-      );
-      if (mergePlan.mode === "stf") {
-        infoTrace?.add("STF P5 real Source merge [fresh]", performance.now() - realMergeStartedAt, "Merge");
+      // Begin Flow cache lookup, Canonical Gamma2 input preparation, and
+      // bidirectional Flow before waiting for the real Source merge. Reuse
+      // this exact client and its RGB16 buffers for ordered Warp/merge.
+      const virtualPreparation = needsStfVirtualFrames ? prepareStfVirtualSource({
+        frameSet: stfFrameSet,
+        sessionId: canonicalSession.id,
+        sessionCreatedAt: canonicalSession.createdAt,
+        alignmentKey: buildStfAlignmentCacheKey(stfAlignedInputs!),
+        reader,
+        progress: setProgress,
+        onTiming: (stage, ms) => infoTrace?.add(`STF P5 virtual ${stage}`, ms, "Merge"),
+      }) : null;
+      try {
+        const realMergeStartedAt = performance.now();
+        const source = await mergeLinearFromWorkerPool(
+          canonicalSession.id, reader, alignmentPlan, matrices, mergePlan, width, height,
+          restoreReferenceCapture,
+        );
+        if (mergePlan.mode === "stf") {
+          infoTrace?.add("STF P5 real Source merge [fresh]", performance.now() - realMergeStartedAt, "Merge");
+        }
+        if (virtualPreparation) {
+          const virtualStartedAt = performance.now();
+          await virtualPreparation.append(source);
+          infoTrace?.add("STF P5 virtual Source total [fresh]", performance.now() - virtualStartedAt, "Merge");
+        }
+        if (stfSourceKey) stfSourceCache.put(stfSourceKey, source);
+        return source;
+      } finally {
+        virtualPreparation?.dispose();
       }
-      if (needsStfVirtualFrames) {
-        const virtualStartedAt = performance.now();
-        await appendStfVirtualSource(source, {
-          frameSet: stfFrameSet,
-          sessionId: canonicalSession.id,
-          sessionCreatedAt: canonicalSession.createdAt,
-          alignmentKey: buildStfAlignmentCacheKey(stfAlignedInputs!),
-          reader,
-          progress: setProgress,
-          onTiming: (stage, ms) => infoTrace?.add(`STF P5 virtual ${stage}`, ms, "Merge"),
-        });
-        infoTrace?.add("STF P5 virtual Source total [fresh]", performance.now() - virtualStartedAt, "Merge");
-      }
-      if (stfSourceKey) stfSourceCache.put(stfSourceKey, source);
-      return source;
     };
 
     if (mergePlan.mode === "stf" && mergePlan.stfPostprocessPlan?.enabled) {
