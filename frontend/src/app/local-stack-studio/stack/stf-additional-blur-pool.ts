@@ -78,7 +78,13 @@ export class StfAdditionalBlurWorkerPool {
   runBlurJobs(jobs: readonly LinearMergeStripeJob[],
     buildRequest: (job: LinearMergeStripeJob) => StfAdditionalBlurBlurRequest | Promise<StfAdditionalBlurBlurRequest>,
     onComplete: (job: LinearMergeStripeJob, result: Float32Array, completed: number, total: number) => void | Promise<void>,
-    onTiming?: (timing: StfBlurJobTiming) => void) {
+    onTiming?: (timing: StfBlurJobTiming) => void, prefetchNext = false) {
+    // In Restore+Blur, aligned reference preparation is I/O-intensive. Keep at
+    // most one extra stripe prepared while the available Workers process their
+    // current stripes. Bound prepared buffers independently of total job count.
+    if (prefetchNext && jobs.length > this.clients.length) {
+      return this.runPipelinedBlurJobs(jobs, buildRequest, onComplete, onTiming);
+    }
     if (!onTiming) {
       return this.runJobs(jobs, async (client, job) => client.blurStripe(await buildRequest(job)), onComplete);
     }
@@ -99,6 +105,65 @@ export class StfAdditionalBlurWorkerPool {
         bytesSent: result.bytesSent, bytesReturned: result.pixels.byteLength });
     });
   }
+  private async runPipelinedBlurJobs(jobs: readonly LinearMergeStripeJob[],
+    buildRequest: (job: LinearMergeStripeJob) => StfAdditionalBlurBlurRequest | Promise<StfAdditionalBlurBlurRequest>,
+    onComplete: (job: LinearMergeStripeJob, result: Float32Array, completed: number, total: number) => void | Promise<void>,
+    onTiming?: (timing: StfBlurJobTiming) => void): Promise<void> {
+    type Prepared = { ok: true; request: StfAdditionalBlurBlurRequest; preparationMs: number } |
+      { ok: false; error: unknown };
+    const prepared: Array<Promise<Prepared> | undefined> = [];
+    let nextToPrepare = 0;
+    let nextToDispatch = 0;
+    let completed = 0;
+    let firstError: Error | null = null;
+    const startOne = () => {
+      if (nextToPrepare >= jobs.length) return;
+      const index = nextToPrepare++;
+      // Convert rejection to a result immediately: speculative preparations
+      // must never create unhandled promise rejections on earlier job failure.
+      prepared[index] = Promise.resolve().then(async (): Promise<Prepared> => {
+        const startedAt = performance.now();
+        const request = await buildRequest(jobs[index]);
+        return { ok: true, request, preparationMs: performance.now() - startedAt };
+      }).catch((error): Prepared => ({ ok: false, error }));
+    };
+    // One bounded read-ahead job beyond the currently active Worker count.
+    for (let i = 0; i < Math.min(jobs.length, this.clients.length + 1); i++) startOne();
+    const runWorker = async (client: StfAdditionalBlurWorkerClient) => {
+      while (!firstError) {
+        const index = nextToDispatch++;
+        if (index >= jobs.length) return;
+        try {
+          const pending = prepared[index];
+          if (!pending) throw new Error("STF Blur preparation pipeline is incomplete.");
+          prepared[index] = undefined; // Do not retain detached Worker inputs until the pool finishes.
+          const next = await pending;
+          if (!next.ok) throw next.error;
+          const bytesSent = next.request.source.byteLength + next.request.gate.byteLength;
+          const runStartedAt = performance.now();
+          const output = onTiming
+            ? await client.blurStripeMeasured(next.request)
+            : { pixels: await client.blurStripe(next.request), workerComputeMs: 0 };
+          const roundTripMs = performance.now() - runStartedAt;
+          completed++;
+          const completionStartedAt = performance.now();
+          await onComplete(jobs[index], output.pixels, completed, jobs.length);
+          if (onTiming) onTiming({ preparationMs: next.preparationMs, roundTripMs,
+            workerComputeMs: output.workerComputeMs, completionMs: performance.now() - completionStartedAt,
+            bytesSent, bytesReturned: output.pixels.byteLength });
+          // Schedule one new read only after this Worker has finished its job,
+          // keeping the prefetch queue bounded and avoiding bulk reference RAM.
+          startOne();
+        } catch (error) {
+          if (!firstError) firstError = error instanceof Error ? error : new Error(String(error));
+          throw firstError;
+        }
+      }
+    };
+    await Promise.all(this.clients.map((client) => runWorker(client)));
+    if (firstError) throw firstError;
+  }
+
   sampleBrightnessStripes(jobs: readonly LinearMergeStripeJob[], grid: StfSampleGrid,
     onComplete: (job: LinearMergeStripeJob, samples: Float32Array, completed: number, total: number) => void | Promise<void>) {
     return this.runJobs(jobs, (client, job) => client.sampleBrightnessStripe(job, grid), onComplete);

@@ -5362,26 +5362,42 @@ async function mergeStfWithPostprocess(
     }
     const blurPreparation = { sourceCopyMs: 0, referenceReadMs: 0, referenceToneMs: 0,
       restoreMatchMs: 0, restoreBlendMs: 0, gateCopyMs: 0 };
-    const prepareSourceStripe = async (regionY: number, regionHeight: number): Promise<Float32Array> => {
+    // Reuse each aligned reference core exactly once across overlapping blur
+    // halos. Tone and Restore matching are pixel-local, so blending the
+    // already-corrected cores in image order yields identical RGB values.
+    // The window releases each core after its last overlapping job consumes it.
+    const referenceWindow = restoring && plan.blurEnabled
+      ? new (await import("./stf-restore-reference-window")).StfRestoreReferenceWindow(
+          jobs, width, height, blurRadius, async (y, regionHeight) => {
+            const readStartedAt = performance.now();
+            const reference = await reader.readLinearRegion(referenceIndex, 0, y, width, regionHeight);
+            blurPreparation.referenceReadMs += performance.now() - readStartedAt;
+            const toneStartedAt = performance.now();
+            applyStfToneMatchInPlace(reference, gain, scaledLog, referenceLut);
+            blurPreparation.referenceToneMs += performance.now() - toneStartedAt;
+            if (restorePlan) {
+              const matchStartedAt = performance.now();
+              restore.applyStfRestoreInPlace(reference, restorePlan);
+              blurPreparation.restoreMatchMs += performance.now() - matchStartedAt;
+            }
+            return reference;
+          })
+      : null;
+    const prepareSourceStripe = async (regionY: number, regionHeight: number,
+      jobIndex?: number): Promise<Float32Array> => {
       const copyStartedAt = performance.now();
       const start = regionY * width * 3;
       const region = source.slice(start, start + regionHeight * width * 3);
       blurPreparation.sourceCopyMs += performance.now() - copyStartedAt;
       if (restoring) {
-        const readStartedAt = performance.now();
-        const reference = await reader.readLinearRegion(referenceIndex, 0, regionY, width, regionHeight);
-        blurPreparation.referenceReadMs += performance.now() - readStartedAt;
-        const toneStartedAt = performance.now();
-        applyStfToneMatchInPlace(reference, gain, scaledLog, referenceLut);
-        blurPreparation.referenceToneMs += performance.now() - toneStartedAt;
-        if (restorePlan) {
-          const matchStartedAt = performance.now();
-          restore.applyStfRestoreInPlace(reference, restorePlan);
-          blurPreparation.restoreMatchMs += performance.now() - matchStartedAt;
-        }
-        const blendStartedAt = performance.now();
-        blendStfRestoreStripe(region, reference, restoreGate!, width, regionY);
-        blurPreparation.restoreBlendMs += performance.now() - blendStartedAt;
+        if (!referenceWindow || jobIndex === undefined) throw new Error("STF Restore reference window is missing.");
+        await referenceWindow.visitRegion(jobIndex, (reference, firstY) => {
+          const start = (firstY - regionY) * width * 3;
+          const destination = region.subarray(start, start + reference.length);
+          const blendStartedAt = performance.now();
+          blendStfRestoreStripe(destination, reference, restoreGate!, width, firstY);
+          blurPreparation.restoreBlendMs += performance.now() - blendStartedAt;
+        });
       }
       return region;
     };
@@ -5471,7 +5487,7 @@ async function mergeStfWithPostprocess(
       async (job) => {
         const regionY = Math.max(0, job.y - blurRadius);
         const regionEnd = Math.min(height, job.y + job.height + blurRadius);
-        const regionSource = await prepareSourceStripe(regionY, regionEnd - regionY);
+        const regionSource = await prepareSourceStripe(regionY, regionEnd - regionY, job.index);
         const gateCopyStartedAt = performance.now();
         const gate = expanded.slice(regionY * width, regionEnd * width);
         blurPreparation.gateCopyMs += performance.now() - gateCopyStartedAt;
@@ -5484,11 +5500,22 @@ async function mergeStfWithPostprocess(
         blurred.set(stripe, job.y * width * 3);
         setProgress(`STF guarded Gaussian blur ${completed}/${total}...`);
       },
-      blurWorkerTimings ? (timing) => blurWorkerTimings.record(timing) : undefined);
+      blurWorkerTimings ? (timing) => blurWorkerTimings.record(timing) : undefined,
+      Boolean(referenceWindow));
     infoTrace?.add("STF P5 Blur stripes (including Restore if enabled)", performance.now() - blurJobsStartedAt, "Merge");
     blurWorkerTimings?.report(infoTrace!.add, infoTrace?.performanceDetails);
-    if (infoTrace) for (const [label, ms] of Object.entries(blurPreparation)) {
-      infoTrace.add(`STF P5 Blur ${label} [summed across stripes]`, ms, "Merge");
+    if (infoTrace) {
+      for (const [label, ms] of Object.entries(blurPreparation)) {
+        const isReferenceStage = label === "referenceReadMs" || label === "referenceToneMs" || label === "restoreMatchMs";
+        infoTrace.add(`STF P5 Blur ${label} [summed across ${referenceWindow && isReferenceStage ? "unique reference cores" : "stripes"}]`, ms, "Merge");
+      }
+      if (referenceWindow) {
+        const stats = referenceWindow.stats;
+        infoTrace.performanceDetails?.push(
+          `Blur Restore reference reuse: ${stats.coreReads} unique core reads for ${jobs.length} halo windows; ` +
+          `${((stats.requestedRegionBytes - stats.uniqueCoreBytes) / 1048576).toFixed(1)} MiB overlapping reference RGB avoided; ` +
+          `peak retained corrected cores ${(stats.peakCachedCoreBytes / 1048576).toFixed(1)} MiB.`);
+      }
     }
     const finalStartedAt = performance.now();
     const result = finalizeStoredResult(blurred, width, height, outputColorSpace, true);
