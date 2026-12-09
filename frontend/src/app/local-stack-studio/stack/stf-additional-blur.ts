@@ -626,6 +626,7 @@ export function dilateStfSharpnessAbovePercentile(
   thresholdPercentile = STF_SHARPNESS_DILATED_PERCENTILE,
   radius = 1,
   output?: Float32Array,
+  onTiming?: (stage: string, durationMs: number) => void,
 ): Float32Array {
   const pixels = width * height;
   if (source.length !== pixels || (output && output.length !== pixels)) {
@@ -643,16 +644,25 @@ export function dilateStfSharpnessAbovePercentile(
   // Keep just the finite positive samples in a Float32 workspace.  Selecting
   // the percentile avoids an array of boxed numbers and a full O(N log N) sort.
   // The input map must keep its original pixel order for the final max merge.
-  let finiteCount = 0;
-  for (let i = 0; i < pixels; i += 1) {
-    const value = source[i];
-    if (Number.isFinite(value) && value > 0) finiteCount++;
+  const thresholdStartedAt = onTiming ? performance.now() : 0;
+  // Find the first seed to avoid allocating a full-image scratch buffer for
+  // an all-zero map. In the ordinary case it is found immediately, so the
+  // following single pass both counts and copies the positive samples.
+  let firstSeed = 0;
+  while (firstSeed < pixels) {
+    const candidate = source[firstSeed];
+    if (Number.isFinite(candidate) && candidate > 0) break;
+    firstSeed++;
   }
-  if (finiteCount === 0) return copyOrReuse();
-  const finite = new Float32Array(finiteCount);
-  for (let i = 0, index = 0; i < pixels; i += 1) {
+  if (firstSeed === pixels) return copyOrReuse();
+  // Once selected, the percentile values are dead. This same buffer becomes
+  // the horizontal maximum map, saving one full-resolution Float32 allocation.
+  const finite = new Float32Array(pixels);
+  let finiteCount = 1;
+  finite[0] = source[firstSeed];
+  for (let i = firstSeed + 1; i < pixels; i++) {
     const value = source[i];
-    if (Number.isFinite(value) && value > 0) finite[index++] = value;
+    if (Number.isFinite(value) && value > 0) finite[finiteCount++] = value;
   }
   const percentile = Math.max(0, Math.min(1,
     Number.isFinite(thresholdPercentile) ? thresholdPercentile : 0));
@@ -662,19 +672,22 @@ export function dilateStfSharpnessAbovePercentile(
   const upperValue = lowerIndex + 1 < finiteCount
     ? smallestStfValueAfter(finite, lowerIndex, finiteCount) : lowerValue;
   const threshold = lowerValue + (upperValue - lowerValue) * (position - lowerIndex);
+  onTiming?.("raw P80 threshold", performance.now() - thresholdStartedAt);
 
   // Apply the threshold while computing the horizontal max. This removes the
   // separate full-resolution seeded map without changing the dilation result.
-  return dilateMaxSeparable(source, width, height, Math.floor(radius), threshold,
-    output ?? new Float32Array(pixels));
+  const dilationStartedAt = onTiming ? performance.now() : 0;
+  const dilated = dilateMaxSeparable(source, width, height, Math.floor(radius), threshold,
+    output ?? new Float32Array(pixels), finite);
+  onTiming?.("raw dilation maximum", performance.now() - dilationStartedAt);
+  return dilated;
 }
 
 /** O(N) separable sliding maximum. Preserve the >= threshold seeds,
  * replicated image borders, and the original source when no seed covers it.
  * Indices, rather than values, are stored to avoid extra per-row buffers. */
 function dilateMaxSeparable(source: Float32Array, width: number, height: number, radius: number,
-  threshold: number, output: Float32Array): Float32Array {
-  const horizontal = new Float32Array(source.length);
+  threshold: number, output: Float32Array, horizontal: Float32Array): Float32Array {
   const queue = new Int32Array(Math.max(width, height));
   for (let y = 0; y < height; y++) {
     const row = y * width;
@@ -699,6 +712,26 @@ function dilateMaxSeparable(source: Float32Array, width: number, height: number,
         tail -= head; head = 0;
       }
     }
+  }
+  // For small Sobel radii, a row-major scan keeps consecutive cache lines
+  // hot across columns; the old column-major deque strides by an entire row.
+  // This is an exact maximum on the same thresholded horizontal map.
+  if (radius <= 4) {
+    for (let y = 0; y < height; y++) {
+      const first = Math.max(0, y - radius);
+      const last = Math.min(height - 1, y + radius);
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        let maximum = 0;
+        for (let yy = first; yy <= last; yy++) {
+          const candidate = horizontal[yy * width + x];
+          if (candidate > maximum) maximum = candidate;
+        }
+        const pixel = row + x;
+        output[pixel] = Math.max(source[pixel] ?? 0, maximum);
+      }
+    }
+    return output;
   }
   for (let x = 0; x < width; x++) {
     let head = 0, tail = 0, next = 0;
@@ -733,13 +766,16 @@ function dilateMaxSeparable(source: Float32Array, width: number, height: number,
 export function buildStfPreVolumeClosingLogRatioInto(
   fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,
   width: number, height: number,
+  onTiming?: (stage: string, durationMs: number) => void,
 ): Float32Array {
   const coarseP50 = deriveStfMedianSharpnessC(coarseSamples);
   const epsilon = deriveStfRatioEpsilon(coarseP50);
   const dilatedFine = dilateStfSharpnessAbovePercentile(
     fine, width, height, STF_SHARPNESS_DILATED_PERCENTILE,
-    resolveStfDilatedFineRadius(width, height), fine);
+    resolveStfDilatedFineRadius(width, height), fine, onTiming);
+  const logStartedAt = onTiming ? performance.now() : 0;
   buildStfDilatedLogRatioInto(dilatedFine, coarse, epsilon, coarse);
+  onTiming?.("raw logarithmic ratio", performance.now() - logStartedAt);
   return coarse;
 }
 

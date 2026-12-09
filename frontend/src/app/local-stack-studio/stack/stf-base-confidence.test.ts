@@ -65,6 +65,9 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     expect(actual).toEqual(expected);
     expect(stages.map(({ name }) => name)).toEqual([
       "4MP denoise (noise C)",
+      "raw P80 threshold",
+      "raw dilation maximum",
+      "raw logarithmic ratio",
       "raw ratio + dilation",
       "CoC P50",
       "raw/CoC quotient",

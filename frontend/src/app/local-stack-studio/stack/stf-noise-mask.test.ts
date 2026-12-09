@@ -17,6 +17,20 @@ import {
 } from "./stf-noise-mask";
 
 describe("STF noise masks", () => {
+  test("Phase 5 reuses an independent percentile workspace without changing Subject area mapping", () => {
+    const values = Float32Array.from({ length: 4097 }, (_, i) =>
+      Math.fround(((i * 37) % 193) / 192));
+    for (const subject of [0.1, 0.3, 0.5, 0.9]) {
+      const independent = values.slice();
+      const reused = values.slice();
+      const scratch = new Float32Array(values.length);
+      applyStfNoiseMaskSubjectAreaLinearInPlace(independent, subject);
+      applyStfNoiseMaskSubjectAreaLinearInPlace(reused, subject, scratch);
+      expect(Array.from(reused)).toEqual(Array.from(independent));
+    }
+    expect(() => applyStfNoiseMaskSubjectAreaLinearInPlace(values, 0.3, values)).toThrow();
+  });
+
   test("noise C with at most 4MP preserves the original full-size formula for small images", () => {
     const width = 17, height = 13;
     const luminance = Float32Array.from({ length: width * height }, (_, i) =>

@@ -105,7 +105,7 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   // coarse sharpness again. The denoise above is already complete.
   const rawStartedAt = evidence.onTiming ? performance.now() : 0;
   const rawLogRatio = buildStfPreVolumeClosingLogRatioInto(
-    fine, coarse, coarseSamples, width, height);
+    fine, coarse, coarseSamples, width, height, evidence.onTiming);
   evidence.onTiming?.("raw ratio + dilation", performance.now() - rawStartedAt);
   const medianStartedAt = evidence.onTiming ? performance.now() : 0;
   // Dilation has finished; the fine map is dead. Use it as the destructive

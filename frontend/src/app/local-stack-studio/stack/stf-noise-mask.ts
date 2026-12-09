@@ -34,7 +34,9 @@ function resolveRadius(width: number, height: number, scale: number, minRadius: 
 
 /** Exact interpolated percentiles using the established typed-array Quickselect.
  * Reject non-finite inputs instead of silently ignoring them. */
-function finitePercentilePair(values: Float32Array, lowerFraction: number, upperFraction: number): [number, number] {
+function finitePercentilePair(
+  values: Float32Array, lowerFraction: number, upperFraction: number, workspace?: Float32Array,
+): [number, number] {
   if (!(Number.isFinite(lowerFraction) && Number.isFinite(upperFraction) &&
       lowerFraction >= 0 && lowerFraction < upperFraction && upperFraction <= 1)) {
     throw new Error("STF noise-mask percentile fractions are invalid.");
@@ -43,7 +45,7 @@ function finitePercentilePair(values: Float32Array, lowerFraction: number, upper
     if (!Number.isFinite(values[i])) throw new Error("STF noise-mask percentile input is invalid.");
   }
   if (values.length === 0) return [0, 0];
-  const plan = buildStfLogRatioNormalizationPlan(values, lowerFraction, upperFraction);
+  const plan = buildStfLogRatioNormalizationPlan(values, lowerFraction, upperFraction, workspace);
   return [plan.lowerValue, plan.upperValue];
 }
 
@@ -142,11 +144,13 @@ function maxFilterWithLinearDecaySeparable(source: Float32Array, width: number, 
   return pass;
 }
 
-export function applyStfNoiseMaskSubjectAreaLinearInPlace(values: Float32Array, subjectArea: number): Float32Array {
+export function applyStfNoiseMaskSubjectAreaLinearInPlace(
+  values: Float32Array, subjectArea: number, workspace?: Float32Array,
+): Float32Array {
   if (!(Number.isFinite(subjectArea) && subjectArea >= 0.1 && subjectArea <= 0.9)) {
     throw new Error("STF noise-mask subject area is invalid.");
   }
-  const [lower, upper] = finitePercentilePair(values, 1 - subjectArea, 1);
+  const [lower, upper] = finitePercentilePair(values, 1 - subjectArea, 1, workspace);
   const denom = upper - lower;
   for (let i = 0; i < values.length; i += 1) {
     const value = values[i];
@@ -446,7 +450,9 @@ function buildStfNoiseCFromPreparedLuminance(
   const spatial = buildStfSpatialCoherenceFromLuminance(luminance, width, height);
   const normalizedC = buildStfNoiseMaskB(spatial);
   buildStfNoiseMaskC(normalizedC, coarse, spatial, width, height, coarseP50, normalizedC);
-  if (normalize) applyStfNoiseMaskSubjectAreaLinearInPlace(normalizedC, subjectArea);
+  // Coherence is dead after noise C has consumed it. Reuse its 4MP buffer
+  // for exact percentile selection instead of allocating another 4MP map.
+  if (normalize) applyStfNoiseMaskSubjectAreaLinearInPlace(normalizedC, subjectArea, spatial);
   return normalizedC;
 }
 
@@ -476,7 +482,7 @@ export function buildStfNoiseCFromLinearAtTargetPixels(
     const spatial = buildStfSpatialCoherenceFromLinear(linear, width, height);
     const normalizedC = buildStfNoiseMaskB(spatial);
     buildStfNoiseMaskC(normalizedC, coarse, spatial, width, height, coarseP50, normalizedC);
-    if (normalize) applyStfNoiseMaskSubjectAreaLinearInPlace(normalizedC, subjectArea);
+    if (normalize) applyStfNoiseMaskSubjectAreaLinearInPlace(normalizedC, subjectArea, spatial);
     return normalizedC;
   }
   const trial = downsampleStfNoiseCInputs(linear, 3, coarse, width, height, targetPixels);
