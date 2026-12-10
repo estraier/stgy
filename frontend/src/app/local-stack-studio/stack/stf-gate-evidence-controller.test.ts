@@ -48,15 +48,24 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
     appendStfPerImageChannelSamplesFromPacked: () => {},
     deriveStfFixedScaleChannelFloorsFromSamples: () => ({ fineFloors: [], coarseFloors: [] }),
     deriveStfMedianSharpnessC: () => 0.2,
+    normalizeStfLogRatioBufferInPlace: (values: Float32Array) => {
+      // A non-homogeneous transform makes multiply-then-normalize distinct
+      // from the obsolete normalize-then-multiply cache path.
+      for (let i = 0; i < values.length; i++) {
+        values[i] = Math.fround(Math.max(0, Math.min(1, (values[i] - 0.1) / 2)));
+      }
+    },
   };
   const fakeBase = {
     buildStfGateEvidenceCacheKey: (key: string) => JSON.stringify(["evidence-v1", key]),
     buildStfBaseConfidenceCacheKey: analysisKey,
     buildStfBaseConfidenceFromEvidence: (arg: { luminance: Float32Array;
-      onNormalizedRawOverCoC?: (v: Float32Array) => void }) => {
-      const normalized = Float32Array.from(arg.luminance, () => 0.6);
-      arg.onNormalizedRawOverCoC?.(normalized);
-      return Float32Array.from(normalized, (v, i) => Math.fround(v * (0.9 - arg.luminance[i] * 0.1)));
+      onRawOverCoC?: (v: Float32Array) => void }) => {
+      const quotient = Float32Array.from(arg.luminance, () => 1.2);
+      arg.onRawOverCoC?.(quotient);
+      const result = Float32Array.from(quotient, (v, i) => Math.fround(v * (0.9 - arg.luminance[i] * 0.1)));
+      fakeAlgorithm.normalizeStfLogRatioBufferInPlace(result);
+      return result;
     },
   };
   const fakeNoise = {

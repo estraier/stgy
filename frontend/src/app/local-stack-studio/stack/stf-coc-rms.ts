@@ -122,7 +122,7 @@ export function buildStfFineAndCoC2FromGroupsInto(
  * calculation; exponentiate here to recover the positive raw ratio without
  * doing an intermediate P3-P97 normalization. A NaN represents zero fine
  * sharpness, so the corresponding numerator is exactly zero.
- * The caller applies the only P3-P97 normalization to the quotient.
+ * The production caller multiplies by denoise before the only P3-P97 normalization.
  */
 export function buildStfRawOverCoC2Into(
   rawLogRatio: Float32Array, coc2: Float32Array, epsilon: number, output: Float32Array,

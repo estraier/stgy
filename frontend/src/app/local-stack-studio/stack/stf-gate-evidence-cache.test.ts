@@ -55,7 +55,7 @@ describe("STF cache identities under Process setting changes", () => {
   });
   test("Retained evidence is bounded, keyed, and cleared on input replacement", () => {
     const cache = new StfGateEvidenceCache();
-    const value = { normalizedRawOverCoC: Float32Array.of(0, 0.5, 0.7, 1),
+    const value = { rawOverCoC: Float32Array.of(0, 0.5, 0.7, 1),
       coarseForNoiseC: Float32Array.of(0.1, 0.25, 0.3, 0.4), coarseP50: 0.25,
       width: 2, height: 2 };
     expect(cache.retain("analysis-A", value)).toBe(true);

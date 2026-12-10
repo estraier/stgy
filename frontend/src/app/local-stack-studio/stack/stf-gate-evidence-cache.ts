@@ -1,11 +1,11 @@
 /** Session-RAM cache of the expensive, *weight-independent* STF analysis.
- * The normalized raw/CoC and the original coarse 4MP grid are sufficient to
+ * The unnormalized raw/CoC and the original coarse 4MP grid are sufficient to
  * rebuild the base gate for other STF weights/Subject area without re-running
  * Fine Sobel, coarse Sobel or CoC. Keep only one key under a fixed RAM budget;
  * never keep the four original full-resolution analysis arrays.
  */
 export type StfGateReusableEvidence = {
-  normalizedRawOverCoC: Float32Array;
+  rawOverCoC: Float32Array;
   coarseForNoiseC: Float32Array;
   coarseP50: number;
   width: number;
@@ -26,11 +26,11 @@ export class StfGateEvidenceCache {
   retain(key: string, value: StfGateReusableEvidence): boolean {
     const pixels = value.width * value.height;
     if (!key || !Number.isSafeInteger(pixels) || pixels <= 0 ||
-        value.normalizedRawOverCoC.length !== pixels ||
+        value.rawOverCoC.length !== pixels ||
         !(value.coarseForNoiseC.length > 0 && value.coarseForNoiseC.length <= pixels) ||
         !Number.isFinite(value.coarseP50) || value.coarseP50 < 0 ||
-        value.normalizedRawOverCoC.buffer === value.coarseForNoiseC.buffer ||
-        value.normalizedRawOverCoC.byteLength + value.coarseForNoiseC.byteLength > STF_GATE_EVIDENCE_MAX_BYTES) {
+        value.rawOverCoC.buffer === value.coarseForNoiseC.buffer ||
+        value.rawOverCoC.byteLength + value.coarseForNoiseC.byteLength > STF_GATE_EVIDENCE_MAX_BYTES) {
       return false;
     }
     // The input arrays are created exclusively for this cache; callers must

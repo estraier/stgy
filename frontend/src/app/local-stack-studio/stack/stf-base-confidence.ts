@@ -31,17 +31,19 @@ export function buildStfBaseConfidenceCacheKey(
     }
     weights.push(weight);
   }
-  return JSON.stringify(["stf-base-confidence-raw-denoise-coc-fixed4mp-v1", realAnalysisKey, subjectArea, weights]);
+  return JSON.stringify(["stf-base-confidence-denoise-before-p3p97-v2", realAnalysisKey, subjectArea, weights]);
 }
 
 /** Weight-independent, versioned identity for costly 16MP/1MP Sobel and
  * squared-F CoC evidence. Excludes the real STF source weights and Subject area.
- * The cached value is the already P3-P97-normalized raw/CoC score, together
- * with the ORIGINAL coarse sharpness reduced to the noise-C working grid.
+ * The cached value is the UNNORMALIZED raw/CoC quotient, together with
+ * the ORIGINAL coarse sharpness reduced to the noise-C working grid.
+ * Denoise depends on real-frame weights and Subject area, so P3-P97 must
+ * run after denoise on each newly assembled confidence map.
  */
 export function buildStfGateEvidenceCacheKey(realAnalysisKey: string): string {
   if (!realAnalysisKey) throw new Error("STF gate evidence identity is invalid.");
-  return JSON.stringify(["stf-gate-evidence-raw-coc2-coarse4mp-v1", realAnalysisKey]);
+  return JSON.stringify(["stf-gate-evidence-unnormalized-raw-coc2-coarse4mp-v2", realAnalysisKey]);
 }
 
 export type StfBaseConfidenceEvidence = {
@@ -58,9 +60,9 @@ export type StfBaseConfidenceEvidence = {
   width: number;
   height: number;
   subjectArea: number;
-  /** Called while the normalized raw/CoC score is still unmodified by
-   * denoise; the callback must copy it before returning if it retains it. */
-  onNormalizedRawOverCoC?: (values: Float32Array) => void;
+  /** Called with the unnormalized raw/CoC quotient before denoise and
+   * P3-P97 mapping. The callback must copy it if it retains the values. */
+  onRawOverCoC?: (values: Float32Array) => void;
   /** Optional wall-clock timing callback. Does not change the numerical path. */
   onTiming?: (stage: string, durationMs: number) => void;
 };
@@ -69,11 +71,11 @@ export type StfBaseConfidenceEvidence = {
  *
  *   rawLog = log(pre-Volume-Closing raw ratio)
  *   quotient = exp(rawLog) / (CoC + max(P50(CoC)/32, 1e-12))
- *   confidence = P3_P97(quotient) * 4MP_denoise
+ *   confidence = P3_P97(quotient * 4MP_denoise)
  *
- * P3-P97 is intentionally performed EXACTLY ONCE, before modulation. The
- * denoise mask has its own P(1-subjectArea)-P100 normalization; it must not
- * cause a second P3-P97 mapping afterwards, which could undo suppression.
+ * P3-P97 is intentionally performed EXACTLY ONCE, after modulation.
+ * Noise suppression therefore influences the global percentile limits as
+ * well as the per-pixel confidence. This supersedes the previous order.
  *
  * IMPORTANT: buildStfPreVolumeClosingLogRatioInto overwrites 'coarse' (and
  * dilates 'fine'). Build denoise from the ORIGINAL coarse map first. The
@@ -119,17 +121,19 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   const quotientStartedAt = evidence.onTiming ? performance.now() : 0;
   buildStfRawOverCoC2Into(rawLogRatio, coc, cocEpsilon, confidence);
   evidence.onTiming?.("raw/CoC quotient", performance.now() - quotientStartedAt);
-  // The raw logarithm has been consumed by quotient generation. Its coarse
-  // buffer can serve as the P3/P97 selection workspace (no 68-MiB copy).
-  normalizeStfLogRatioBufferInPlace(confidence, evidence.onTiming, rawLogRatio);
+  // Retain the unnormalized quotient for reuse with new Subject area/source
+  // weights. The callback copies before multiplication mutates this buffer.
   const retentionStartedAt = evidence.onTiming ? performance.now() : 0;
-  evidence.onNormalizedRawOverCoC?.(confidence);
-  evidence.onTiming?.("normalized evidence retention", performance.now() - retentionStartedAt);
-  evidence.onTiming?.("raw/CoC + P3-P97 normalization", performance.now() - ratioStartedAt);
+  evidence.onRawOverCoC?.(confidence);
+  evidence.onTiming?.("raw/CoC evidence retention", performance.now() - retentionStartedAt);
+  evidence.onTiming?.("raw/CoC quotient + retention", performance.now() - ratioStartedAt);
   const modulationStartedAt = evidence.onTiming ? performance.now() : 0;
   for (let i = 0; i < pixels; i++) {
     confidence[i] = Math.fround(confidence[i] * denoise[i]);
   }
   evidence.onTiming?.("base denoise modulation", performance.now() - modulationStartedAt);
+  // The raw logarithm has been consumed by quotient generation. Its coarse
+  // buffer can serve as the P3/P97 selection workspace (no 68-MiB copy).
+  normalizeStfLogRatioBufferInPlace(confidence, evidence.onTiming, rawLogRatio);
   return confidence;
 }

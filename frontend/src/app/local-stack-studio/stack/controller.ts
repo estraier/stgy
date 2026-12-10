@@ -4900,10 +4900,15 @@ async function getOrBuildStfBaseConfidence(
       mark("4MP denoise [evidence hit]", denoiseStartedAt);
       const modulationStartedAt = performance.now();
       for (let i = 0; i < denoise.length; i++) {
-        denoise[i] = Math.fround(reusable.normalizedRawOverCoC[i] * denoise[i]);
+        denoise[i] = Math.fround(reusable.rawOverCoC[i] * denoise[i]);
       }
-      score = denoise;
       mark("base denoise modulation [evidence hit]", modulationStartedAt);
+      // Percentiles depend on the denoise mask: recompute them when Subject
+      // area or source weights change, even when Sobel/CoC evidence is reused.
+      const normalizationStartedAt = performance.now();
+      algorithm.normalizeStfLogRatioBufferInPlace(denoise);
+      score = denoise;
+      mark("base P3-P97 normalization [evidence hit]", normalizationStartedAt);
       retainStfAnalysisMap(stfGateCache, score);
       void persistStfAnalysisMap(identity, score);
       mark("base confidence total [evidence hit]", phaseStartedAt);
@@ -4975,7 +4980,7 @@ async function getOrBuildStfBaseConfidence(
     if (canRetainEvidence) {
       mark("4MP Coarse evidence preparation [fresh]", evidenceRetentionStartedAt);
     }
-    let normalizedRawOverCoC: Float32Array | null = null;
+    let rawOverCoC: Float32Array | null = null;
     // The helper generates denoise FIRST from original coarse sharpness,
     // before the raw log-ratio calculation overwrites coarseMap in place.
     score = base.buildStfBaseConfidenceFromEvidence({
@@ -4983,24 +4988,24 @@ async function getOrBuildStfBaseConfidence(
       coarseSamples: sharpnessSamples, width, height, subjectArea,
       ...(infoTrace ? { onTiming: (stage: string, durationMs: number) =>
         infoTrace.add(`STF P5 ${stage}`, durationMs, "Merge") } : {}),
-      ...(canRetainEvidence ? { onNormalizedRawOverCoC: (values: Float32Array) => {
-        normalizedRawOverCoC = values.slice();
+      ...(canRetainEvidence ? { onRawOverCoC: (values: Float32Array) => {
+        rawOverCoC = values.slice();
       } } : {}),
     });
-    if (normalizedRawOverCoC && reducedCoarse && reducedInputs &&
+    if (rawOverCoC && reducedCoarse && reducedInputs &&
         stfGateEvidenceCache.retain(evidenceKey, {
-          normalizedRawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
+          rawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
         })) {
       stfWeightedLuminanceCache.retain(luminanceKey, {
         width, height, reducedWidth: reducedInputs.width,
         reducedHeight: reducedInputs.height, luminance: reducedInputs.luminance,
       });
       infoTrace?.performanceDetails?.push(
-        `Retained STF gate evidence: ${((normalizedRawOverCoC.byteLength + reducedCoarse.byteLength) / 1048576).toFixed(1)} MiB (normalized raw/CoC + reduced coarse; subject to cache limit).`);
+        `Retained STF gate evidence: ${((rawOverCoC.byteLength + reducedCoarse.byteLength) / 1048576).toFixed(1)} MiB (unnormalized raw/CoC + reduced coarse; subject to cache limit).`);
     }
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
-    mark("4MP denoise + raw/CoC + P3-P97 [fresh]", composeStartedAt);
+    mark("4MP denoise + raw/CoC + post-denoise P3-P97 [fresh]", composeStartedAt);
     mark("base confidence total [fresh]", phaseStartedAt);
   } finally {
     pool?.terminate();

@@ -26,7 +26,7 @@ function makeEvidence(width = 33, height = 23) {
 }
 
 describe("STF adopted base confidence, before Manual/Volume Closing", () => {
-  test("matches the explicitly staged original 4MP denoise / raw-CoC expression exactly", () => {
+  test("matches CoC division, denoise modulation, then exactly one P3-P97 mapping", () => {
     const evidence = makeEvidence();
     const reference = makeEvidence();
     const coarseP50 = deriveStfMedianSharpnessC(reference.coarseSamples);
@@ -37,8 +37,8 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     const expected = new Float32Array(reference.width * reference.height);
     buildStfRawOverCoC2Into(rawLog, reference.coc,
       Math.max(1e-12, deriveStfFiniteMedian(reference.coc) / 32), expected);
-    normalizeStfLogRatioBufferInPlace(expected);
     for (let i = 0; i < expected.length; i++) expected[i] = Math.fround(expected[i] * denoise[i]);
+    normalizeStfLogRatioBufferInPlace(expected);
 
     const originalLuminance = evidence.luminance.slice();
     const originalCoc = evidence.coc.slice();
@@ -52,6 +52,30 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
       expect(value).toBeGreaterThanOrEqual(0);
       expect(value).toBeLessThanOrEqual(1);
     }
+  });
+
+  test("denoise must affect P3/P97 ranks, not only modulate an already normalized map", () => {
+    const evidence = makeEvidence(67, 53);
+    const independent = makeEvidence(67, 53);
+    const coarseP50 = deriveStfMedianSharpnessC(independent.coarseSamples);
+    const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(
+      independent.luminance, independent.coarse, independent.width, independent.height,
+      coarseP50, independent.subjectArea);
+    let retained: Float32Array | null = null;
+    const actual = buildStfBaseConfidenceFromEvidence({ ...evidence,
+      onRawOverCoC: (quotient) => { retained = quotient.slice(); },
+    });
+    expect(retained).not.toBeNull();
+    const expected = retained!.slice();
+    for (let i = 0; i < expected.length; i++) expected[i] = Math.fround(expected[i] * denoise[i]);
+    normalizeStfLogRatioBufferInPlace(expected);
+    expect(actual).toEqual(expected);
+
+    // This is the previous formula. It should not accidentally be restored.
+    const oldOrder = retained!.slice();
+    normalizeStfLogRatioBufferInPlace(oldOrder);
+    for (let i = 0; i < oldOrder.length; i++) oldOrder[i] = Math.fround(oldOrder[i] * denoise[i]);
+    expect(actual).not.toEqual(oldOrder);
   });
 
   test("optional Phase 5 timing reports individual numerical stages without changing the result", () => {
@@ -71,11 +95,11 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
       "raw ratio + dilation",
       "CoC P50",
       "raw/CoC quotient",
+      "raw/CoC evidence retention",
+      "raw/CoC quotient + retention",
+      "base denoise modulation",
       "P3-P97 percentile selection",
       "P3-P97 mapping",
-      "normalized evidence retention",
-      "raw/CoC + P3-P97 normalization",
-      "base denoise modulation",
     ]);
     expect(stages.every(({ ms }) => Number.isFinite(ms) && ms >= 0)).toBe(true);
   });
@@ -106,10 +130,11 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     const quotient = new Float32Array(rawLog.length);
     buildStfRawOverCoC2Into(rawLog, independent.coc,
       Math.max(1e-12, deriveStfFiniteMedian(independent.coc) / 32), quotient);
-    normalizeStfLogRatioBufferInPlace(quotient);
     for (let i = 0; i < output.length; i++) {
-      expect(output[i]).toBe(Math.fround(quotient[i] * correctlyOrderedDenoise[i]));
+      quotient[i] = Math.fround(quotient[i] * correctlyOrderedDenoise[i]);
     }
+    normalizeStfLogRatioBufferInPlace(quotient);
+    expect(Array.from(output)).toEqual(Array.from(quotient));
   });
 
   test("cache identity distinguishes source weights, Subject area and analysis identity", () => {
@@ -134,16 +159,17 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
 test("cached weight-independent evidence reproduces the base gate exactly at <=4MP", () => {
   const original = makeEvidence(67, 53);
   const copy = makeEvidence(67, 53);
-  let normalized: Float32Array | null = null;
+  let quotient: Float32Array | null = null;
   const originalLuminance = original.luminance.slice();
   const originalCoarse = original.coarse.slice();
   const out = buildStfBaseConfidenceFromEvidence({ ...original,
-    onNormalizedRawOverCoC: (values) => { normalized = values.slice(); } });
+    onRawOverCoC: (values) => { quotient = values.slice(); } });
   const denoise = buildStfInverseNoiseCFromCachedCoarseAt4MP(
     originalLuminance, originalCoarse, original.width, original.height,
     deriveStfMedianSharpnessC(original.coarseSamples), original.subjectArea, originalLuminance);
-  expect(normalized).not.toBeNull();
-  for (let i = 0; i < out.length; i++) denoise[i] = Math.fround(normalized![i] * denoise[i]);
+  expect(quotient).not.toBeNull();
+  for (let i = 0; i < out.length; i++) denoise[i] = Math.fround(quotient![i] * denoise[i]);
+  normalizeStfLogRatioBufferInPlace(denoise);
   expect(Array.from(denoise)).toEqual(Array.from(out));
   const noObserver = buildStfBaseConfidenceFromEvidence(copy);
   expect(Array.from(noObserver)).toEqual(Array.from(out));
