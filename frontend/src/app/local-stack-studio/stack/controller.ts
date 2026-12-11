@@ -4468,7 +4468,7 @@ async function renderStfSharpnessDiagnostic(
 }
 
 /** Spatial noise C at the adopted 4MP scale. The raw-noise diagnostic omits
- * Subject area remapping; denoise preserves the old P(1-s)..P100 remapping. */
+ * Subject area remapping; denoise uses the inverse of P(s)..P100 noise C. */
 async function renderStfNoiseDiagnostic(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height, outputColorSpace,
@@ -4487,7 +4487,7 @@ async function renderStfNoiseDiagnostic(
   });
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp-v1:${variant === "denoise" ? subjectArea : "raw"}:${sourceWeightsKey}`;
+  const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp-${variant === "denoise" ? "p-subject-v2" : "v1"}:${variant === "denoise" ? subjectArea : "raw"}:${sourceWeightsKey}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4530,7 +4530,7 @@ async function renderStfNoiseDiagnostic(
     score = noise.buildStfNoiseCFromLinearAt4MP(source, coarseMap, width, height,
       coarseP50, subjectArea, variant === "denoise");
     if (variant === "denoise") {
-      noise.invertStfNoiseMaskInPlace(score); // Existing Subject-area-normalized denoise
+      noise.invertStfNoiseMaskInPlace(score); // P(subjectArea)..P100 inverse noise C
     } else {
       algorithm.normalizeStfLogRatioBufferInPlace(score); // Raw, previously unmapped C
     }
@@ -4717,7 +4717,7 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
   const diagnosticKey = needsDenoise
-    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-v1:${subjectArea}:${sourceWeightsKey}`
+    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-p-subject-v2:${subjectArea}:${sourceWeightsKey}`
     : `${normalKey}:exp-raw-ratio-preclose-v4`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
@@ -5023,7 +5023,7 @@ async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
   const startedAt = performance.now();
   const baseConfidence = await getOrBuildStfBaseConfidence(
     sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height, infoTrace);
-  infoTrace?.add("STF EXP (raw * denoise / CoC)", performance.now() - startedAt, "Merge");
+  infoTrace?.add("STF EXP (raw / CoC * denoise)", performance.now() - startedAt, "Merge");
   return finalizeStfBasicGate(baseConfidence, width, height, outputColorSpace);
 }
 
@@ -5076,7 +5076,7 @@ async function mergeStfWithPostprocess(
   ]);
   // Only real-image pixels and their tone matching determine the underlying
   // analysis. Every production mode except Manual Dominant uses exactly the
-  // same base-confidence identity as EXP (raw * denoise / CoC).
+  // same base-confidence identity as EXP (raw / CoC * denoise).
   const standardGateKey = algorithm.buildStfRealGateCacheKey({
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,

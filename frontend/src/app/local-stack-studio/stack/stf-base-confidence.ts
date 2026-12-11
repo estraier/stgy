@@ -31,7 +31,7 @@ export function buildStfBaseConfidenceCacheKey(
     }
     weights.push(weight);
   }
-  return JSON.stringify(["stf-base-confidence-denoise-before-p3p97-v2", realAnalysisKey, subjectArea, weights]);
+  return JSON.stringify(["stf-base-confidence-denoise-p-subject-before-p3p97-v3", realAnalysisKey, subjectArea, weights]);
 }
 
 /** Weight-independent, versioned identity for costly 16MP/1MP Sobel and

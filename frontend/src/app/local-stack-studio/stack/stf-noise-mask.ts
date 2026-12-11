@@ -150,7 +150,10 @@ export function applyStfNoiseMaskSubjectAreaLinearInPlace(
   if (!(Number.isFinite(subjectArea) && subjectArea >= 0.1 && subjectArea <= 0.9)) {
     throw new Error("STF noise-mask subject area is invalid.");
   }
-  const [lower, upper] = finitePercentilePair(values, 1 - subjectArea, 1, workspace);
+  // A larger subject occupies more of the image and should be protected from
+  // noise suppression. Use P(subjectArea), not P(1 - subjectArea): as Subject
+  // area grows, the noise-C mask gets weaker and inverse noise C gets stronger.
+  const [lower, upper] = finitePercentilePair(values, subjectArea, 1, workspace);
   const denom = upper - lower;
   for (let i = 0; i < values.length; i += 1) {
     const value = values[i];

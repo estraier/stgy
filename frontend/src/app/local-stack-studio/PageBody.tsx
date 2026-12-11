@@ -368,7 +368,7 @@ export default function PageBody() {
                     <option value="exp-denoise">EXP (denoise)</option>
                     <option value="exp-raw-coc2">EXP (raw / CoC)</option>
                     <option value="exp-raw-denoise">EXP (raw * denoise)</option>
-                    <option value="exp-raw-inverse-noise-c-coc2">EXP (raw * denoise / CoC)</option>
+                    <option value="exp-raw-inverse-noise-c-coc2">EXP (raw / CoC * denoise)</option>
                   </select>
                 </label>
                 <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">
