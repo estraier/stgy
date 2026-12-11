@@ -842,15 +842,74 @@ export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, subjectArea:
     threshold, lowerValue, upperValue, robustScale, strength };
 }
 
-/** Scaled Log anchored at P(1 - subject area): f(0)=0, f(t)=0.5, f(1)=1.
- * Solving log(1+a*t)/log(1+a)=0.5 yields a=(1-2*t)/(t*t).
+/** Blend the Scaled Log anchor between the original threshold and 0.5.
+ * The weight of 0.5 is p^2 (p = sigmoid strength / 100), so the
+ * original threshold : 0.5 weights are 0:1 at 100% and 0.75:0.25 at 50%.
+ * At 0%, the target equals the original threshold (identity transform). */
+function resolveStfGateScaledLogTarget(threshold: number, strengthPercent: number): number {
+  if (!(threshold >= 0 && threshold <= 1)) return threshold;
+  const normalizedStrength = Math.max(0, Math.min(1, strengthPercent / 100));
+  const scaledWeight = normalizedStrength * normalizedStrength;
+  return threshold + (0.5 - threshold) * scaledWeight;
+}
+
+/** Scaled Log anchored at P(1 - subject area): f(0)=0, f(t)=u, f(1)=1.
  * No finite monotone transform can move a percentile at exactly 0 or 1;
  * retain the unmodified gate in that degenerate case. */
-function createStfGateScaledLog(threshold: number): { factor: number; logDenominator: number } | null {
+function createStfGateScaledLog(threshold: number, target: number): { factor: number; logDenominator: number } | null {
   if (!(threshold > 0 && threshold < 1)) return null;
-  const factor = (1 - 2 * threshold) / (threshold * threshold);
-  if (Math.abs(factor) < 1e-12) return null; // identity at t=0.5
-  if (!Number.isFinite(factor) || !(factor > -1)) return null;
+  if (!(target > 0 && target < 1)) return null;
+  if (Math.abs(target - threshold) < 1e-12) return null; // identity
+
+  const evaluate = (factor: number): number => {
+    if (!(factor > -1) || !Number.isFinite(factor)) return Number.NaN;
+    const logDenominator = Math.log1p(factor);
+    if (!Number.isFinite(logDenominator) || logDenominator === 0) return Number.NaN;
+    return Math.log1p(factor * threshold) / logDenominator;
+  };
+
+  let lower: number;
+  let upper: number;
+  if (target > threshold) {
+    lower = 1e-12;
+    upper = 1;
+    let upperValue = evaluate(upper);
+    while (!(upperValue >= target) && Number.isFinite(upperValue) && upper < 1e12) {
+      lower = upper;
+      upper *= 2;
+      upperValue = evaluate(upper);
+    }
+    if (!(upperValue >= target)) return null;
+  } else {
+    lower = -1 + 1e-12;
+    upper = -1e-12;
+    const lowerValue = evaluate(lower);
+    const upperValue = evaluate(upper);
+    if (!(Number.isFinite(lowerValue) && Number.isFinite(upperValue) && lowerValue <= target && upperValue >= target)) {
+      return null;
+    }
+  }
+
+  for (let iteration = 0; iteration < 80; iteration += 1) {
+    const middle = (lower + upper) / 2;
+    const value = evaluate(middle);
+    if (!Number.isFinite(value)) return null;
+    if (Math.abs(value - target) < 1e-12) {
+      lower = middle;
+      upper = middle;
+      break;
+    }
+    if (target > threshold) {
+      if (value < target) lower = middle;
+      else upper = middle;
+    } else {
+      if (value > target) upper = middle;
+      else lower = middle;
+    }
+  }
+
+  const factor = (lower + upper) / 2;
+  if (!(factor > -1) || !Number.isFinite(factor)) return null;
   const logDenominator = Math.log1p(factor);
   if (!Number.isFinite(logDenominator) || logDenominator === 0) return null;
   return { factor, logDenominator };
@@ -882,7 +941,8 @@ export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number
     samples.push(unitGate[Math.max(0, unitGate.length - 1)]);
   }
   const initialPlan = buildStfSigmoidPlan(samples, subjectArea);
-  const scaledLog = createStfGateScaledLog(initialPlan.threshold);
+  const scaledLogTarget = resolveStfGateScaledLogTarget(initialPlan.threshold, strengthPercent);
+  const scaledLog = createStfGateScaledLog(initialPlan.threshold, scaledLogTarget);
   if (scaledLog) {
     // Use the SAME sampled population to re-estimate the existing sigmoid
     // strength; its threshold and robust spread now reflect the new domain.

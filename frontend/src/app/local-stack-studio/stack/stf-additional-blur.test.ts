@@ -437,7 +437,7 @@ describe("STF production sharpness and protection gate", () => {
     expect(values[100]).toBe(1);
     for (let i = 1; i < values.length; i++) expect(values[i]).toBeGreaterThanOrEqual(values[i - 1]);
   });
-  test("Scaled Log centers P(1 - subject area) at 0.5 before the existing sigmoid for skewed maps", () => {
+  test("Scaled Log blends its anchor from the original threshold toward 0.5 as sigmoid strength increases", () => {
     const size = 1001;
     // Input values are monotone, so P30, P50 and P70 each coincide with
     // an actual pixel. Both extreme skews have the same desired area target.
@@ -450,19 +450,27 @@ describe("STF production sharpness and protection gate", () => {
     ];
     for (const map of maps) {
       for (const subjectArea of [0.3, 0.5, 0.7]) {
-        const gate = Float32Array.from(map);
-        const originalThreshold = buildStfSigmoidPlan(gate, subjectArea).threshold;
-        const result = applyStfSigmoidGateInPlace(gate, size, 1, subjectArea, 75);
-        // The centered threshold is the percentile of the TRANSFORMED
-        // samples, not the original samples: slope adaptation is preserved.
-        expect(result.threshold).toBeCloseTo(0.5, 5);
-        expect(gate[Math.round((1 - subjectArea) * (size - 1))]).toBeCloseTo(0.5, 5);
-        expect(Number.isFinite(originalThreshold)).toBe(true);
-        for (let i = 0; i < gate.length; i += 1) {
-          expect(Number.isFinite(gate[i])).toBe(true);
-          expect(gate[i]).toBeGreaterThanOrEqual(0);
-          expect(gate[i]).toBeLessThanOrEqual(1);
-          if (i > 0) expect(gate[i]).toBeGreaterThanOrEqual(gate[i - 1]);
+        for (const strengthPercent of [5, 50, 100]) {
+          const gate = Float32Array.from(map);
+          const originalThreshold = buildStfSigmoidPlan(gate, subjectArea).threshold;
+          const result = applyStfSigmoidGateInPlace(gate, size, 1, subjectArea, strengthPercent);
+          const normalizedStrength = strengthPercent / 100;
+          const squaredWeight = normalizedStrength * normalizedStrength;
+          const expectedThreshold = (1 - squaredWeight) * originalThreshold + squaredWeight * 0.5;
+          if (strengthPercent === 5) expect(squaredWeight).toBeCloseTo(0.0025);
+          if (strengthPercent === 50) expect(squaredWeight).toBe(0.25);
+          if (strengthPercent === 100) expect(squaredWeight).toBe(1);
+          // The transformed threshold is the percentile of the TRANSFORMED
+          // samples, not the original samples: slope adaptation is preserved.
+          expect(result.threshold).toBeCloseTo(expectedThreshold, 5);
+          expect(gate[Math.round((1 - subjectArea) * (size - 1))]).toBeCloseTo(0.5, 5);
+          expect(Number.isFinite(originalThreshold)).toBe(true);
+          for (let i = 0; i < gate.length; i += 1) {
+            expect(Number.isFinite(gate[i])).toBe(true);
+            expect(gate[i]).toBeGreaterThanOrEqual(0);
+            expect(gate[i]).toBeLessThanOrEqual(1);
+            if (i > 0) expect(gate[i]).toBeGreaterThanOrEqual(gate[i - 1]);
+          }
         }
       }
     }
