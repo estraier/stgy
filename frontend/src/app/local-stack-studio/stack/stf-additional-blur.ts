@@ -842,19 +842,33 @@ export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, subjectArea:
     threshold, lowerValue, upperValue, robustScale, strength };
 }
 
-/** Blend the Scaled Log anchor between the original threshold and 0.5.
- * The weight of 0.5 is p^2 (p = sigmoid strength / 100), so the
- * original threshold : 0.5 weights are 0:1 at 100% and 0.75:0.25 at 50%.
- * At 0%, the target equals the original threshold (identity transform). */
-function resolveStfGateScaledLogTarget(threshold: number, strengthPercent: number): number {
-  if (!(threshold >= 0 && threshold <= 1)) return threshold;
-  const normalizedStrength = Math.max(0, Math.min(1, strengthPercent / 100));
-  const scaledWeight = normalizedStrength * normalizedStrength;
-  return threshold + (0.5 - threshold) * scaledWeight;
+/** Resolve the sampled-median anchor used by the Scaled Log preconditioning.
+ * This stage is intentionally independent of Subject area: the subsequent
+ * sigmoid still decides its own threshold from P(1 - subject area). */
+function resolveStfGateScaledLogAnchor(unitSamples: ArrayLike<number>): number {
+  const finite = Array.from(unitSamples, Number);
+  for (const value of finite) {
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new Error("STF sigmoid samples must be in [0,1].");
+    }
+  }
+  if (finite.length === 0) return 0;
+  finite.sort((a, b) => a - b);
+  return percentileFromSorted(finite, 0.5);
 }
 
-/** Scaled Log anchored at P(1 - subject area): f(0)=0, f(t)=u, f(1)=1.
- * No finite monotone transform can move a percentile at exactly 0 or 1;
+/** Blend the sampled P50 toward the sigmoid's original area-dependent
+ * threshold P(1 - subject area). At 0% the preconditioning is the identity;
+ * at 100% the original P50 maps to that original sigmoid threshold. */
+function resolveStfGateScaledLogTarget(anchor: number, sigmoidThreshold: number, strengthPercent: number): number {
+  if (!(anchor >= 0 && anchor <= 1) || !(sigmoidThreshold >= 0 && sigmoidThreshold <= 1)) return anchor;
+  const normalizedStrength = Math.max(0, Math.min(1, strengthPercent / 100));
+  const scaledWeight = normalizedStrength * normalizedStrength;
+  return anchor + (sigmoidThreshold - anchor) * scaledWeight;
+}
+
+/** Scaled Log anchored at the sampled median: f(0)=0, f(m)=u, f(1)=1.
+ * No finite monotone transform can move an anchor at exactly 0 or 1;
  * retain the unmodified gate in that degenerate case. */
 function createStfGateScaledLog(threshold: number, target: number): { factor: number; logDenominator: number } | null {
   if (!(threshold > 0 && threshold < 1)) return null;
@@ -921,8 +935,9 @@ function applyStfGateScaledLog(value: number, factor: number, logDenominator: nu
   return Math.max(0, Math.min(1, Math.log1p(factor * value) / logDenominator));
 }
 
-/** Adaptively center P(1 - subject area) using Scaled Log, then apply the existing
- * endpoint-normalized sigmoid with its slope re-estimated in that new domain. */
+/** Precondition the gate by moving its sampled P50 toward the original
+ * P(1 - subject area) with Scaled Log. Then re-estimate the sigmoid's
+ * area-dependent threshold and slope in the transformed sample domain. */
 export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number, height: number, subjectArea: number, strengthPercent: number): StfSigmoidPlan {
   if (!(Number.isFinite(strengthPercent) && strengthPercent > 0 && strengthPercent <= 100)) {
     throw new Error("STF Blur sigmoid must be in (0,100].");
@@ -941,8 +956,9 @@ export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number
     samples.push(unitGate[Math.max(0, unitGate.length - 1)]);
   }
   const initialPlan = buildStfSigmoidPlan(samples, subjectArea);
-  const scaledLogTarget = resolveStfGateScaledLogTarget(initialPlan.threshold, strengthPercent);
-  const scaledLog = createStfGateScaledLog(initialPlan.threshold, scaledLogTarget);
+  const scaledLogAnchor = resolveStfGateScaledLogAnchor(samples);
+  const scaledLogTarget = resolveStfGateScaledLogTarget(scaledLogAnchor, initialPlan.threshold, strengthPercent);
+  const scaledLog = createStfGateScaledLog(scaledLogAnchor, scaledLogTarget);
   if (scaledLog) {
     // Use the SAME sampled population to re-estimate the existing sigmoid
     // strength; its threshold and robust spread now reflect the new domain.

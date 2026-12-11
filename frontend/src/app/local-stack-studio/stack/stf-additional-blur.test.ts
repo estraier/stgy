@@ -437,10 +437,8 @@ describe("STF production sharpness and protection gate", () => {
     expect(values[100]).toBe(1);
     for (let i = 1; i < values.length; i++) expect(values[i]).toBeGreaterThanOrEqual(values[i - 1]);
   });
-  test("Scaled Log blends its anchor from the original threshold toward 0.5 as sigmoid strength increases", () => {
+  test("Scaled Log moves sampled P50 toward the sigmoid threshold, with p-squared weighting", () => {
     const size = 1001;
-    // Input values are monotone, so P30, P50 and P70 each coincide with
-    // an actual pixel. Both extreme skews have the same desired area target.
     const maps = [
       Array.from({ length: size }, (_, i) => i < 200
         ? 0.02 + (0.16 * i) / 199 : 0.8 + (0.19 * (i - 200)) / 800),
@@ -448,23 +446,33 @@ describe("STF production sharpness and protection gate", () => {
         ? 0.02 + (0.16 * i) / 799 : 0.8 + (0.19 * (i - 800)) / 200),
       Array.from({ length: size }, (_, i) => i / 1000),
     ];
+    // Independently reconstruct the logarithmic curve from its two anchors.
+    // The production sigmoid threshold remains P(1 - subject area) evaluated
+    // AFTER this Scaled Log, not the old (untransformed) percentile.
+    const transformedPercentile = (median: number, target: number, percentileValue: number): number => {
+      if (Math.abs(median - target) < 1e-12) return percentileValue;
+      const f = (factor: number, x: number) => Math.log1p(factor * x) / Math.log1p(factor);
+      let lo = target > median ? 1e-12 : -1 + 1e-12;
+      let hi = target > median ? 1e12 : -1e-12;
+      for (let i = 0; i < 90; i += 1) {
+        const mid = (lo + hi) / 2;
+        if (f(mid, median) < target) lo = mid;
+        else hi = mid;
+      }
+      return f((lo + hi) / 2, percentileValue);
+    };
     for (const map of maps) {
+      const input = Float32Array.from(map);
+      const median = buildStfSigmoidPlan(input, 0.5).threshold;
       for (const subjectArea of [0.3, 0.5, 0.7]) {
+        const originalThreshold = buildStfSigmoidPlan(input, subjectArea).threshold;
         for (const strengthPercent of [5, 50, 100]) {
-          const gate = Float32Array.from(map);
-          const originalThreshold = buildStfSigmoidPlan(gate, subjectArea).threshold;
+          const gate = Float32Array.from(input);
           const result = applyStfSigmoidGateInPlace(gate, size, 1, subjectArea, strengthPercent);
-          const normalizedStrength = strengthPercent / 100;
-          const squaredWeight = normalizedStrength * normalizedStrength;
-          const expectedThreshold = (1 - squaredWeight) * originalThreshold + squaredWeight * 0.5;
-          if (strengthPercent === 5) expect(squaredWeight).toBeCloseTo(0.0025);
-          if (strengthPercent === 50) expect(squaredWeight).toBe(0.25);
-          if (strengthPercent === 100) expect(squaredWeight).toBe(1);
-          // The transformed threshold is the percentile of the TRANSFORMED
-          // samples, not the original samples: slope adaptation is preserved.
-          expect(result.threshold).toBeCloseTo(expectedThreshold, 5);
-          expect(gate[Math.round((1 - subjectArea) * (size - 1))]).toBeCloseTo(0.5, 5);
-          expect(Number.isFinite(originalThreshold)).toBe(true);
+          const p = strengthPercent / 100;
+          const medianTarget = median + (originalThreshold - median) * p * p;
+          const expectedThreshold = transformedPercentile(median, medianTarget, originalThreshold);
+          expect(result.threshold).toBeCloseTo(expectedThreshold, 4);
           for (let i = 0; i < gate.length; i += 1) {
             expect(Number.isFinite(gate[i])).toBe(true);
             expect(gate[i]).toBeGreaterThanOrEqual(0);
@@ -475,6 +483,18 @@ describe("STF production sharpness and protection gate", () => {
       }
     }
   });
+
+  test("Subject area 50% makes the Scaled Log neutral for every sigmoid strength", () => {
+    const source = Float32Array.from(Array.from({ length: 1001 }, (_, i) => i / 1000));
+    const median = buildStfSigmoidPlan(source, 0.5).threshold;
+    for (const strengthPercent of [5, 50, 75, 100]) {
+      const gate = Float32Array.from(source);
+      const result = applyStfSigmoidGateInPlace(gate, gate.length, 1, 0.5, strengthPercent);
+      expect(result.threshold).toBeCloseTo(median, 6);
+      expect(gate[0]).toBe(0);
+      expect(gate[gate.length - 1]).toBe(1);
+    }
+  });
   test("Scaled Log keeps exact endpoints and handles collapsed or tied percentiles", () => {
     for (const samples of [
       [0, 0, 0, 0, 0, 0, 0, 0],
@@ -483,18 +503,20 @@ describe("STF production sharpness and protection gate", () => {
       [0, 1e-30, 0.000001, 0.1, 0.8, 0.99999994, 1],
       [0, 0, 0, 0, 0, 0.9, 0.9, 1],
     ]) {
-      const gate = Float32Array.from(samples);
-      applyStfSigmoidGateInPlace(gate, gate.length, 1, 0.5, 75);
-      for (const value of gate) {
-        expect(Number.isFinite(value)).toBe(true);
-        expect(value).toBeGreaterThanOrEqual(0);
-        expect(value).toBeLessThanOrEqual(1);
+      for (const subjectArea of [0.3, 0.5, 0.7]) {
+        const gate = Float32Array.from(samples);
+        applyStfSigmoidGateInPlace(gate, gate.length, 1, subjectArea, 75);
+        for (const value of gate) {
+          expect(Number.isFinite(value)).toBe(true);
+          expect(value).toBeGreaterThanOrEqual(0);
+          expect(value).toBeLessThanOrEqual(1);
+        }
+        for (let i = 1; i < gate.length; i += 1) {
+          expect(gate[i]).toBeGreaterThanOrEqual(gate[i - 1]);
+        }
+        if (samples[0] === 0) expect(gate[0]).toBe(0);
+        if (samples[samples.length - 1] === 1) expect(gate[gate.length - 1]).toBe(1);
       }
-      for (let i = 1; i < gate.length; i += 1) {
-        expect(gate[i]).toBeGreaterThanOrEqual(gate[i - 1]);
-      }
-      if (samples[0] === 0) expect(gate[0]).toBe(0);
-      if (samples[samples.length - 1] === 1) expect(gate[gate.length - 1]).toBe(1);
     }
     // Out-of-range pixels must still be rejected even when they are not in
     // the sparse sample grid used to estimate the transform parameters.
