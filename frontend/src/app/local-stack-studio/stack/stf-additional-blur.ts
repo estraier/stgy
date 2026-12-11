@@ -857,14 +857,14 @@ function resolveStfGateScaledLogAnchor(unitSamples: ArrayLike<number>): number {
   return percentileFromSorted(finite, 0.5);
 }
 
-/** Blend the sampled P50 toward the sigmoid's original area-dependent
- * threshold P(1 - subject area). At 0% the preconditioning is the identity;
- * at 100% the original P50 maps to that original sigmoid threshold. */
-function resolveStfGateScaledLogTarget(anchor: number, sigmoidThreshold: number, strengthPercent: number): number {
-  if (!(anchor >= 0 && anchor <= 1) || !(sigmoidThreshold >= 0 && sigmoidThreshold <= 1)) return anchor;
+/** Center the sampled P50 toward brightness 0.5, independently of Subject area.
+ * Subject area controls only the subsequent sigmoid's threshold percentile.
+ * Sigmoid 100% centers P50 at 0.5; intermediate strengths use p^2 weighting. */
+function resolveStfGateScaledLogTarget(anchor: number, strengthPercent: number): number {
+  if (!(anchor >= 0 && anchor <= 1)) return anchor;
   const normalizedStrength = Math.max(0, Math.min(1, strengthPercent / 100));
   const scaledWeight = normalizedStrength * normalizedStrength;
-  return anchor + (sigmoidThreshold - anchor) * scaledWeight;
+  return anchor + (0.5 - anchor) * scaledWeight;
 }
 
 /** Scaled Log anchored at the sampled median: f(0)=0, f(m)=u, f(1)=1.
@@ -935,10 +935,12 @@ function applyStfGateScaledLog(value: number, factor: number, logDenominator: nu
   return Math.max(0, Math.min(1, Math.log1p(factor * value) / logDenominator));
 }
 
-/** Precondition the gate by moving its sampled P50 toward the original
- * P(1 - subject area) with Scaled Log. Then re-estimate the sigmoid's
- * area-dependent threshold and slope in the transformed sample domain. */
-export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number, height: number, subjectArea: number, strengthPercent: number): StfSigmoidPlan {
+/** Precondition the gate by moving sampled P50 toward 0.5 with Scaled Log,
+ * independently of Subject area. Then re-estimate the sigmoid's area-dependent
+ * threshold and slope from the transformed sample values. */
+export function applyStfSigmoidGateInPlace(
+  unitGate: Float32Array, width: number, height: number, subjectArea: number, strengthPercent: number,
+): StfSigmoidPlan {
   if (!(Number.isFinite(strengthPercent) && strengthPercent > 0 && strengthPercent <= 100)) {
     throw new Error("STF Blur sigmoid must be in (0,100].");
   }
@@ -957,7 +959,7 @@ export function applyStfSigmoidGateInPlace(unitGate: Float32Array, width: number
   }
   const initialPlan = buildStfSigmoidPlan(samples, subjectArea);
   const scaledLogAnchor = resolveStfGateScaledLogAnchor(samples);
-  const scaledLogTarget = resolveStfGateScaledLogTarget(scaledLogAnchor, initialPlan.threshold, strengthPercent);
+  const scaledLogTarget = resolveStfGateScaledLogTarget(scaledLogAnchor, strengthPercent);
   const scaledLog = createStfGateScaledLog(scaledLogAnchor, scaledLogTarget);
   if (scaledLog) {
     // Use the SAME sampled population to re-estimate the existing sigmoid

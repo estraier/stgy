@@ -437,7 +437,7 @@ describe("STF production sharpness and protection gate", () => {
     expect(values[100]).toBe(1);
     for (let i = 1; i < values.length; i++) expect(values[i]).toBeGreaterThanOrEqual(values[i - 1]);
   });
-  test("Scaled Log moves sampled P50 toward the sigmoid threshold, with p-squared weighting", () => {
+  test("Scaled Log moves sampled P50 toward brightness 0.5 independently of Subject area, with p-squared weighting", () => {
     const size = 1001;
     const maps = [
       Array.from({ length: size }, (_, i) => i < 200
@@ -447,8 +447,8 @@ describe("STF production sharpness and protection gate", () => {
       Array.from({ length: size }, (_, i) => i / 1000),
     ];
     // Independently reconstruct the logarithmic curve from its two anchors.
-    // The production sigmoid threshold remains P(1 - subject area) evaluated
-    // AFTER this Scaled Log, not the old (untransformed) percentile.
+    // The Scaled Log target is brightness 0.5 for EVERY Subject area.
+    // The production sigmoid's threshold still uses its transformed area quantile.
     const transformedPercentile = (median: number, target: number, percentileValue: number): number => {
       if (Math.abs(median - target) < 1e-12) return percentileValue;
       const f = (factor: number, x: number) => Math.log1p(factor * x) / Math.log1p(factor);
@@ -470,9 +470,13 @@ describe("STF production sharpness and protection gate", () => {
           const gate = Float32Array.from(input);
           const result = applyStfSigmoidGateInPlace(gate, size, 1, subjectArea, strengthPercent);
           const p = strengthPercent / 100;
-          const medianTarget = median + (originalThreshold - median) * p * p;
+          const medianTarget = median + (0.5 - median) * p * p;
           const expectedThreshold = transformedPercentile(median, medianTarget, originalThreshold);
           expect(result.threshold).toBeCloseTo(expectedThreshold, 4);
+          if (strengthPercent === 100 && subjectArea === 0.5) {
+            // Both stages preserve P50=0.5 only when the sigmoid pivot is P50.
+            expect(gate[(size - 1) / 2]).toBeCloseTo(0.5, 5);
+          }
           for (let i = 0; i < gate.length; i += 1) {
             expect(Number.isFinite(gate[i])).toBe(true);
             expect(gate[i]).toBeGreaterThanOrEqual(0);
@@ -484,17 +488,62 @@ describe("STF production sharpness and protection gate", () => {
     }
   });
 
-  test("Subject area 50% makes the Scaled Log neutral for every sigmoid strength", () => {
-    const source = Float32Array.from(Array.from({ length: 1001 }, (_, i) => i / 1000));
-    const median = buildStfSigmoidPlan(source, 0.5).threshold;
+  test("Subject area 50% centers P50 near 0.5 before and after sigmoid at 100%", () => {
+    const size = 1001;
+    // The original P50 is far from 0.5, as in the reported production log.
+    const source = Float32Array.from(Array.from({ length: size }, (_, i) =>
+      i === 0 ? 0 : i === size - 1 ? 1 : 0.01 + 0.21 * (i / (size - 1)) ** 3));
+    const inputMedian = buildStfSigmoidPlan(source, 0.5).threshold;
+    expect(inputMedian).toBeLessThan(0.1);
     for (const strengthPercent of [5, 50, 75, 100]) {
+      // For Subject area 50%, the returned transformed sigmoid threshold is
+      // the pre-sigmoid P50 itself, even though the output gate has passed
+      // through both stages.
       const gate = Float32Array.from(source);
-      const result = applyStfSigmoidGateInPlace(gate, gate.length, 1, 0.5, strengthPercent);
-      expect(result.threshold).toBeCloseTo(median, 6);
+      const result = applyStfSigmoidGateInPlace(gate, size, 1, 0.5, strengthPercent);
+      const p = strengthPercent / 100;
+      const expectedPreprocessedMedian = inputMedian + (0.5 - inputMedian) * p * p;
+      expect(result.threshold).toBeCloseTo(expectedPreprocessedMedian, 5);
+      if (strengthPercent === 100) expect(gate[500]).toBeCloseTo(0.5, 5);
+      expect(gate[0]).toBe(0);
+      expect(gate[size - 1]).toBe(1);
+    }
+  });
+  test("Sigmoid 100% centers P50 before sigmoid independently of Subject area", () => {
+    // Reproduce the reported 30% case: a P50 near 0.133 and a higher P70.
+    const percentiles = [
+      0, 0.03508202, 0.04833952, 0.05894919, 0.06836877,
+      0.07767037, 0.08726431, 0.09750177, 0.10837976, 0.12039399,
+      0.13344267, 0.14809119, 0.16425351, 0.18370921, 0.20792690,
+      0.24074482, 0.28909706, 0.36424913, 0.49451672, 0.77112969, 1,
+    ];
+    const input = Float32Array.from(Array.from({ length: 1001 }, (_, i) => {
+      const position = i / 50;
+      const index = Math.min(19, Math.floor(position));
+      return percentiles[index] + (percentiles[index + 1] - percentiles[index]) * (position - index);
+    }));
+    for (const subjectArea of [0.3, 0.5, 0.7]) {
+      const gate = Float32Array.from(input);
+      const plan = applyStfSigmoidGateInPlace(gate, gate.length, 1, subjectArea, 100);
+      // P50 is centered at 0.5 by the preprocessor, but Subject area still
+      // selects the sigmoid's own pivot from the transformed distribution.
+      if (subjectArea === 0.5) {
+        expect(plan.threshold).toBeCloseTo(0.5, 5);
+        expect(gate[500]).toBeCloseTo(0.5, 5);
+      } else if (subjectArea === 0.3) {
+        expect(plan.threshold).toBeGreaterThan(0.5);
+        expect(gate[700]).toBeCloseTo(0.5, 3);
+        expect(gate[500]).toBeLessThan(0.5);
+      } else {
+        expect(plan.threshold).toBeLessThan(0.5);
+        expect(gate[300]).toBeCloseTo(0.5, 3);
+        expect(gate[500]).toBeGreaterThan(0.5);
+      }
       expect(gate[0]).toBe(0);
       expect(gate[gate.length - 1]).toBe(1);
     }
   });
+
   test("Scaled Log keeps exact endpoints and handles collapsed or tied percentiles", () => {
     for (const samples of [
       [0, 0, 0, 0, 0, 0, 0, 0],
