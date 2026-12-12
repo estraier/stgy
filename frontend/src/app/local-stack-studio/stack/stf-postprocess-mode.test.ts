@@ -1,6 +1,7 @@
 import {
   buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS,
   STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES,
+  STF_POSTPROCESS_GAP_GUARD_VALUES, stfGapGuardVolumePerMP,
   STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES, STF_MANUAL_GATE_MODES,
 } from "./stf-postprocess-mode";
 
@@ -12,6 +13,7 @@ describe("STF Postprocess production option specification", () => {
       "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-noise", "exp-denoise", "exp-raw-coc2", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2",
     ]);
     expect([...STF_POSTPROCESS_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
+    expect([...STF_POSTPROCESS_GAP_GUARD_VALUES]).toEqual(["off", "weak", "medium", "strong"]);
     expect(STF_SUBJECT_AREA_VALUES).toHaveLength(17);
     expect(STF_SUBJECT_AREA_VALUES[0]).toBeCloseTo(0.1);
     expect(STF_SUBJECT_AREA_VALUES[16]).toBeCloseTo(0.9);
@@ -19,8 +21,20 @@ describe("STF Postprocess production option specification", () => {
     expect(STF_POSTPROCESS_SIGMOID_VALUES[0]).toBe(0);
     expect(STF_POSTPROCESS_SIGMOID_VALUES[20]).toBe(100);
     expect(DEFAULT_STF_POSTPROCESS_OPTIONS).toEqual({
-      mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75,
+      mode: "none", subjectArea: 0.3, areaGuard: "medium", gapGuard: "medium", sigmoid: 75,
     });
+  });
+
+  test("Gap guard changes only the Volume Closing threshold", () => {
+    for (const [guard, cost] of [["off", 0], ["weak", 128], ["medium", 256], ["strong", 512]] as const) {
+      const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gapGuard: guard, mode: "gate-blur" });
+      expect(plan.gapGuard).toBe(guard);
+      expect(stfGapGuardVolumePerMP(plan.gapGuard)).toBe(cost);
+      expect(plan.areaExponent).toBe(0.85);
+      expect(plan.effectiveSubjectArea).toBe(0.3);
+    }
+    expect(buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gapGuard: undefined }).gapGuard).toBe("medium");
+    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gapGuard: "invalid" as never })).toThrow();
   });
 
   test("none disables processing; Gate (blur) previews the expanded medium gate", () => {

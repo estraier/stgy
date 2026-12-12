@@ -1,5 +1,5 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-volume-coc-adopt-v41-20261213";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gap-guard-v42-20261213";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -32,7 +32,8 @@ export type StfAdditionalBlurWorkerRequest =
       y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "analyze-coc-rms-stripe"; requestId: number; y: number; height: number; tau: number }
   | { type: "volume-close"; requestId: number; width: number; height: number;
-      unitRatioBuffer: ArrayBuffer; captureDelta?: boolean; cocWeightsBuffer: ArrayBuffer }
+      unitRatioBuffer: ArrayBuffer; captureDelta?: boolean; cocWeightsBuffer: ArrayBuffer;
+      volumePerMP: number }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; deltaBuffer: ArrayBuffer }
   | { type: "graph-cut"; requestId: number; width: number; height: number; subjectArea: number; confidenceBuffer: ArrayBuffer }

@@ -105,7 +105,7 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
+import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, stfGapGuardVolumePerMP, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_POSTPROCESS_GAP_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
 import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe,
   resolveStfRestoreFeatherRadius } from "./stf-restore-blend";
 import { featherStfRestoreGateOptimized } from "./stf-restore-feather-wasm";
@@ -245,6 +245,8 @@ const stfPostprocessTuneChevron = getElement("stf-postprocess-tune-chevron");
 const stfPostprocessTuningRow = getElement("stf-postprocess-tuning-row");
 let stfPostprocessTuneExpanded = false;
 const stfSubjectArea = getElement("stf-subject-area");
+const stfPostprocessGapGuardOption = getElement("stf-postprocess-gap-guard-option");
+const stfPostprocessGapGuard = getElement("stf-postprocess-gap-guard");
 const stfPostprocessAreaGuardOption = getElement("stf-postprocess-area-guard-option");
 const stfPostprocessAreaGuard = getElement("stf-postprocess-area-guard");
 const stfPostprocessSigmoidOption = getElement("stf-postprocess-sigmoid-option");
@@ -643,6 +645,7 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
     } else if (stfPostprocessMode.value !== "none" && !stfPostprocessMode.value.startsWith("exp-")) {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
+      settings.push({ label: "Gap guard", value: stfPostprocessGapGuard.selectedOptions[0]?.textContent || stfPostprocessGapGuard.value });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
       settings.push({ label: "Manual gate", value: stfManualGate.selectedOptions[0]?.textContent || stfManualGate.value });
@@ -1188,17 +1191,20 @@ function updateStfPostprocessOptionsVisibility() {
   stfPostprocessTuneChevron.classList.toggle("rotate-180", tuningVisible);
   stfPostprocessTuningRow.classList.toggle("hidden", !tuningVisible);
 
-  for (const element of [stfPostprocessAreaGuardOption, stfPostprocessSigmoidOption]) {
+  for (const element of [stfPostprocessGapGuardOption, stfPostprocessAreaGuardOption, stfPostprocessSigmoidOption]) {
     const visible = tuningVisible;
     element.classList.toggle("hidden", !visible);
     element.classList.toggle("flex", visible);
   }
+  stfPostprocessGapGuard.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
   stfManualGateOption.classList.toggle("hidden", !tuningVisible);
   stfManualGateOption.classList.toggle("flex", tuningVisible);
   stfManualGate.disabled = processingActive || !tuningVisible;
   const dominant = stfManualGate.value === "dominant";
+  stfPostprocessGapGuard.disabled ||= dominant;
+  stfPostprocessGapGuard.title = dominant ? "Dominant bypasses automatic Gap guard." : "";
   stfPostprocessAreaGuard.disabled ||= dominant;
   stfPostprocessAreaGuard.title = dominant ? "Dominant bypasses automatic Area guard." : "";
   const editorActive = shapingActive && stfManualGate.value === "edit";
@@ -1265,6 +1271,7 @@ function selectedStfPostprocessPlan() {
     ? stfPostprocessMode.value : DEFAULT_STF_POSTPROCESS_OPTIONS.mode;
   const subjectArea = Number(stfSubjectArea.value);
   const areaGuard = stfPostprocessAreaGuard.value;
+  const gapGuard = stfPostprocessGapGuard.value;
   const sigmoid = Number(stfPostprocessSigmoid.value);
   return buildStfPostprocessPlan({
     mode,
@@ -1272,6 +1279,7 @@ function selectedStfPostprocessPlan() {
     subjectArea: STF_SUBJECT_AREA_VALUES.some((v) => Math.abs(v - subjectArea) < 1e-9)
       ? subjectArea : DEFAULT_STF_POSTPROCESS_OPTIONS.subjectArea,
     areaGuard: STF_POSTPROCESS_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.areaGuard,
+    gapGuard: STF_POSTPROCESS_GAP_GUARD_VALUES.includes(gapGuard) ? gapGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.gapGuard,
     sigmoid: STF_POSTPROCESS_SIGMOID_VALUES.includes(sigmoid) ? sigmoid : DEFAULT_STF_POSTPROCESS_OPTIONS.sigmoid,
   });
 }
@@ -1309,6 +1317,7 @@ listen(stfPostprocessTune, "click", () => {
   stfPostprocessTuneExpanded = !stfPostprocessTuneExpanded;
   updateStfPostprocessOptionsVisibility();
 });
+listen(stfPostprocessGapGuard, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessAreaGuard, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessSigmoid, "change", updateStfPostprocessOptionsVisibility);
 listen(stfManualGate, "change", () => {
@@ -4362,7 +4371,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-coc-volume-adopt-20261213-v1";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gap-guard-20261213-v1";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -5193,7 +5202,19 @@ async function mergeStfWithPostprocess(
     throw new Error("STF base confidence cache identity changed during Gate preparation.");
   }
   const cache = stfGateCache;
-  const volumeDeltaIdentity = { sessionId, sessionCreatedAt, analysisKey: gateKey, width, height };
+  // Only downstream Closing/shaping depends on Gap guard. Retain the costly
+  // unchanged base confidence across Off/Weak/Medium/Strong selections.
+  const volumePerMP = stfGapGuardVolumePerMP(plan.gapGuard ?? "medium");
+  const closingKey = `${gateKey}:gap-guard:${volumePerMP}`;
+  if (cache.volumeGuardKey !== closingKey) {
+    cache.volumeGuardKey = closingKey;
+    cache.closedConfidence = null;
+    cache.graphCutMask = null; cache.graphCutMaskKey = null; cache.graphCutMaskInfo = null;
+    cache.shapedGate = null; cache.shapedGateKey = null;
+    cache.blurProtectionGate = null; cache.blurProtectionGateKey = null;
+    cache.restoreFeatherGate = null; cache.restoreFeatherGateKey = null;
+  }
+  const volumeDeltaIdentity = { sessionId, sessionCreatedAt, analysisKey: closingKey, width, height };
   const manualDependencyKey = manualInfo ? JSON.stringify([
     manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version, width, height,
   ]) : null;
@@ -5264,6 +5285,7 @@ async function mergeStfWithPostprocess(
   // Apply both new and restored deltas in the Worker (never on the UI thread).
   const closeUnmodifiedBaseConfidence = async (values: Float32Array): Promise<Float32Array> => {
     const closingStartedAt = performance.now();
+    if (volumePerMP === 0) return values;
     const cachedDelta = await restoreStfVolumeDelta(volumeDeltaIdentity);
     const p = await ensurePool();
     if (cachedDelta) {
@@ -5277,7 +5299,7 @@ async function mergeStfWithPostprocess(
     const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
       sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height);
-    const closed = await p.volumeClose(values.slice(), width, height, true, cocWeights);
+    const closed = await p.volumeClose(values.slice(), width, height, true, cocWeights, volumePerMP);
     if (closed.delta) {
       void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta);
     }
@@ -5296,7 +5318,9 @@ async function mergeStfWithPostprocess(
     } else if (manualMode === "off" && !activeRatio) {
       // A cache miss can still reuse the session-owned Volume Closing uplift.
       activeRatio = await closeUnmodifiedBaseConfidence(baseConfidence!);
-      if (canCacheStfBuffer(cache, activeRatio)) cache.closedConfidence = activeRatio;
+      if (canCacheStfBuffer(cache, activeRatio)) {
+        cache.closedConfidence = activeRatio;
+      }
     }
     if (!plan.gateOnly && !sourceOverride && cache.mergedSourceWeightsKey === sourceWeightsKey && cache.mergedSource) {
       source = cache.mergedSource;
@@ -5309,14 +5333,18 @@ async function mergeStfWithPostprocess(
       const adjusted = await applyStfManualGammaInWorker(baseConfidence, manualMask,
         manualMode === "gamma3" ? 3 : manualMode === "gamma2" ? 2 : 1);
       infoTrace?.add("STF P5 Manual Gamma", performance.now() - gammaStartedAt, "Merge");
-      const p = await ensurePool();
-      setProgress("STF applying Volume Closing to Manual gamma...");
-      const manualClosingStartedAt = performance.now();
-      const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
-        sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
-        inputInfos, mergePlan, width, height);
-      activeRatio = (await p.volumeClose(adjusted, width, height, false, cocWeights)).values;
-      infoTrace?.add("STF P5 Volume Closing [Manual fresh]", performance.now() - manualClosingStartedAt, "Merge");
+      if (volumePerMP === 0) {
+        activeRatio = adjusted;
+      } else {
+        const p = await ensurePool();
+        setProgress("STF applying Volume Closing to Manual gamma...");
+        const manualClosingStartedAt = performance.now();
+        const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
+          sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
+          inputInfos, mergePlan, width, height);
+        activeRatio = (await p.volumeClose(adjusted, width, height, false, cocWeights, volumePerMP)).values;
+        infoTrace?.add("STF P5 Volume Closing [Manual fresh]", performance.now() - manualClosingStartedAt, "Merge");
+      }
     }
     infoTrace?.add("STF Gate preparation", performance.now() - sharpnessStartedAt, "Merge");
     const gateStartedAt = performance.now();
@@ -5325,7 +5353,7 @@ async function mergeStfWithPostprocess(
     const effectiveSubjectArea = plan.effectiveSubjectArea;
     const manualKey = manualMode === "off" ? null :
       [manualMode, manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version];
-    const shapedGateKey = JSON.stringify([effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
+    const shapedGateKey = JSON.stringify([closingKey, effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
     const restoreFeatherKey = JSON.stringify([
       "stf-restore-feather-simd-v1", gateKey, shapedGateKey,
       resolveStfRestoreFeatherRadius(width, height), width, height,
@@ -5341,7 +5369,7 @@ async function mergeStfWithPostprocess(
     // The max-flow graph depends on the post-Closing confidence and target
     // subject area, NOT on the subsequent Area-guard exponent or Sigmoid.
     // Keep its small <=32K mask while recomputing only the cheap shaping step.
-    const graphMaskKey = JSON.stringify(["stf-graph-cut-mask-v2", gateKey, manualKey, effectiveSubjectArea]);
+    const graphMaskKey = JSON.stringify(["stf-graph-cut-mask-v2", closingKey, manualKey, effectiveSubjectArea]);
     let base = cache.shapedGateKey === shapedGateKey ? cache.shapedGate : null;
     if (base) infoTrace?.add("STF P5 Gate shaping [RAM hit]", 0, "Merge");
     if (!base) {
@@ -7585,6 +7613,7 @@ function setProcessing(processing) {
   stfPostprocessMode.disabled = processing;
   stfPostprocessTune.disabled = processing;
   stfSubjectArea.disabled = processing;
+  stfPostprocessGapGuard.disabled = processing;
   stfPostprocessAreaGuard.disabled = processing;
   stfPostprocessSigmoid.disabled = processing;
   stfManualGate.disabled = processing;

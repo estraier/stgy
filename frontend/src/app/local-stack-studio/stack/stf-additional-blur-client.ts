@@ -150,7 +150,7 @@ export class StfAdditionalBlurWorkerClient {
     }, []).then((r) => ({ fineFloors: r.fineFloors, coarseFloors: r.coarseFloors }));
   }
   volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
-    cocWeights: Float32Array): Promise<{
+    cocWeights: Float32Array, volumePerMP = 256): Promise<{
     values: Float32Array; delta?: Float32Array;
     info: { workingWidth: number; workingHeight: number; volumeThreshold: number };
   }> {
@@ -159,7 +159,7 @@ export class StfAdditionalBlurWorkerClient {
     // reusable source buffer. The full-resolution Gate is transferred.
     const cocWeightsBuffer = cocWeights.buffer as ArrayBuffer;
     return this.request("volume-close-result", {
-      type: "volume-close", width, height, unitRatioBuffer, captureDelta, cocWeightsBuffer,
+      type: "volume-close", width, height, unitRatioBuffer, captureDelta, cocWeightsBuffer, volumePerMP,
     }, [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerVolumeClosingResponse) => {
       checkVersion(r.protocolVersion);
       if (captureDelta && !r.deltaBuffer) throw new Error("STF Volume Closing Worker did not return delta.");

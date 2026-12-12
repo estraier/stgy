@@ -152,6 +152,8 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     stfPostprocessTune,
     stfPostprocessTuneChevron: element(),
     stfPostprocessTuningRow: element(),
+    stfPostprocessGapGuardOption: element(),
+    stfPostprocessGapGuard: { ...element(), value: "medium" },
     stfPostprocessAreaGuardOption: element(),
     stfPostprocessSigmoidOption: element(),
     stfPostprocessAreaGuard: { ...element(), value: "none" },

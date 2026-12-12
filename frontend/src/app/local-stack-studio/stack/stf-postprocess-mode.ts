@@ -5,6 +5,15 @@ export const STF_POSTPROCESS_MODE_VALUES = [
   "gate-blur", "gate-restore", "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-noise", "exp-denoise", "exp-raw-coc2", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2",
 ] as const;
 export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
+export const STF_POSTPROCESS_GAP_GUARD_VALUES = ["off", "weak", "medium", "strong"] as const;
+export type StfPostprocessGapGuard = (typeof STF_POSTPROCESS_GAP_GUARD_VALUES)[number];
+/** The existing Volume Closing threshold is Medium (256 per MP). */
+export function stfGapGuardVolumePerMP(gapGuard: StfPostprocessGapGuard): number {
+  if (!STF_POSTPROCESS_GAP_GUARD_VALUES.includes(gapGuard)) {
+    throw new Error("Invalid STF Gap guard.");
+  }
+  return gapGuard === "off" ? 0 : gapGuard === "weak" ? 128 : gapGuard === "medium" ? 256 : 512;
+}
 export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
 export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
 export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
@@ -17,10 +26,13 @@ export type StfPostprocessOptions = {
   mode: StfPostprocessMode;
   subjectArea: number;
   areaGuard: StfPostprocessAreaGuard;
+  /** Optional for old callers; the resolved plan always supplies Medium. */
+  gapGuard?: StfPostprocessGapGuard;
   sigmoid: number;
 };
 
 export type StfPostprocessPlan = StfPostprocessOptions & {
+  gapGuard: StfPostprocessGapGuard;
   manualGate: StfManualGateMode;
   experimentMode: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse" | "raw-ratio" | "coc2" | "raw-noise" | "denoise" | "raw-over-coc2" | "raw-denoise" | "raw-inverse-noise-c-over-coc2" | null;
   manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2" | "gamma3";
@@ -35,7 +47,7 @@ export type StfPostprocessPlan = StfPostprocessOptions & {
 };
 
 export const DEFAULT_STF_POSTPROCESS_OPTIONS: StfPostprocessOptions = {
-  mode: "none", subjectArea: 0.3, areaGuard: "medium", sigmoid: 75,
+  mode: "none", subjectArea: 0.3, areaGuard: "medium", gapGuard: "medium", sigmoid: 75,
 };
 
 
@@ -43,6 +55,7 @@ export const DEFAULT_STF_POSTPROCESS_OPTIONS: StfPostprocessOptions = {
 export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPostprocessPlan {
   if (!STF_POSTPROCESS_MODE_VALUES.includes(options.mode) ||
       !STF_POSTPROCESS_AREA_GUARD_VALUES.includes(options.areaGuard) ||
+      (options.gapGuard !== undefined && !STF_POSTPROCESS_GAP_GUARD_VALUES.includes(options.gapGuard)) ||
       (options.manualGate !== undefined && !STF_MANUAL_GATE_MODES.includes(options.manualGate)) ||
       !STF_SUBJECT_AREA_VALUES.some((value) => Math.abs(value - options.subjectArea) < 1e-9) ||
       !STF_POSTPROCESS_SIGMOID_VALUES.includes(options.sigmoid)) {
@@ -78,7 +91,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
   // Subject area only affects Graph Cut and sigmoid, not blur radius.
   const effectiveSubjectArea = enabled && experimentMode === null && (areaExponent !== null || options.sigmoid !== 0)
     ? options.subjectArea : null;
-  return { ...options, experimentMode,
+  return { ...options, experimentMode, gapGuard: options.gapGuard ?? "medium",
     manualGate, manualGateProcessMode, enabled, blurEnabled, gateOnly, restoreGateOnly, restoreEnabled,
     blurStrengthMultiplier, areaExponent, effectiveSubjectArea };
 }

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
 import { StfGraphCutMaskCache } from "./stf-graph-cut-mask-cache";
+import { stfGapGuardVolumePerMP } from "./stf-postprocess-mode";
 
 const controllerFile = ts.createSourceFile("controller.ts",
   readFileSync(join(__dirname, "controller.ts"), "utf8"),
@@ -26,6 +27,7 @@ function sourceOf(name: string): string {
 
 function createHarness(options: {
   manualMode?: "off" | "gamma" | "dominant";
+  gapGuard?: "off" | "weak" | "medium" | "strong";
   restoreGateOnly?: boolean;
   graphCut?: boolean;
   sigmoid?: number;
@@ -43,6 +45,7 @@ function createHarness(options: {
     restoreEnabled: !!options.actualRestore,
     experimentMode: null,
     manualGateProcessMode: options.manualMode ?? "off",
+    gapGuard: options.gapGuard ?? "medium",
     subjectArea: 0.3,
     effectiveSubjectArea: options.graphCut || options.sigmoid ? 0.3 : null,
     areaExponent: options.graphCut ? 0.85 : null,
@@ -60,8 +63,9 @@ function createHarness(options: {
   const jobs = [{ index: 0, y: 0, height: 2 }];
   const worker = {
     volumeClose: async (values: Float32Array, width: number, height: number, includeDelta: boolean,
-      weights: Float32Array) => {
+      weights: Float32Array, volumePerMP: number) => {
       expect(weights).toBe(cocVolumeWeights);
+      expect(volumePerMP).toBe(inputPlan.gapGuard === "weak" ? 128 : inputPlan.gapGuard === "strong" ? 512 : 256);
       events.push(includeDelta ? "volume-close-unedited" : "volume-close-manual");
       expect([width, height]).toEqual([2, 2]);
       const closed = values.map((v) => Math.fround(v + 0.02));
@@ -131,6 +135,7 @@ function createHarness(options: {
       events.push("dominant-manual-map");
       return Float32Array.of(0.9, 0.7, 0.5, 0.3);
     },
+    stfGapGuardVolumePerMP,
     getOrBuildStfBaseConfidence: async () => {
       events.push("shared-base-confidence");
       return baseConfidence;
@@ -247,6 +252,40 @@ test("Blur Gate uses exact EXP adopted base before Volume Closing and expansion"
     "shared-base-confidence", "volume-close-unedited", "blur-gate-expansion", "preview", "terminate",
   ]);
   expect(Array.from(testRun.baseConfidence)).toEqual([0.12, 0.34, 0.56, 0.78].map(Math.fround));
+});
+
+test("Gap guard changes Volume Closing threshold without rebuilding base or reusing a stale closed gate", async () => {
+  const harness = createHarness({ graphCut: true });
+  const count = (event: string) => harness.events.filter((value) => value === event).length;
+  await harness.run(); // Medium
+  expect(count("volume-close-unedited")).toBe(1);
+  expect(count("graph-cut")).toBe(1);
+  harness.inputPlan.gapGuard = "weak";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(2);
+  expect(count("graph-cut")).toBe(2);
+  harness.inputPlan.gapGuard = "strong";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(3);
+  expect(count("graph-cut")).toBe(3);
+  harness.inputPlan.gapGuard = "off";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(3); // Off skips CoC and Volume Closing
+  expect(count("graph-cut")).toBe(4);
+  harness.inputPlan.gapGuard = "medium";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(4);
+  expect(count("graph-cut")).toBe(4); // Small, identity-keyed Graph Cut mask is reused
+  expect(count("shared-base-confidence")).toBe(5); // Getter always returns the same unclosed map
+});
+
+test("Manual Gamma with Gap guard Off bypasses Volume Closing", async () => {
+  const harness = createHarness({ manualMode: "gamma", gapGuard: "off" });
+  await harness.run();
+  expect(harness.events).toEqual([
+    "shared-base-confidence", "manual-mask", "manual-gamma",
+    "blur-gate-expansion", "preview", "terminate",
+  ]);
 });
 
 test("Graph Cut and Sigmoid shape the shared base after Closing, never before it", async () => {

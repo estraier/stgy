@@ -169,8 +169,8 @@ export class StfAdditionalBlurWorkerPool {
     return this.runJobs(jobs, (client, job) => client.sampleBrightnessStripe(job, grid), onComplete);
   }
   volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
-    cocWeights: Float32Array) {
-    return this.clients[0].volumeClose(values, width, height, captureDelta, cocWeights);
+    cocWeights: Float32Array, volumePerMP = 256) {
+    return this.clients[0].volumeClose(values, width, height, captureDelta, cocWeights, volumePerMP);
   }
   applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array) {
     return this.clients[0].applyVolumeDelta(values, width, height, delta);
