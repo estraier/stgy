@@ -4475,7 +4475,7 @@ async function renderStfSharpnessDiagnostic(
 }
 
 /** Spatial noise C at the adopted 4MP scale. The raw-noise diagnostic omits
- * Subject area remapping; denoise uses the inverse of P(s)..P100 noise C. */
+ * Subject area remapping; denoise uses the inverse of P((1+s)/2)..P100 noise C. */
 async function renderStfNoiseDiagnostic(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height, outputColorSpace,
@@ -4494,7 +4494,7 @@ async function renderStfNoiseDiagnostic(
   });
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp-${variant === "denoise" ? "p-subject-v2" : "v1"}:${variant === "denoise" ? subjectArea : "raw"}:${sourceWeightsKey}`;
+  const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp-${variant === "denoise" ? "p-subject-midpoint-v3" : "v1"}:${variant === "denoise" ? subjectArea : "raw"}:${sourceWeightsKey}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4537,7 +4537,7 @@ async function renderStfNoiseDiagnostic(
     score = noise.buildStfNoiseCFromLinearAt4MP(source, coarseMap, width, height,
       coarseP50, subjectArea, variant === "denoise");
     if (variant === "denoise") {
-      noise.invertStfNoiseMaskInPlace(score); // P(subjectArea)..P100 inverse noise C
+      noise.invertStfNoiseMaskInPlace(score); // P((1+subjectArea)/2)..P100 inverse noise C
     } else {
       algorithm.normalizeStfLogRatioBufferInPlace(score); // Raw, previously unmapped C
     }
@@ -4724,7 +4724,7 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
   const diagnosticKey = needsDenoise
-    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-p-subject-v2:${subjectArea}:${sourceWeightsKey}`
+    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-p-subject-midpoint-v3:${subjectArea}:${sourceWeightsKey}`
     : `${normalKey}:exp-raw-ratio-preclose-v4`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();

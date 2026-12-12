@@ -179,7 +179,7 @@ describe("STF noise masks", () => {
       const source = Float32Array.from({ length: size }, (_, i) => ((i * 31 + 7) % 29) / 29);
       const sorted = Array.from(source).sort((a, b) => a - b);
       for (const fraction of [0.1, 0.3, 0.5, 0.75, 0.9]) {
-        const q = fraction;
+        const q = fraction + (1 - fraction) / 2;
         const position = q * (size - 1);
         const lower = Math.floor(position);
         const upper = Math.ceil(position);
@@ -265,14 +265,25 @@ describe("STF noise masks", () => {
     expect(c[center + 2]).toBeGreaterThan(0.9);
   });
 
-  test("noise C subject-area remap maps [P(s), P100] linearly to [0,1]", () => {
+  test("noise C subject-area remap maps [P((1+s)/2), P100] to [0,1]", () => {
     const values = Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const mapped = applyStfNoiseMaskSubjectAreaLinearInPlace(values.slice(), 0.3);
-    expect(Array.from(mapped.subarray(0, 3))).toEqual([0, 0, 0]);
-    expect(mapped[3]).toBeCloseTo(0.3 / 6.3, 7);
-    expect(mapped[7]).toBeCloseTo(4.3 / 6.3, 7);
-    expect(mapped[8]).toBeCloseTo(5.3 / 6.3, 7);
+    // P65 = 5.85, P100 = 9 on this ten-element array.
+    expect(Array.from(mapped.subarray(0, 6))).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(mapped[6]).toBeCloseTo(0.15 / 3.15, 7);
+    expect(mapped[7]).toBeCloseTo(1.15 / 3.15, 7);
+    expect(mapped[8]).toBeCloseTo(2.15 / 3.15, 7);
     expect(mapped[9]).toBe(1);
+  });
+
+  test("Subject area 30% retains denoise=1 through P65, weakening suppression", () => {
+    const values = Float32Array.from({ length: 101 }, (_, i) => i / 100);
+    const remapped = applyStfNoiseMaskSubjectAreaLinearInPlace(values.slice(), 0.3);
+    const denoise = invertStfNoiseMaskInPlace(remapped);
+    for (let i = 0; i <= 65; i += 1) expect(denoise[i]).toBe(1);
+    expect(denoise[66]).toBeCloseTo(1 - 0.01 / 0.35, 6);
+    expect(denoise[80]).toBeCloseTo(1 - 0.15 / 0.35, 6);
+    expect(denoise[100]).toBe(0);
   });
 
   test("larger Subject area protects more pixels by weakening denoise suppression", () => {
@@ -285,7 +296,7 @@ describe("STF noise masks", () => {
     for (let i = 0; i < evidence.length; i += 1) {
       expect(denoiseLarge[i]).toBeGreaterThanOrEqual(denoiseSmall[i]);
     }
-    expect(denoiseSmall[50]).toBeLessThan(denoiseLarge[50]);
+    expect(denoiseSmall[75]).toBeLessThan(denoiseLarge[75]);
     expect(denoiseSmall[0]).toBe(denoiseLarge[0]);
     expect(denoiseSmall[100]).toBe(denoiseLarge[100]);
   });
@@ -319,14 +330,14 @@ describe("STF noise masks", () => {
     expect(() => downsampleStfNoiseCInputs(rgb, 1, coarse, width, height, 24)).toThrow();
   });
 
-  test("EXP (denoise) is the exact complement after P30-P100 linear mapping", () => {
+  test("EXP (denoise) is the exact complement after P65-P100 linear mapping at Subject area 30%", () => {
     const structural = Float32Array.from([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const original = applyStfNoiseMaskSubjectAreaLinearInPlace(structural, 0.3);
     const inverse = invertStfNoiseMaskInPlace(original.slice());
-    expect(Array.from(inverse.subarray(0, 3))).toEqual([1, 1, 1]);
-    expect(inverse[3]).toBeCloseTo(1 - 0.3 / 6.3, 7);
-    expect(inverse[7]).toBeCloseTo(1 - 4.3 / 6.3, 7);
-    expect(inverse[8]).toBeCloseTo(1 - 5.3 / 6.3, 7);
+    expect(Array.from(inverse.subarray(0, 6))).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(inverse[6]).toBeCloseTo(1 - 0.15 / 3.15, 7);
+    expect(inverse[7]).toBeCloseTo(1 - 1.15 / 3.15, 7);
+    expect(inverse[8]).toBeCloseTo(1 - 2.15 / 3.15, 7);
     expect(inverse[9]).toBe(0);
     for (let i = 0; i < original.length; i += 1) {
       expect(inverse[i]).toBe(Math.fround(1 - original[i]));
