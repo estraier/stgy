@@ -548,6 +548,11 @@ async function finishPendingOldSessionDeletion() {
 // Keep only one complete STF Source, separate from the real-only Sobel/Gate.
 const stfSourceCache = new StfSourceCache();
 const stfGateEvidenceCache = new StfGateEvidenceCache();
+// Only one compact, real-frame-analysis-specific <=2MP CoC map at a time.
+// Unlike the base confidence, these weights do not depend on Source weights,
+// Subject area, manual edits, Sigmoid, or the chosen postprocess mode.
+let stfCocVolumeCache: { key: string; weights: Float32Array } | null = null;
+let stfCocVolumePending: { key: string; value: Promise<Float32Array> } | null = null;
 // Weight-dependent but Subject-area-independent 4MP luminance. A/B/A
 // adjustments can reuse it without another real-frame Worker read.
 const stfWeightedLuminanceCache = new StfWeightedLuminanceCache();
@@ -569,6 +574,8 @@ function cacheStfRestoreReferenceSample(key: string, pixels: Float32Array): void
 function resetStfProcessCaches() {
   stfSourceCache.clear();
   stfGateEvidenceCache.clear();
+  stfCocVolumeCache = null;
+  stfCocVolumePending = null;
   stfWeightedLuminanceCache.clear();
   stfGraphCutMaskCache.clear();
   stfRestoreReferenceSamples.clear();
@@ -4355,7 +4362,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-phase2-sobel-perf-20261209-v1";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-coc-volume-adopt-20261213-v1";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4782,6 +4789,78 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
 }
 
+/** Disk identity uses the REAL analysis key (not weight/Subject-area dependent
+ * Gate key), so the small CoC work-grid survives reuse of cached base maps.
+ */
+async function stfCocVolumeIdentity(sessionId: string, sessionCreatedAt: number,
+  normalKey: string, width: number, height: number) {
+  const [{ resolveStfVolumeWorkingDimensions }, { STF_COC_VOLUME_ALGORITHM_VERSION }] = await Promise.all([
+    import("./stf-volume-closing"), import("./stf-coc-volume-contribution"),
+  ]);
+  const dims = resolveStfVolumeWorkingDimensions(width, height);
+  const analysisKey = `${normalKey}:${STF_COC_VOLUME_ALGORITHM_VERSION}`;
+  return { identity: { sessionId, sessionCreatedAt, analysisKey,
+      width: dims.workingWidth, height: dims.workingHeight },
+    key: `${sessionCreatedAt}:${sessionId}:${analysisKey}:${width}x${height}` };
+}
+
+function retainStfCocVolumeWeights(key: string, weights: Float32Array): void {
+  // A single <=2MP Float32 map, never a second full-resolution CoC plane.
+  stfCocVolumeCache = { key, weights };
+}
+
+/** Only when a delta is missing, load weights from RAM/IDB. A rare cache
+ * migration/miss regenerates CoC directly with the CoC-only stripe Worker,
+ * without full-resolution fine/coarse/luminance allocations or base recompute.
+ */
+async function getOrBuildStfCocVolumeWeights(
+  sessionId, sessionCreatedAt, normalKey, alignmentPlan, matrices,
+  inputInfos, mergePlan, width, height,
+): Promise<Float32Array> {
+  const { identity, key } = await stfCocVolumeIdentity(
+    sessionId, sessionCreatedAt, normalKey, width, height);
+  if (stfCocVolumeCache?.key === key) return stfCocVolumeCache.weights;
+  if (stfCocVolumePending?.key === key) return stfCocVolumePending.value;
+  const promise = (async () => {
+    const restored = await restoreStfAnalysisMap(identity);
+    if (restored) {
+      retainStfCocVolumeWeights(key, restored);
+      return restored;
+    }
+    const [algorithm, poolModule, coc, { StfCocVolumeAccumulator }] = await Promise.all([
+      import("./stf-additional-blur"), import("./stf-additional-blur-pool"),
+      import("./stf-coc-rms"), import("./stf-coc-volume-contribution"),
+    ]);
+    const fNumbers = inputInfos.map(info => Number(info?.fNumber));
+    const jobs = buildLinearMergeStripeJobs(width, height);
+    const accumulator = new StfCocVolumeAccumulator(width, height);
+    const pool = await createStfDiagnosticWorkerPool(
+      poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
+    try {
+      const sampleGrid = algorithm.buildStfSampleGrid(width, height);
+      await configureStfDiagnosticBrightnessFloors(
+        pool, algorithm, jobs, sampleGrid, inputInfos.length, "STF CoC volume weights");
+      const baselineSamples: number[] = [];
+      await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values) => {
+        for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
+      });
+      const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+      await pool.runCoCRmsJobs(jobs, tau, (job, values) => {
+        accumulator.addStripe(job.y, values);
+      });
+      const weights = accumulator.finish();
+      retainStfCocVolumeWeights(key, weights);
+      void persistStfAnalysisMap(identity, weights);
+      return weights;
+    } finally {
+      pool.terminate();
+    }
+  })();
+  stfCocVolumePending = { key, value: promise };
+  try { return await promise; }
+  finally { if (stfCocVolumePending?.value === promise) stfCocVolumePending = null; }
+}
+
 /** Obtain the authoritative, unclosed STF base-confidence map. EXP displays
  * it directly; the production Gate passes the same map to Manual/Closing/Graph Cut.
  * Cached identity includes source weights and Subject area, and is deliberately
@@ -4936,6 +5015,8 @@ async function getOrBuildStfBaseConfidence(
     mark("CoC baseline + tau [fresh]", baselineStartedAt);
     const analysisStartedAt = performance.now();
     const coc2Map = new Float32Array(width * height);
+    const { StfCocVolumeAccumulator } = await import("./stf-coc-volume-contribution");
+    const volumeCoc = new StfCocVolumeAccumulator(width, height);
     const fineMap = new Float32Array(width * height);
     const coarseMap = new Float32Array(width * height);
     const luminance = new Float32Array(width * height);
@@ -4951,6 +5032,7 @@ async function getOrBuildStfBaseConfidence(
       fineMap.set(result.fine, job.y * width);
       coarseMap.set(result.coarse, job.y * width);
       coc2Map.set(result.coc2, job.y * width);
+      volumeCoc.addStripe(job.y, result.coc2);
       luminance.set(result.luminance, job.y * width);
       for (let index = 0; index < result.coarseSamples.length; index += 1) {
         sharpnessSamples.push(result.coarseSamples[index]);
@@ -4962,6 +5044,13 @@ async function getOrBuildStfBaseConfidence(
     if (infoTrace) infoTrace.performanceDetails?.push(
       `Sobel/CoC analysis peak owned full-resolution evidence: 4 Float32 maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB (excluding Worker scratch, samples and caches).`);
     const composeStartedAt = performance.now();
+    // Finish before base-confidence destructively overwrites the full CoC.
+    // No extra full-size CoC copy and no second Sobel pass.
+    const cocVolumeIdentity = await stfCocVolumeIdentity(
+      sessionId, sessionCreatedAt, normalKey, width, height);
+    const cocVolumeWeights = volumeCoc.finish();
+    retainStfCocVolumeWeights(cocVolumeIdentity.key, cocVolumeWeights);
+    void persistStfAnalysisMap(cocVolumeIdentity.identity, cocVolumeWeights);
 
     // Record the ORIGINAL 1MP coarse input before the destructive raw-ratio
     // computation. Coarse for noise C is only used at its fixed 4MP grid.
@@ -5185,7 +5274,10 @@ async function mergeStfWithPostprocess(
     setProgress("STF applying Volume Closing 2...");
     // The worker transfers only the <=2MP positive difference in addition to
     // the ordinary closed map. Keep base confidence untransferred and reusable.
-    const closed = await p.volumeClose(values.slice(), width, height, true);
+    const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
+      sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
+      inputInfos, mergePlan, width, height);
+    const closed = await p.volumeClose(values.slice(), width, height, true, cocWeights);
     if (closed.delta) {
       void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta);
     }
@@ -5220,7 +5312,10 @@ async function mergeStfWithPostprocess(
       const p = await ensurePool();
       setProgress("STF applying Volume Closing to Manual gamma...");
       const manualClosingStartedAt = performance.now();
-      activeRatio = (await p.volumeClose(adjusted, width, height, false)).values;
+      const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
+        sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
+        inputInfos, mergePlan, width, height);
+      activeRatio = (await p.volumeClose(adjusted, width, height, false, cocWeights)).values;
       infoTrace?.add("STF P5 Volume Closing [Manual fresh]", performance.now() - manualClosingStartedAt, "Merge");
     }
     infoTrace?.add("STF Gate preparation", performance.now() - sharpnessStartedAt, "Merge");

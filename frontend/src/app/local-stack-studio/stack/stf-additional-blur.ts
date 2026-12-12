@@ -870,7 +870,7 @@ function resolveStfGateScaledLogTarget(anchor: number, strengthPercent: number):
 /** Scaled Log anchored at the sampled median: f(0)=0, f(m)=u, f(1)=1.
  * No finite monotone transform can move an anchor at exactly 0 or 1;
  * retain the unmodified gate in that degenerate case. */
-function createStfGateScaledLog(threshold: number, target: number): { factor: number; logDenominator: number } | null {
+export function createStfGateScaledLog(threshold: number, target: number): { factor: number; logDenominator: number } | null {
   if (!(threshold > 0 && threshold < 1)) return null;
   if (!(target > 0 && target < 1)) return null;
   if (Math.abs(target - threshold) < 1e-12) return null; // identity
@@ -929,7 +929,7 @@ function createStfGateScaledLog(threshold: number, target: number): { factor: nu
   return { factor, logDenominator };
 }
 
-function applyStfGateScaledLog(value: number, factor: number, logDenominator: number): number {
+export function applyStfGateScaledLog(value: number, factor: number, logDenominator: number): number {
   // Preserve the existing sigmoid's strict validation of out-of-range inputs.
   if (!(value > 0 && value < 1)) return value;
   return Math.max(0, Math.min(1, Math.log1p(factor * value) / logDenominator));

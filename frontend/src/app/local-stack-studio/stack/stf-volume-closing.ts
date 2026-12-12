@@ -45,7 +45,8 @@ export function applyStfVolumeMorphologicalClosing3InPlace(
 /**
  * Four-neighbor component-tree closing with a rim-mean volume criterion.
  * The lower-level component's rim is all adjacent outside pixels (counted by
- * boundary edge). Its volume is area * arithmeticMean(rim) - sum(interior).
+ * boundary edge). Its volume is weightedArea * arithmeticMean(rim) -
+ * weightedSum(interior), with fixed CoC weights (or unity for legacy calls).
  * A monotone envelope of this cost on the min-tree prevents non-monotone
  * decisions when the rim changes as components merge. Closing is fully applied
  * at half the volume threshold and below, and linearly tapers to zero at the
@@ -59,12 +60,22 @@ export function applyStfVolumeMorphologicalClosing3InPlace(
  */
 export function volumeCloseGrayscaleInPlace(
   values: Float32Array, width: number, height: number, volumeThreshold: number,
+  contribution?: Float32Array,
 ): void {
   const pixels = width * height;
   if (!Number.isSafeInteger(pixels) || pixels < 1 || values.length !== pixels ||
     !Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1 ||
-    !Number.isFinite(volumeThreshold) || volumeThreshold < 0) {
+    !Number.isFinite(volumeThreshold) || volumeThreshold < 0 ||
+    (contribution !== undefined && contribution.length !== pixels)) {
     throw new Error("STF Volume Closing parameters are invalid.");
+  }
+  if (contribution) {
+    for (let i = 0; i < pixels; i++) {
+      const w = contribution[i];
+      if (!Number.isFinite(w) || w < 0 || w > 1) {
+        throw new Error("STF Volume Closing CoC weight must be in [0,1].");
+      }
+    }
   }
   if (volumeThreshold === 0 || pixels <= 1) return;
   const histogram = new Uint32Array(LEVEL_COUNT);
@@ -87,7 +98,9 @@ export function volumeCloseGrayscaleInPlace(
   const uf = new Int32Array(pixels);
   uf.fill(-1);
   const parent = new Int32Array(pixels);
-  const componentArea = new Uint32Array(pixels);
+  // Weight replaces area, keeping one component statistic rather than
+  // allocating a second large contributionSum buffer.
+  const componentWeight = new Float64Array(pixels);
   const insideSum = new Float64Array(pixels);
   const rimSum = new Float64Array(pixels);
   const rimEdges = new Int32Array(pixels);
@@ -110,8 +123,9 @@ export function volumeCloseGrayscaleInPlace(
     const y = (p / width) | 0;
     uf[p] = p;
     parent[p] = p;
-    componentArea[p] = 1;
-    insideSum[p] = values[p];
+    const weight = contribution ? contribution[p] : 1;
+    componentWeight[p] = weight;
+    insideSum[p] = weight * values[p];
     touchesBorder[p] = x === 0 || y === 0 || x + 1 === width || y + 1 === height ? 1 : 0;
     let inherited = 0;
     // Each non-active neighbor contributes an exterior rim edge. Each active
@@ -133,7 +147,7 @@ export function volumeCloseGrayscaleInPlace(
           inherited = Math.max(inherited, cost[root]);
           rimSum[p] += rimSum[root];
           rimEdges[p] += rimEdges[root];
-          componentArea[p] += componentArea[root];
+          componentWeight[p] += componentWeight[root];
           insideSum[p] += insideSum[root];
           touchesBorder[p] |= touchesBorder[root];
           parent[root] = p;
@@ -145,7 +159,7 @@ export function volumeCloseGrayscaleInPlace(
     // sure a deep protected child cannot be overfilled through its parent.
     const localCost = touchesBorder[p] || rimEdges[p] <= 0
       ? Infinity
-      : Math.max(0, (rimSum[p] / rimEdges[p]) * componentArea[p] - insideSum[p]);
+      : Math.max(0, (rimSum[p] / rimEdges[p]) * componentWeight[p] - insideSum[p]);
     cost[p] = Math.max(inherited, localCost);
   }
   // Parents precede children in reverse sorted order. No pixel may be lowered.
@@ -260,6 +274,7 @@ export function interpolateStfVolumeUnitRatioInPlace(
   maxWorkPixels = STF_VOLUME_INTERPOLATED_MAX_WORK_PIXELS,
   volumePerMP = STF_VOLUME_INTERPOLATED_COST_PER_MP,
   captureDelta = false,
+  contribution?: Float32Array,
 ): { workingWidth: number; workingHeight: number; volumeThreshold: number; delta?: Float32Array } {
   const pixels = width * height;
   if (!Number.isSafeInteger(pixels) || pixels < 1 || !Number.isInteger(width) || width < 1 ||
@@ -275,6 +290,9 @@ export function interpolateStfVolumeUnitRatioInPlace(
   }
   const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height, maxWorkPixels);
   const workingPixels = workingWidth * workingHeight;
+  if (contribution && contribution.length !== workingPixels) {
+    throw new Error("STF CoC volume work-grid dimensions are invalid.");
+  }
   const volumeThreshold = volumePerMP * workingPixels / 1_000_000;
   const info: { workingWidth: number; workingHeight: number; volumeThreshold: number; delta?: Float32Array } =
     { workingWidth, workingHeight, volumeThreshold };
@@ -301,7 +319,7 @@ export function interpolateStfVolumeUnitRatioInPlace(
   // back to the unfiltered rawRatio.
   applyStfVolumeMorphologicalClosing3InPlace(reduced, workingWidth, workingHeight);
   const beforeClosing = reduced.slice();
-  volumeCloseGrayscaleInPlace(reduced, workingWidth, workingHeight, volumeThreshold);
+  volumeCloseGrayscaleInPlace(reduced, workingWidth, workingHeight, volumeThreshold, contribution);
   if (workingPixels === pixels) {
     for (let i = 0; i < pixels; i++) {
       const uplift = Math.max(0, reduced[i] - beforeClosing[i]);

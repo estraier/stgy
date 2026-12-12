@@ -212,9 +212,14 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       if (width !== reader!.width || height !== reader!.height || message.unitRatioBuffer.byteLength !== width * height * 4) {
         throw new Error("STF Volume Closing Worker geometry is invalid.");
       }
+      const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height);
+      if (message.cocWeightsBuffer.byteLength !== workingWidth * workingHeight * 4) {
+        throw new Error("STF Volume Closing CoC work-grid geometry is invalid.");
+      }
       const values = new Float32Array(message.unitRatioBuffer);
+      const cocWeights = new Float32Array(message.cocWeightsBuffer);
       const { delta, ...info } = interpolateStfVolumeUnitRatioInPlace(values, width, height,
-        undefined, undefined, Boolean(message.captureDelta));
+        undefined, undefined, Boolean(message.captureDelta), cocWeights);
       const deltaBuffer = delta?.buffer as ArrayBuffer | undefined;
       post({ type: "volume-close-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
         unitRatioBuffer: values.buffer as ArrayBuffer, ...info,

@@ -6,6 +6,8 @@ import * as vm from "node:vm";
 import * as ts from "typescript";
 import { StfGateEvidenceCache } from "./stf-gate-evidence-cache";
 import { StfWeightedLuminanceCache, buildStfWeightedLuminanceCacheKey } from "./stf-weighted-luminance-cache";
+import { StfCocVolumeAccumulator, STF_COC_VOLUME_ALGORITHM_VERSION } from "./stf-coc-volume-contribution";
+import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
 
 const controllerFile = ts.createSourceFile("controller.ts",
   readFileSync(join(__dirname, "controller.ts"), "utf8"),
@@ -106,9 +108,12 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
     "./stf-coc-rms": { deriveStfCoCRmsNoiseFloor: () => 0.1 },
     "./stf-base-confidence": fakeBase,
     "./stf-noise-mask": fakeNoise,
+    "./stf-coc-volume-contribution": { StfCocVolumeAccumulator, STF_COC_VOLUME_ALGORITHM_VERSION },
+    "./stf-volume-closing": { resolveStfVolumeWorkingDimensions },
   };
   const context = vm.createContext({
     stfGateCache: null,
+    stfCocVolumeCache: null,
     stfGateEvidenceCache: evidence,
     stfWeightedLuminanceCache: weightedLuminance,
     buildStfWeightedLuminanceCacheKey,
@@ -134,6 +139,8 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
       return modules[name];
     },
   });
+  vm.runInContext(controllerFunction("stfCocVolumeIdentity"), context);
+  vm.runInContext(controllerFunction("retainStfCocVolumeWeights"), context);
   vm.runInContext(controllerFunction("getOrBuildStfBaseConfidence"), context);
   const run = (subject = 0.3) => {
     const mergePlan = { weights, gains: Float32Array.of(1, 1),
@@ -145,6 +152,9 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   };
   const a = await run();
   expect(events).toEqual(["full-Sobel-CoC"]);
+  // The real CoC accumulator is fed from the SAME Sobel/CoC stripes. A flat
+  // CoC map must produce neutral Volume Closing weights without a second pass.
+  expect(Array.from(context.stfCocVolumeCache.weights)).toEqual(Array(6).fill(1));
   // Same weights, different Subject area: no second Worker or Canonical read.
   const subjectOnly = await run(0.4);
   expect(Array.from(subjectOnly)).toEqual(Array.from(a)); // Mock noise C does not use Subject area.

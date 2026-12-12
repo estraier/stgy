@@ -33,6 +33,7 @@ function createHarness(options: {
   actualRestore?: boolean;
 } = {}) {
   const baseConfidence = Float32Array.of(0.12, 0.34, 0.56, 0.78);
+  const cocVolumeWeights = Float32Array.of(0.2, 0.4, 0.6, 0.8);
   const events: string[] = [];
   const inputPlan = {
     enabled: true,
@@ -58,7 +59,9 @@ function createHarness(options: {
   };
   const jobs = [{ index: 0, y: 0, height: 2 }];
   const worker = {
-    volumeClose: async (values: Float32Array, width: number, height: number, includeDelta: boolean) => {
+    volumeClose: async (values: Float32Array, width: number, height: number, includeDelta: boolean,
+      weights: Float32Array) => {
+      expect(weights).toBe(cocVolumeWeights);
       events.push(includeDelta ? "volume-close-unedited" : "volume-close-manual");
       expect([width, height]).toEqual([2, 2]);
       const closed = values.map((v) => Math.fround(v + 0.02));
@@ -131,6 +134,13 @@ function createHarness(options: {
     getOrBuildStfBaseConfidence: async () => {
       events.push("shared-base-confidence");
       return baseConfidence;
+    },
+    getOrBuildStfCocVolumeWeights: async (sessionId: string, sessionCreatedAt: number,
+      normalKey: string, _alignmentPlan: unknown, _matrices: unknown,
+      _inputInfos: unknown, _mergePlan: unknown, width: number, height: number) => {
+      expect([sessionId, sessionCreatedAt, normalKey, width, height]).toEqual(
+        ["session", 123, "real-analysis-key", 2, 2]);
+      return cocVolumeWeights;
     },
     buildLinearMergeStripeJobs: () => jobs,
     setProgress: () => {},
