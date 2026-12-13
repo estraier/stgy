@@ -37,12 +37,25 @@ function harness(width: number, height: number) {
   let response: {type: string; unitRatioBuffer: ArrayBuffer; deltaBuffer?: ArrayBuffer; protocolVersion: string} | null = null;
   const context = vm.createContext({
     reader: { width, height },
-    Float32Array, ArrayBuffer, Promise,
+    Float32Array, ArrayBuffer, Promise, performance,
+    gateGaussianScratch: null,
     STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
     ensureInitialized: () => {},
-    smoothGateInWorker: (values: Float32Array, w: number, h: number, strength: GaussianStrength) => {
+    smoothGateInWorker: (values: Float32Array, w: number, h: number, strength: GaussianStrength,
+      onTiming?: (stage: "gaussian" | "unsharp", ms: number) => void) => {
       events.push(`gaussian-${strength}`);
-      applyStfGateGaussianUnsharpInPlace(values, w, h, strength);
+      applyStfGateGaussianUnsharpInPlace(values, w, h, strength, undefined, onTiming);
+    },
+    smoothGateSelected: async (values: Float32Array, w: number, h: number,
+      strength: GaussianStrength, backend: string | undefined,
+      timings: { gaussianMs: number; unsharpMs: number; backend?: string }) => {
+      expect(backend).toBeUndefined(); // Existing Phase 3 routing uses auto.
+      events.push(`gaussian-${strength}`);
+      applyStfGateGaussianUnsharpInPlace(values, w, h, strength, undefined, (stage, ms) => {
+        if (stage === "gaussian") timings.gaussianMs = ms;
+        else timings.unsharpMs = ms;
+      });
+      timings.backend = "JS";
     },
     resolveStfVolumeWorkingDimensions: () => ({ workingWidth: width, workingHeight: height }),
     interpolateStfVolumeUnitRatioInPlace: (values: Float32Array, w: number, h: number,
@@ -61,6 +74,21 @@ function harness(width: number, height: number) {
     },
     post: (value: typeof response) => { response = value; },
   });
+  // Execute the actual Worker metrics helper declarations alongside the
+  // branch under test. Do not substitute a hand-written metrics fake.
+  const metricHelpers: string[] = [];
+  function collectMetricHelpers(node: ts.Node): void {
+    if (ts.isFunctionDeclaration(node) &&
+        (node.name?.text === "phase5AMetrics" || node.name?.text === "phase5AGaussianCallback")) {
+      metricHelpers.push(node.getText(workerFile));
+    }
+    ts.forEachChild(node, collectMetricHelpers);
+  }
+  collectMetricHelpers(workerFile);
+  expect(metricHelpers).toHaveLength(2);
+  vm.runInContext(ts.transpileModule(metricHelpers.join("\n"), {
+    compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+  }).outputText, context);
   async function run(type: string, payload: Record<string, unknown>) {
     response = null;
     const code = branchOf(type);
@@ -85,6 +113,15 @@ test("Worker runs Gaussian + 75% USM exactly once before fresh Closing or cached
   expect(h.events).toEqual(["gaussian-strong", "volume-close"]);
   expect(Array.from(new Float32Array(close.unitRatioBuffer))).toEqual(Array.from(expected));
   expect(close.protocolVersion).toBe(STF_ADDITIONAL_BLUR_PROTOCOL_VERSION);
+  const closingMetrics = (close as typeof close & { timings?: { gaussianMs: number; unsharpMs: number;
+    closingMs: number; workerMs: number; gateBytes: number; cocWeightsBytes: number; deltaBytes: number } }).timings!;
+  expect(closingMetrics.gaussianMs).toBeGreaterThanOrEqual(0);
+  expect(closingMetrics.unsharpMs).toBeGreaterThanOrEqual(0);
+  expect(closingMetrics.closingMs).toBeGreaterThanOrEqual(0);
+  expect(closingMetrics.workerMs).toBeGreaterThanOrEqual(closingMetrics.gaussianMs);
+  expect(closingMetrics.gateBytes).toBe(width * height * 4);
+  expect(closingMetrics.cocWeightsBytes).toBe(width * height * 4);
+  expect(closingMetrics.deltaBytes).toBe(width * height * 4);
   // The Worker branch is executed in a separate vm context. An ArrayBuffer
   // crossing realms need not pass `instanceof ArrayBuffer` in Jest. Verify
   // the actual transferable payload and its values instead.
@@ -96,6 +133,9 @@ test("Worker runs Gaussian + 75% USM exactly once before fresh Closing or cached
   const reused = await h.run("volume-apply-delta", { unitRatioBuffer: raw.slice().buffer,
     deltaBuffer: close.deltaBuffer!, gaussianStrength: "strong" });
   expect(h.events).toEqual(["gaussian-strong", "volume-apply-delta"]);
+  const deltaMetrics = (reused as typeof reused & { timings?: { deltaApplyMs: number; closingMs: number } }).timings!;
+  expect(deltaMetrics.deltaApplyMs).toBeGreaterThanOrEqual(0);
+  expect(deltaMetrics.closingMs).toBe(0);
   expect(Array.from(new Float32Array(reused.unitRatioBuffer))).toEqual(Array.from(expected));
   expect(Array.from(raw)).not.toEqual(Array.from(expected));
 });

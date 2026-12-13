@@ -527,3 +527,28 @@ fullResolutionTest("cached coarse above 4MP reproduces exactly the original redu
     luminance, reduced.coarse, width, height, coarseP50, subjectArea);
   expect(Array.from(actual)).toEqual(Array.from(expected));
 });
+
+test("Noise C injected WASM filter is shared by RGB, luminance and raw cache paths", () => {
+  const width = 29, height = 21;
+  const lum = Float32Array.from({ length: width * height }, (_, i) => Math.fround(((i * 31 + 7) % 89) / 89));
+  const coarse = Float32Array.from({ length: width * height }, (_, i) => Math.fround(((i * 19 + 3) % 79) / 79));
+  const rgb = new Float32Array(width * height * 3);
+  for (let i = 0; i < lum.length; i++) rgb.fill(lum[i], i * 3, i * 3 + 3);
+  let calls = 0;
+  const injected = (data: Float32Array, w: number, h: number) => {
+    calls++;
+    applyStfFixedAutoGaussianInPlace(data, w, h, 15);
+  };
+  const exactRaw = buildStfRawNoiseCFromReducedLuminance(lum, coarse, width, height, 0.31);
+  const injectedRaw = buildStfRawNoiseCFromReducedLuminance(lum, coarse, width, height, 0.31, undefined, injected);
+  expect(Array.from(injectedRaw)).toEqual(Array.from(exactRaw));
+  const exactDenoise = buildStfInverseNoiseCFromLuminanceAt4MP(lum, coarse, width, height, 0.31, 0.3);
+  const injectedDenoise = buildStfInverseNoiseCFromLuminanceAt4MP(lum, coarse, width, height, 0.31, 0.3,
+    undefined, undefined, undefined, injected);
+  expect(Array.from(injectedDenoise)).toEqual(Array.from(exactDenoise));
+  const exactRgb = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.31, 0.3);
+  const injectedRgb = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.31, 0.3,
+    true, undefined, injected);
+  expect(Array.from(injectedRgb)).toEqual(Array.from(exactRgb));
+  expect(calls).toBe(3);
+});

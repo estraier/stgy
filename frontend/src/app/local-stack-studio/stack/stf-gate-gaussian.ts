@@ -110,6 +110,14 @@ export function stfFixedAutoGaussianKernel(size: StfAutoGaussianSize): StfGaussi
   return AUTO_KERNELS[size];
 }
 
+/** Reuse the immutable precomputed USM kernel in the SIMD backend as in JS. */
+export function stfFixedAutoUnsharpKernel(size: 11 | 21 | 31): StfGaussianKernel {
+  if (size !== 11 && size !== 21 && size !== 31) {
+    throw new Error("Invalid STF fixed Auto Unsharp size.");
+  }
+  return UNSHARP_KERNELS[size];
+}
+
 /** Ring workspace requirements: at most one horizontal row per kernel tap.
  * On images smaller than the kernel, only the actual image rows are needed. */
 function ringElements(width: number, height: number, kernel: StfGaussianKernel): number {
@@ -214,6 +222,7 @@ export function applyStfFixedAutoGaussianInPlace(
 export function applyStfGateGaussianUnsharpInPlace(
   map: Float32Array, width: number, height: number,
   strength: StfGateGaussianStrength, scratch?: Float32Array,
+  onTiming?: (stage: "gaussian" | "unsharp", durationMs: number) => void,
 ): Float32Array {
   requireUnitMap(map, width, height, scratch);
   const size = resolveStfGateGaussianSize(strength);
@@ -221,7 +230,11 @@ export function applyStfGateGaussianUnsharpInPlace(
   const required = resolveStfGateGaussianScratchLength(width, height, strength);
   if (scratch && scratch.length < required) throw new Error("STF Gate Gaussian workspace is too small.");
   const work = scratch ?? new Float32Array(required);
+  const gaussianStartedAt = onTiming ? performance.now() : 0;
   convolveInPlace(map, width, height, AUTO_KERNELS[size], work, 0);
+  onTiming?.("gaussian", performance.now() - gaussianStartedAt);
+  const unsharpStartedAt = onTiming ? performance.now() : 0;
   convolveInPlace(map, width, height, UNSHARP_KERNELS[size], work, STF_GAUSSIAN_UNSHARP_AMOUNT);
+  onTiming?.("unsharp", performance.now() - unsharpStartedAt);
   return map;
 }

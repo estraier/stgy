@@ -1314,7 +1314,8 @@ listen(stfPostprocessMode, "change", () => {
   // Ordinary Postprocess changes only affect downstream processing. Do not
   // rebuild the aligned editor background (or discard its strokes) for them.
   // Only a change of the actual Restore display reference needs new colors.
-  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" && !isStfExperimentModeSelected() &&
+  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" &&
+      !isStfExperimentModeSelected() &&
       (restoreReferenceChanged || (!manualGateAlignmentKey && !manualGateBackgroundPreparing))) {
     void prepareStfManualEditorBackground();
   }
@@ -1508,7 +1509,8 @@ listen(processButton, "click", async () => {
     showError(new Error("Finish the current Manual gate stroke before processing."));
     return;
   }
-  if (mergeMode.value === "stf" && stfPostprocessMode.value !== "none" && stfManualGate.value === "edit") {
+  if (mergeMode.value === "stf" && stfPostprocessMode.value !== "none" &&
+      stfManualGate.value === "edit") {
     stfManualGate.value = "gamma";
     manualGatePreparingGeneration++;
     updateStfPostprocessOptionsVisibility();
@@ -4378,7 +4380,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gaussian-phase4-raw-noise-c-worker-scratch-v1-20261214";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gaussian-phase5b-wasm-v1-20261214";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4550,8 +4552,10 @@ async function renderStfNoiseDiagnostic(
       setProgress(`${modeName} analyzing noise evidence ${completed}/${total}...`);
     }, "normal");
     const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
+    const gaussian15 = await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian();
     score = noise.buildStfNoiseCFromLinearAt4MP(source, coarseMap, width, height,
-      coarseP50, subjectArea, variant === "denoise");
+      coarseP50, subjectArea, variant === "denoise",
+      infoTrace ? (stage, ms) => infoTrace.add(`STF P5A Noise C ${stage} [EXP]`, ms, "Merge") : undefined, gaussian15);
     if (variant === "denoise") {
       noise.invertStfNoiseMaskInPlace(score); // P((1+subjectArea)/2)..P100 inverse noise C
     } else {
@@ -4785,10 +4789,14 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
     }, "normal", needsDenoise);
     // The raw ratio mutates the 1MP coarse buffer. Build noise C from its
     // original values BEFORE raw-ratio generation, and only for the composite.
+    const gaussian15 = needsDenoise
+      ? await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian() : undefined;
     const inverseNoiseC = needsDenoise
       ? noise.buildStfInverseNoiseCFromLuminanceAt4MP(
           luminance!, coarseMap, width, height,
-          algorithm.deriveStfMedianSharpnessC(sharpnessSamples), subjectArea)
+          algorithm.deriveStfMedianSharpnessC(sharpnessSamples), subjectArea,
+          undefined, undefined,
+          infoTrace ? (stage, ms) => infoTrace.add(`STF P5A Noise C ${stage} [EXP]`, ms, "Merge") : undefined, gaussian15)
       : null;
     score = algorithm.buildStfPreVolumeClosingRatioInto(fineMap, coarseMap, sharpnessSamples, width, height);
     if (inverseNoiseC) {
@@ -4963,6 +4971,9 @@ async function getOrBuildStfBaseConfidence(
       let output: Float32Array | undefined;
       if (reduced?.rawNoiseC) {
         mark("raw Noise C [4MP RAM hit]", rawStartedAt);
+        infoTrace?.performanceDetails?.push(
+          `STF P5A raw Noise C RAM hit: ${(reduced.rawNoiseC.byteLength / 1048576).toFixed(2)} MiB, ` +
+          `spatial coherence/Gaussian15/edge support skipped.`);
       } else {
         const luminance = new Float32Array(width * height);
         const readerPool = await getPool();
@@ -4979,12 +4990,17 @@ async function getOrBuildStfBaseConfidence(
           ? noise.downsampleStfNoiseCLuminanceOnly(
               luminance, width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS)
           : { luminance, width, height };
+        const gaussian15 = await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian();
         const rawNoiseC = noise.buildStfRawNoiseCFromReducedLuminance(
           smaller.luminance, reusable.coarseForNoiseC,
-          smaller.width, smaller.height, reusable.coarseP50);
+          smaller.width, smaller.height, reusable.coarseP50,
+          infoTrace ? (stage, ms) => infoTrace.add(`STF P5A Noise C ${stage}`, ms, "Merge") : undefined, gaussian15);
         reduced = { width, height, reducedWidth: smaller.width,
           reducedHeight: smaller.height, rawNoiseC };
         stfWeightedLuminanceCache.retain(rawNoiseKey, reduced);
+        infoTrace?.performanceDetails?.push(
+          `STF P5A raw Noise C generated on ${smaller.width}x${smaller.height} grid: ` +
+          `${(rawNoiseC.byteLength / 1048576).toFixed(2)} MiB retained (32 MiB shared LRU limit).`);
         // The full-size luminance may be overwritten by the result. It is no
         // longer held by the subject-independent cache.
         output = luminance;
@@ -4995,6 +5011,11 @@ async function getOrBuildStfBaseConfidence(
         reduced.rawNoiseC!, reduced.reducedWidth, reduced.reducedHeight,
         width, height, subjectArea, output);
       mark("4MP denoise [raw Noise C cache]", denoiseStartedAt);
+      infoTrace?.performanceDetails?.push(
+        `STF P5A raw Noise C remapping: ${reduced.reducedWidth}x${reduced.reducedHeight}, ` +
+        `retained ${(reduced.rawNoiseC!.byteLength / 1048576).toFixed(2)} MiB; ` +
+        `full-resolution denoise ${(denoise.byteLength / 1048576).toFixed(2)} MiB. ` +
+        `Bytes describe resident arrays, not observed peak.`);
       const modulationStartedAt = performance.now();
       for (let i = 0; i < denoise.length; i++) {
         denoise[i] = Math.fround(reusable.rawOverCoC[i] * denoise[i]);
@@ -5091,9 +5112,10 @@ async function getOrBuildStfBaseConfidence(
     let rawNoiseC: Float32Array | null = null;
     // The helper generates denoise FIRST from original coarse sharpness,
     // before the raw log-ratio calculation overwrites coarseMap in place.
+    const gaussian15 = await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian();
     score = base.buildStfBaseConfidenceFromEvidence({
       fine: fineMap, coarse: coarseMap, coc: coc2Map, luminance,
-      coarseSamples: sharpnessSamples, width, height, subjectArea,
+      coarseSamples: sharpnessSamples, width, height, subjectArea, gaussian15,
       ...(infoTrace ? { onTiming: (stage: string, durationMs: number) =>
         infoTrace.add(`STF P5 ${stage}`, durationMs, "Merge") } : {}),
       ...(canRetainEvidence ? {
@@ -5114,6 +5136,9 @@ async function getOrBuildStfBaseConfidence(
         width, height, reducedWidth: reducedInputs.width,
         reducedHeight: reducedInputs.height, rawNoiseC,
       });
+      infoTrace?.performanceDetails?.push(
+        `STF P5A raw Noise C generated [fresh]: ${reducedInputs.width}x${reducedInputs.height}, ` +
+        `${(rawNoiseC.byteLength / 1048576).toFixed(2)} MiB retained in shared 32 MiB LRU.`);
       infoTrace?.performanceDetails?.push(
         `Retained STF gate evidence: ${((rawOverCoC.byteLength + reducedCoarse.byteLength) / 1048576).toFixed(1)} MiB (unnormalized raw/CoC + reduced coarse; subject to cache limit).`);
     }
@@ -5302,11 +5327,45 @@ async function mergeStfWithPostprocess(
   // Closing uplift by its analysis identity, retaining the unclosed buffer
   // for Manual Gamma edits.
   // Apply both new and restored deltas in the Worker (never on the UI thread).
+  // Worker substage timings and the request round-trip overlap. The Info trace
+  // marks both as children of Merge and NEVER adds them to total time.
+  const recordPhase5AWorker = (
+    label: string, metrics: import("../workers/protocols/stf-additional-blur-protocol").StfPhase5AGaussianWorkerTimings | undefined,
+    roundTripMs: number,
+  ) => {
+    if (!infoTrace) return;
+    const prefix = `STF P5A ${label}`;
+    infoTrace.add(`${prefix} round-trip`, roundTripMs, "Merge");
+    if (!metrics) return;
+    infoTrace.add(`${prefix} Worker interval`, metrics.workerMs, "Merge");
+    if (metrics.gaussianMs > 0) infoTrace.add(`${prefix} Gaussian`, metrics.gaussianMs, "Merge");
+    if (metrics.unsharpMs > 0) infoTrace.add(`${prefix} Unsharp 75%`, metrics.unsharpMs, "Merge");
+    if (metrics.closingMs > 0) infoTrace.add(`${prefix} Volume Closing core`, metrics.closingMs, "Merge");
+    if (metrics.deltaApplyMs > 0) infoTrace.add(`${prefix} cached delta apply`, metrics.deltaApplyMs, "Merge");
+    if (metrics.copyInMs) infoTrace.add(`${prefix} JS→WASM copy`, metrics.copyInMs, "Merge");
+    if (metrics.copyOutMs) infoTrace.add(`${prefix} WASM→JS copy`, metrics.copyOutMs, "Merge");
+    if (metrics.wasmInitMs) infoTrace.add(`${prefix} WASM init`, metrics.wasmInitMs, "Merge");
+    const mb = (bytes: number) => (bytes / 1048576).toFixed(2);
+    infoTrace.performanceDetails?.push(
+      `${prefix}: Gaussian backend ${metrics.backend ?? "n/a"}; Gate input/return ${mb(metrics.gateBytes)} MiB (transfer), ` +
+      `Gaussian scratch ${mb(metrics.scratchBytes)} MiB, ` +
+      `WASM linear memory ${mb(metrics.wasmBytes ?? 0)} MiB (Worker retained), ` +
+      `CoC weights ${mb(metrics.cocWeightsBytes)} MiB (cloned in), ` +
+      `Closing delta ${mb(metrics.deltaBytes)} MiB (${metrics.closingMs > 0 ? "transferred out" : "cloned in"}). ` +
+      `Round-trip includes queue, message clone/transfer and scheduling; it is NOT an isolated communication measurement. ` +
+      `These counts are not a heap peak.`);
+  };
   const gaussianBeforeClosing = async (values: Float32Array): Promise<Float32Array> => {
     if (plan.gaussian === "off") return values;
     const p = await ensurePool();
     setProgress(`STF Gaussian ${plan.gaussian} + Unsharp 75% before Volume Closing...`);
-    return p.gaussianGate(values, width, height, plan.gaussian);
+    const callStartedAt = infoTrace ? performance.now() : 0;
+    let metrics: import("../workers/protocols/stf-additional-blur-protocol").StfPhase5AGaussianWorkerTimings | undefined;
+    const result = await p.gaussianGate(values, width, height, plan.gaussian,
+      infoTrace ? (reported) => { metrics = reported; } : undefined);
+    if (infoTrace) recordPhase5AWorker(`Gaussian only [${plan.gaussian}]`, metrics,
+      performance.now() - callStartedAt);
+    return result;
   };
   const closeUnmodifiedBaseConfidence = async (values: Float32Array): Promise<Float32Array> => {
     const closingStartedAt = performance.now();
@@ -5314,7 +5373,12 @@ async function mergeStfWithPostprocess(
     const cachedDelta = await restoreStfVolumeDelta(volumeDeltaIdentity);
     const p = await ensurePool();
     if (cachedDelta) {
-      const result = await p.applyVolumeDelta(values.slice(), width, height, cachedDelta, plan.gaussian);
+      const callStartedAt = infoTrace ? performance.now() : 0;
+      let metrics: import("../workers/protocols/stf-additional-blur-protocol").StfPhase5AGaussianWorkerTimings | undefined;
+      const result = await p.applyVolumeDelta(values.slice(), width, height, cachedDelta, plan.gaussian,
+        infoTrace ? (reported) => { metrics = reported; } : undefined);
+      if (infoTrace) recordPhase5AWorker(`Closing [delta hit, ${plan.gaussian}]`, metrics,
+        performance.now() - callStartedAt);
       infoTrace?.add("STF P5 Volume Closing [delta hit]", performance.now() - closingStartedAt, "Merge");
       return result;
     }
@@ -5324,7 +5388,10 @@ async function mergeStfWithPostprocess(
     const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
       sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height);
+    const callStartedAt = infoTrace ? performance.now() : 0;
     const closed = await p.volumeClose(values.slice(), width, height, true, cocWeights, volumePerMP, plan.gaussian);
+    if (infoTrace) recordPhase5AWorker(`Closing [fresh, ${plan.gaussian}]`, closed.timings,
+      performance.now() - callStartedAt);
     if (closed.delta) {
       void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta);
     }
@@ -5335,6 +5402,8 @@ async function mergeStfWithPostprocess(
     const sharpnessStartedAt = performance.now();
     if (manualMode === "off" && activeRatio) {
       infoTrace?.add("STF P5 Volume Closing [RAM hit]", 0, "Merge");
+      infoTrace?.performanceDetails?.push(
+        "STF P5A Closing RAM hit: Gaussian, Unsharp and Volume Closing Worker were skipped.");
     }
     if (manualMode === "dominant") {
       const dominantStartedAt = performance.now();
@@ -5370,7 +5439,11 @@ async function mergeStfWithPostprocess(
         const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
           sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
           inputInfos, mergePlan, width, height);
-        activeRatio = (await p.volumeClose(adjusted, width, height, false, cocWeights, volumePerMP, plan.gaussian)).values;
+        const callStartedAt = infoTrace ? performance.now() : 0;
+        const closed = await p.volumeClose(adjusted, width, height, false, cocWeights, volumePerMP, plan.gaussian);
+        activeRatio = closed.values;
+        if (infoTrace) recordPhase5AWorker(`Closing [Manual fresh, ${plan.gaussian}]`, closed.timings,
+          performance.now() - callStartedAt);
         infoTrace?.add("STF P5 Volume Closing [Manual fresh]", performance.now() - manualClosingStartedAt, "Merge");
       }
     }

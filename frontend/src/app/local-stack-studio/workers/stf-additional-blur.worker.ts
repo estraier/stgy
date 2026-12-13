@@ -25,10 +25,11 @@ import {
 } from "../stack/stf-volume-closing";
 import { buildStfGraphCutMask } from "../stack/stf-graph-cut";
 import { applyStfGateGaussianUnsharpInPlace, resolveStfGateGaussianScratchLength } from "../stack/stf-gate-gaussian";
+import { StfGateGaussianWasm, loadStfGateGaussianWasmModule, type StfGaussianBackendChoice } from "../stack/stf-gate-gaussian-wasm";
 import {
   STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
   type StfAdditionalBlurWorkerRequest, type StfAdditionalBlurWorkerResponse,
-  type StfFineAnalysisTimings,
+  type StfFineAnalysisTimings, type StfPhase5AGaussianWorkerTimings,
 } from "./protocols/stf-additional-blur-protocol";
 
 type WorkerScope = {
@@ -59,13 +60,59 @@ const guardedBlurWorkspace = createStfGuardedGaussianBlurWorkspace();
 // It is never transferred or shared with another Worker.
 let gateGaussianScratch: Float32Array | null = null;
 function smoothGateInWorker(values: Float32Array, width: number, height: number,
-  strength: Parameters<typeof applyStfGateGaussianUnsharpInPlace>[3]): void {
+  strength: Parameters<typeof applyStfGateGaussianUnsharpInPlace>[3],
+  onTiming?: (stage: "gaussian" | "unsharp", durationMs: number) => void): void {
   if (strength === "off") return;
   const required = resolveStfGateGaussianScratchLength(width, height, strength);
   if (!gateGaussianScratch || gateGaussianScratch.length < required) {
     gateGaussianScratch = new Float32Array(required);
   }
-  applyStfGateGaussianUnsharpInPlace(values, width, height, strength, gateGaussianScratch);
+  applyStfGateGaussianUnsharpInPlace(values, width, height, strength, gateGaussianScratch, onTiming);
+}
+// The WASM module and its linear memory are kept on this Worker, not recreated
+// on each Gaussian request. Explicit WASM in BENCH never silently falls back.
+let gateGaussianWasm: StfGateGaussianWasm | null = null;
+async function smoothGateSelected(values: Float32Array, width: number, height: number,
+  strength: Parameters<typeof applyStfGateGaussianUnsharpInPlace>[3],
+  backend: StfGaussianBackendChoice | undefined, timings: StfPhase5AGaussianWorkerTimings): Promise<void> {
+  if (strength === "off") { timings.backend = "Off"; return; }
+  if (backend !== "js") {
+    const firstUse = !gateGaussianWasm;
+    const started = firstUse ? performance.now() : 0;
+    try {
+      if (!gateGaussianWasm) {
+        const wasmModule = await loadStfGateGaussianWasmModule();
+        if (!wasmModule) throw new Error("Gaussian SIMD WASM asset is unavailable.");
+        gateGaussianWasm = new StfGateGaussianWasm(wasmModule);
+      }
+      if (firstUse) timings.wasmInitMs = performance.now() - started;
+      const result = gateGaussianWasm.run(values, width, height, strength);
+      timings.gaussianMs = result.gaussianMs;
+      timings.unsharpMs = result.unsharpMs;
+      timings.copyInMs = result.copyInMs;
+      timings.copyOutMs = result.copyOutMs;
+      timings.wasmBytes = result.wasmBytes;
+      timings.scratchBytes = result.scratchBytes;
+      timings.backend = "WASM SIMD";
+      return;
+    } catch (error) {
+      if (backend === "wasm") throw error;
+      console.warn("STF Gate Gaussian WASM failed; using exact JS fallback.", error);
+    }
+  }
+  smoothGateInWorker(values, width, height, strength, phase5AGaussianCallback(timings));
+  timings.backend = "JS";
+  timings.scratchBytes = gateGaussianScratch?.byteLength ?? 0;
+}
+function phase5AMetrics(gateBytes: number): StfPhase5AGaussianWorkerTimings {
+  return { gaussianMs: 0, unsharpMs: 0, closingMs: 0, deltaApplyMs: 0, workerMs: 0,
+    gateBytes, scratchBytes: gateGaussianScratch?.byteLength ?? 0, cocWeightsBytes: 0, deltaBytes: 0 };
+}
+function phase5AGaussianCallback(metrics: StfPhase5AGaussianWorkerTimings) {
+  return (stage: "gaussian" | "unsharp", ms: number) => {
+    if (stage === "gaussian") metrics.gaussianMs = ms;
+    else metrics.unsharpMs = ms;
+  };
 }
 // Each Worker owns one WASM instance and reuses the per-frame LUTs across stripes.
 // If unsupported, use the same LUT normalization in the JavaScript fallback.
@@ -82,6 +129,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
     if (message.type === "init") {
       reader?.close();
       gateGaussianScratch = null; // reset on image/session geometry change
+      gateGaussianWasm = null;
       reader = await WorkerCanonicalReader.open({
         sessionId: message.sessionId, alignmentPlan: message.alignmentPlan,
         matrices: message.matrices, cacheBytes: message.cacheBytes,
@@ -228,10 +276,13 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
           message.unitRatioBuffer.byteLength !== width * height * 4) {
         throw new Error("STF Gaussian Gate Worker geometry is invalid.");
       }
+      const phase5AStartedAt = performance.now();
       const values = new Float32Array(message.unitRatioBuffer);
-      smoothGateInWorker(values, width, height, gaussianStrength);
+      const timings = phase5AMetrics(values.byteLength);
+      await smoothGateSelected(values, width, height, gaussianStrength, message.gaussianBackend, timings);
+      timings.workerMs = performance.now() - phase5AStartedAt;
       post({ type: "gate-gaussian-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
-        unitRatioBuffer: values.buffer as ArrayBuffer }, [values.buffer as ArrayBuffer]);
+        unitRatioBuffer: values.buffer as ArrayBuffer, timings }, [values.buffer as ArrayBuffer]);
       return;
     }
     if (message.type === "volume-close") {
@@ -247,18 +298,25 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       if (![128, 256, 512].includes(message.volumePerMP)) {
         throw new Error("STF Volume Closing Gap guard threshold is invalid.");
       }
+      const phase5AStartedAt = performance.now();
       const values = new Float32Array(message.unitRatioBuffer);
+      const timings = phase5AMetrics(values.byteLength);
+      timings.cocWeightsBytes = message.cocWeightsBuffer.byteLength;
       // Smooth/USM the original full-resolution Gate BEFORE the 2MP Closing.
       // The returned positive delta is relative to this smoothed input.
       if ((message.gaussianStrength ?? "off") !== "off") {
-        smoothGateInWorker(values, width, height, message.gaussianStrength!);
+        await smoothGateSelected(values, width, height, message.gaussianStrength!, message.gaussianBackend, timings);
       }
+      const closingStartedAt = performance.now();
       const cocWeights = new Float32Array(message.cocWeightsBuffer);
       const { delta, ...info } = interpolateStfVolumeUnitRatioInPlace(values, width, height,
         undefined, message.volumePerMP, Boolean(message.captureDelta), cocWeights);
+      timings.closingMs = performance.now() - closingStartedAt;
       const deltaBuffer = delta?.buffer as ArrayBuffer | undefined;
+      timings.deltaBytes = deltaBuffer?.byteLength ?? 0;
+      timings.workerMs = performance.now() - phase5AStartedAt;
       post({ type: "volume-close-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
-        unitRatioBuffer: values.buffer as ArrayBuffer, ...info,
+        unitRatioBuffer: values.buffer as ArrayBuffer, ...info, timings,
         ...(deltaBuffer ? { deltaBuffer } : {}) },
       [values.buffer as ArrayBuffer, ...(deltaBuffer ? [deltaBuffer] : [])]);
       return;
@@ -272,15 +330,21 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
           message.deltaBuffer.byteLength !== workingWidth * workingHeight * 4) {
         throw new Error("STF Volume Closing cached delta Worker geometry is invalid.");
       }
+      const phase5AStartedAt = performance.now();
       const values = new Float32Array(message.unitRatioBuffer);
+      const timings = phase5AMetrics(values.byteLength);
+      timings.deltaBytes = message.deltaBuffer.byteLength;
       // Cached Closing uplift is defined in the post-Gaussian domain.
       if ((message.gaussianStrength ?? "off") !== "off") {
-        smoothGateInWorker(values, width, height, message.gaussianStrength!);
+        await smoothGateSelected(values, width, height, message.gaussianStrength!, message.gaussianBackend, timings);
       }
+      const deltaStartedAt = performance.now();
       const delta = new Float32Array(message.deltaBuffer);
       applyStfVolumeDeltaInPlace(values, width, height, delta, workingWidth, workingHeight);
+      timings.deltaApplyMs = performance.now() - deltaStartedAt;
+      timings.workerMs = performance.now() - phase5AStartedAt;
       post({ type: "volume-delta-applied-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
-        unitRatioBuffer: values.buffer as ArrayBuffer }, [values.buffer as ArrayBuffer]);
+        unitRatioBuffer: values.buffer as ArrayBuffer, timings }, [values.buffer as ArrayBuffer]);
       return;
     }
     if (message.type === "graph-cut") {

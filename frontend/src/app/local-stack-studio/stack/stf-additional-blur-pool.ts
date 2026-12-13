@@ -6,6 +6,7 @@ import {
 } from "./stf-additional-blur-client";
 import type { LinearMergeStripeJob } from "./linear-merge-pool";
 import type { StfGateGaussianStrength } from "./stf-gate-gaussian";
+import type { StfGaussianBackendChoice } from "./stf-gate-gaussian-wasm";
 import type { StfBlurJobTiming } from "./stf-performance-metrics";
 import {
   STF_ADDITIONAL_BLUR_MAX_WORKERS, type StfPerImageChannelFloors,
@@ -170,16 +171,21 @@ export class StfAdditionalBlurWorkerPool {
     return this.runJobs(jobs, (client, job) => client.sampleBrightnessStripe(job, grid), onComplete);
   }
   gaussianGate(values: Float32Array, width: number, height: number,
-    gaussianStrength: StfGateGaussianStrength) {
-    return this.clients[0].gaussianGate(values, width, height, gaussianStrength);
+    gaussianStrength: StfGateGaussianStrength,
+    onTiming?: Parameters<StfAdditionalBlurWorkerClient["gaussianGate"]>[4],
+    gaussianBackend: StfGaussianBackendChoice = "auto") {
+    return this.clients[0].gaussianGate(values, width, height, gaussianStrength, onTiming, gaussianBackend);
   }
   volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
-    cocWeights: Float32Array, volumePerMP = 256, gaussianStrength: StfGateGaussianStrength = "off") {
-    return this.clients[0].volumeClose(values, width, height, captureDelta, cocWeights, volumePerMP, gaussianStrength);
+    cocWeights: Float32Array, volumePerMP = 256, gaussianStrength: StfGateGaussianStrength = "off",
+    gaussianBackend: StfGaussianBackendChoice = "auto") {
+    return this.clients[0].volumeClose(values, width, height, captureDelta, cocWeights, volumePerMP, gaussianStrength, gaussianBackend);
   }
   applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array,
-    gaussianStrength: StfGateGaussianStrength = "off") {
-    return this.clients[0].applyVolumeDelta(values, width, height, delta, gaussianStrength);
+    gaussianStrength: StfGateGaussianStrength = "off",
+    onTiming?: Parameters<StfAdditionalBlurWorkerClient["applyVolumeDelta"]>[5],
+    gaussianBackend: StfGaussianBackendChoice = "auto") {
+    return this.clients[0].applyVolumeDelta(values, width, height, delta, gaussianStrength, onTiming, gaussianBackend);
   }
   graphCut(values: Float32Array, width: number, height: number, subjectArea: number) {
     return this.clients[0].graphCut(values, width, height, subjectArea);

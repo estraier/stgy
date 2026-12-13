@@ -1,6 +1,7 @@
 /** STF production additional-blur Worker protocol. */
 import type { StfGateGaussianStrength } from "../../stack/stf-gate-gaussian";
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gaussian-worker-scratch-reuse-v44-20261214";
+import type { StfGaussianBackendChoice } from "../../stack/stf-gate-gaussian-wasm";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gaussian-phase5b-wasm-simd-v46-20261214";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -33,12 +34,12 @@ export type StfAdditionalBlurWorkerRequest =
       y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "analyze-coc-rms-stripe"; requestId: number; y: number; height: number; tau: number }
   | { type: "gate-gaussian"; requestId: number; width: number; height: number;
-      unitRatioBuffer: ArrayBuffer; gaussianStrength: StfGateGaussianStrength }
+      unitRatioBuffer: ArrayBuffer; gaussianStrength: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "volume-close"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; captureDelta?: boolean; cocWeightsBuffer: ArrayBuffer;
-      volumePerMP: number; gaussianStrength?: StfGateGaussianStrength }
+      volumePerMP: number; gaussianStrength?: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;
-      unitRatioBuffer: ArrayBuffer; deltaBuffer: ArrayBuffer; gaussianStrength?: StfGateGaussianStrength }
+      unitRatioBuffer: ArrayBuffer; deltaBuffer: ArrayBuffer; gaussianStrength?: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "graph-cut"; requestId: number; width: number; height: number; subjectArea: number; confidenceBuffer: ArrayBuffer }
   | { type: "expand-gate-stripe"; requestId: number; regionHeight: number; coreOffsetY: number; coreHeight: number;
       radius: number; gateBuffer: ArrayBuffer }
@@ -92,18 +93,33 @@ export type StfAdditionalBlurWorkerConfigureFloorsResponse = {
   type: "relative-floors-configured"; requestId: number;
   fineFloors: [number, number, number][]; coarseFloors: [number, number, number][];
 };
+/** Phase 5A time data are inside the Worker, excluding queue/postMessage clone.
+ * Byte counts describe known TypedArray/transfer payload sizes, NOT JS heap peak.
+ * Gaussian and Unsharp are child intervals of workerMs; they are not additive.
+ */
+export type StfPhase5AGaussianWorkerTimings = {
+  gaussianMs: number; unsharpMs: number;
+  closingMs: number; deltaApplyMs: number; workerMs: number;
+  gateBytes: number; scratchBytes: number;
+  cocWeightsBytes: number; deltaBytes: number;
+  backend?: "JS" | "WASM SIMD" | "Off";
+  copyInMs?: number; copyOutMs?: number; wasmInitMs?: number; wasmBytes?: number;
+};
 export type StfAdditionalBlurWorkerGaussianResponse = {
   type: "gate-gaussian-result"; requestId: number; protocolVersion: string;
   unitRatioBuffer: ArrayBuffer;
+  timings?: StfPhase5AGaussianWorkerTimings;
 };
 export type StfAdditionalBlurWorkerVolumeClosingResponse = {
   type: "volume-close-result"; requestId: number; protocolVersion: string;
   unitRatioBuffer: ArrayBuffer; workingWidth: number; workingHeight: number; volumeThreshold: number;
   deltaBuffer?: ArrayBuffer;
+  timings?: StfPhase5AGaussianWorkerTimings;
 };
 export type StfAdditionalBlurWorkerDeltaAppliedResponse = {
   type: "volume-delta-applied-result"; requestId: number; protocolVersion: string;
   unitRatioBuffer: ArrayBuffer;
+  timings?: StfPhase5AGaussianWorkerTimings;
 };
 export type StfAdditionalBlurWorkerGraphCutResponse = {
   type: "graph-cut-result"; requestId: number; protocolVersion: string;

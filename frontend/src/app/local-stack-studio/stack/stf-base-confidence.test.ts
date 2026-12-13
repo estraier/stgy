@@ -88,6 +88,11 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     const expected = buildStfBaseConfidenceFromEvidence(untimed);
     expect(actual).toEqual(expected);
     expect(stages.map(({ name }) => name)).toEqual([
+      "spatial coherence [4MP]",
+      "Noise B",
+      "Gaussian 15 [4MP]",
+      "edge support [4MP]",
+      "raw Noise C total [4MP]",
       "4MP denoise (noise C)",
       "raw P80 threshold",
       "raw dilation maximum",

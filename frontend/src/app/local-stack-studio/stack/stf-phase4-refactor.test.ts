@@ -106,6 +106,11 @@ function expHarness(variant: "raw-ratio" | "raw-denoise") {
           return pool;
         } },
       };
+      // The WASM-preparation module is dynamically imported by the Controller.
+      // Keep it isolated in this EXP harness; the mocked noise path needs no filter.
+      if (name === "./stf-noise-c-gaussian-wasm") return {
+        prepareStfNoiseCGaussian: async () => undefined,
+      };
       if (name === "./stf-noise-mask") return {
         buildStfInverseNoiseCFromLuminanceAt4MP: (_luminance: Float32Array,
           originalCoarse: Float32Array) => {

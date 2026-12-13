@@ -114,6 +114,8 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
     "./stf-coc-rms": { deriveStfCoCRmsNoiseFloor: () => 0.1 },
     "./stf-base-confidence": fakeBase,
     "./stf-noise-mask": fakeNoise,
+    // The Controller now dynamically imports WASM preparation on raw Noise C misses.
+    "./stf-noise-c-gaussian-wasm": { prepareStfNoiseCGaussian: async () => undefined },
     "./stf-coc-volume-contribution": { StfCocVolumeAccumulator, STF_COC_VOLUME_ALGORITHM_VERSION },
     "./stf-volume-closing": { resolveStfVolumeWorkingDimensions },
   };

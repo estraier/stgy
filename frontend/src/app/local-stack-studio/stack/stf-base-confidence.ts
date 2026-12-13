@@ -9,7 +9,7 @@ import {
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import { buildStfRawOverCoC2Into } from "./stf-coc-rms";
-import { buildStfInverseNoiseCFromLuminanceAt4MP, STF_NOISE_C_ALGORITHM_VERSION } from "./stf-noise-mask";
+import { buildStfInverseNoiseCFromLuminanceAt4MP, STF_NOISE_C_ALGORITHM_VERSION, type StfNoiseCGaussianFilter } from "./stf-noise-mask";
 
 /** An algorithm-versioned identity. In particular, the merged luminance used
  * by denoise depends on the real-frame source weights, whereas a normal Sobel
@@ -67,6 +67,7 @@ export type StfBaseConfidenceEvidence = {
   onRawNoiseC?: (values: Float32Array, width: number, height: number) => void;
   /** Optional wall-clock timing callback. Does not change the numerical path. */
   onTiming?: (stage: string, durationMs: number) => void;
+  gaussian15?: StfNoiseCGaussianFilter;
 };
 
 /** Compute the single authoritative input to subsequent Gate processing:
@@ -101,7 +102,7 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   // After the 4MP reduction, the original full-resolution luminance is dead.
   // Preserve the original arithmetic, but store the final denoise in its buffer.
   const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(
-    luminance, coarse, width, height, coarseP50, subjectArea, luminance, evidence.onRawNoiseC);
+    luminance, coarse, width, height, coarseP50, subjectArea, luminance, evidence.onRawNoiseC, evidence.onTiming, evidence.gaussian15);
   evidence.onTiming?.("4MP denoise (noise C)", performance.now() - denoiseStartedAt);
   const ratioStartedAt = evidence.onTiming ? performance.now() : 0;
 
