@@ -1,4 +1,5 @@
 import { buildStfLogRatioNormalizationPlan, deriveStfRatioEpsilon } from "./stf-additional-blur";
+import { applyStfFixedAutoGaussianInPlace, STF_NOISE_C_GAUSSIAN_SIZE } from "./stf-gate-gaussian";
 
 const LUMA_R = 0.2126;
 const LUMA_G = 0.7152;
@@ -7,6 +8,10 @@ const MIN_NOISE_EPSILON = 1e-12;
 const NOISE_MASK_C_EDGE_UPPER_MULTIPLIER = 8;
 const SPATIAL_COHERENCE_RADIUS_SCALE = 0.0008;
 const SURROUND_SUPPORT_RADIUS_SCALE = 0.003;
+
+/** Version the noise-C-dependent analysis maps, not reusable Sobel/CoC evidence
+ * or reduced weighted luminance. The blur operates on the <=4MP Noise B grid. */
+export const STF_NOISE_C_ALGORITHM_VERSION = "noise-c-gaussian15-fixed-auto1p5-before-support-v1";
 
 function clamp01(value: number): number {
   if (!(value > 0)) return 0;
@@ -282,6 +287,25 @@ export function buildStfNoiseMaskC(
   return result;
 }
 
+/** The single adopted Noise C producer used by RGB EXP and production
+ * luminance, including fresh and cached/4MP inputs. First smooth Noise B
+ * with the Phase-1 fixed-width Auto x1.5 Gaussian 15, THEN apply the original
+ * sharpness/coherence support. Only Noise B is blurred, never the coherence
+ * evidence used for the support. The result reuses Noise B's buffer. */
+export function buildStfNoiseCFromSpatialCoherence(
+  spatialCoherence: Float32Array, coarse: Float32Array,
+  width: number, height: number, coarseP50: number,
+): Float32Array {
+  if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+      Number.isSafeInteger(width * height) && spatialCoherence.length === width * height &&
+      coarse.length === width * height && spatialCoherence.buffer !== coarse.buffer)) {
+    throw new Error("STF Noise C spatial evidence geometry or alias is invalid.");
+  }
+  const noiseC = buildStfNoiseMaskB(spatialCoherence);
+  applyStfFixedAutoGaussianInPlace(noiseC, width, height, STF_NOISE_C_GAUSSIAN_SIZE);
+  return buildStfNoiseMaskC(noiseC, coarse, spatialCoherence, width, height, coarseP50, noiseC);
+}
+
 /** Temporary resolution benchmark for noise C. Only the full-resolution caller's
  * mask is used for output; lower-resolution maps are deliberately discarded.
  * This excludes image loading, Fine/Coarse generation, raw/CoC2, and display.
@@ -499,14 +523,91 @@ export function upsampleStfNoiseCUnitMask(
 function buildStfNoiseCFromPreparedLuminance(
   luminance: Float32Array, coarse: Float32Array, width: number, height: number,
   coarseP50: number, subjectArea: number, normalize = true,
+  onRawNoiseC?: (rawNoiseC: Float32Array, width: number, height: number) => void,
 ): Float32Array {
   const spatial = buildStfSpatialCoherenceFromLuminance(luminance, width, height);
-  const normalizedC = buildStfNoiseMaskB(spatial);
-  buildStfNoiseMaskC(normalizedC, coarse, spatial, width, height, coarseP50, normalizedC);
+  const normalizedC = buildStfNoiseCFromSpatialCoherence(spatial, coarse, width, height, coarseP50);
+  // Snapshot only when requested: the next step changes this raw map in place.
+  onRawNoiseC?.(normalizedC, width, height);
   // Coherence is dead after noise C has consumed it. Reuse its 4MP buffer
   // for exact percentile selection instead of allocating another 4MP map.
   if (normalize) applyStfNoiseMaskSubjectAreaLinearInPlace(normalizedC, subjectArea, spatial);
   return normalizedC;
+}
+
+/** Subject-independent raw Noise C on the precomputed <=4MP grid. */
+export function buildStfRawNoiseCFromReducedLuminance(
+  reducedLuminance: Float32Array, coarseReduced: Float32Array,
+  reducedWidth: number, reducedHeight: number, coarseP50: number,
+): Float32Array {
+  if (!(Number.isSafeInteger(reducedWidth) && reducedWidth > 0 &&
+      Number.isSafeInteger(reducedHeight) && reducedHeight > 0 &&
+      Number.isSafeInteger(reducedWidth * reducedHeight) &&
+      reducedLuminance.length === reducedWidth * reducedHeight &&
+      coarseReduced.length === reducedWidth * reducedHeight &&
+      reducedLuminance.buffer !== coarseReduced.buffer &&
+      Number.isFinite(coarseP50) && coarseP50 >= 0)) {
+    throw new Error("STF raw Noise C reduced inputs are invalid.");
+  }
+  return buildStfNoiseCFromPreparedLuminance(
+    reducedLuminance, coarseReduced, reducedWidth, reducedHeight, coarseP50, 0.3, false);
+}
+
+/** Apply Subject-area normalization to a COPY of raw Noise C. Never mutate
+ * the session cache; a later A->B->A Subject-area edit must be bit-identical.
+ * Output allocation may reuse the dead full-resolution weighted luminance. */
+export function buildStfInverseNoiseCFromRawAt4MP(
+  rawNoiseC: Float32Array, reducedWidth: number, reducedHeight: number,
+  width: number, height: number, subjectArea: number, output?: Float32Array,
+): Float32Array {
+  if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+      Number.isSafeInteger(reducedWidth) && reducedWidth > 0 &&
+      Number.isSafeInteger(reducedHeight) && reducedHeight > 0 &&
+      reducedWidth <= width && reducedHeight <= height &&
+      rawNoiseC.length === reducedWidth * reducedHeight &&
+      (!output || (output.length === width * height && output.buffer !== rawNoiseC.buffer)))) {
+    throw new Error("STF cached raw Noise C input geometry is invalid.");
+  }
+  const normalized = reducedWidth === width && reducedHeight === height && output
+    ? output : rawNoiseC.slice();
+  if (normalized === output) normalized.set(rawNoiseC);
+  applyStfNoiseMaskSubjectAreaLinearInPlace(normalized, subjectArea);
+  const result = output ?? (normalized.length === width * height
+    ? normalized : new Float32Array(width * height));
+  if (result !== normalized) {
+    if (reducedWidth === width && reducedHeight === height) result.set(normalized);
+    else upsampleStfNoiseCUnitMask(normalized, reducedWidth, reducedHeight, width, height, result);
+  }
+  return invertStfNoiseMaskInPlace(result);
+}
+
+/** Sample just the coarse evidence at pixel centers; the weighted luminance
+ * is consumed by the fresh base-confidence calculation and not cached. */
+export function downsampleStfNoiseCCoarseOnly(
+  coarse: Float32Array, width: number, height: number, targetPixels: number,
+): { coarse: Float32Array; width: number; height: number } {
+  if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+      coarse.length === width * height && Number.isInteger(targetPixels) && targetPixels > 0 &&
+      targetPixels < width * height)) throw new Error("STF coarse reduction geometry is invalid.");
+  const scale = Math.sqrt(targetPixels / (width * height));
+  const outWidth = Math.max(1, Math.floor(width * scale));
+  const outHeight = Math.max(1, Math.floor(height * scale));
+  const out = new Float32Array(outWidth * outHeight);
+  const xScale = width / outWidth, yScale = height / outHeight;
+  for (let y = 0; y < outHeight; y++) {
+    const fy = Math.max(0, Math.min(height - 1, (y + 0.5) * yScale - 0.5));
+    const y0 = Math.floor(fy), y1 = Math.min(height - 1, y0 + 1), wy = fy - y0;
+    for (let x = 0; x < outWidth; x++) {
+      const fx = Math.max(0, Math.min(width - 1, (x + 0.5) * xScale - 0.5));
+      const x0 = Math.floor(fx), x1 = Math.min(width - 1, x0 + 1), wx = fx - x0;
+      const i00 = y0 * width + x0, i01 = y0 * width + x1;
+      const i10 = y1 * width + x0, i11 = y1 * width + x1;
+      const top = coarse[i00] + (coarse[i01] - coarse[i00]) * wx;
+      const bottom = coarse[i10] + (coarse[i11] - coarse[i10]) * wx;
+      out[y * outWidth + x] = Math.fround(top + (bottom - top) * wy);
+    }
+  }
+  return { coarse: out, width: outWidth, height: outHeight };
 }
 
 export function buildStfNoiseCFromLinearAt4MP(
@@ -533,8 +634,7 @@ export function buildStfNoiseCFromLinearAtTargetPixels(
   }
   if (width * height <= targetPixels) {
     const spatial = buildStfSpatialCoherenceFromLinear(linear, width, height);
-    const normalizedC = buildStfNoiseMaskB(spatial);
-    buildStfNoiseMaskC(normalizedC, coarse, spatial, width, height, coarseP50, normalizedC);
+    const normalizedC = buildStfNoiseCFromSpatialCoherence(spatial, coarse, width, height, coarseP50);
     if (normalize) applyStfNoiseMaskSubjectAreaLinearInPlace(normalizedC, subjectArea, spatial);
     return normalizedC;
   }
@@ -546,10 +646,11 @@ export function buildStfNoiseCFromLinearAtTargetPixels(
 export function buildStfInverseNoiseCFromLuminanceAt4MP(
   luminance: Float32Array, coarse: Float32Array, width: number, height: number,
   coarseP50: number, subjectArea: number, output?: Float32Array,
+  onRawNoiseC?: (rawNoiseC: Float32Array, width: number, height: number) => void,
 ): Float32Array {
   return buildStfInverseNoiseCFromLuminanceAtTargetPixels(
     luminance, coarse, width, height, coarseP50, subjectArea,
-    STF_NOISE_C_FIXED_TARGET_PIXELS, output);
+    STF_NOISE_C_FIXED_TARGET_PIXELS, output, onRawNoiseC);
 }
 
 /** Pixel-budget form of the fixed-4MP luminance calculation for small tests.
@@ -558,6 +659,7 @@ export function buildStfInverseNoiseCFromLuminanceAtTargetPixels(
   luminance: Float32Array, coarse: Float32Array, width: number, height: number,
   coarseP50: number, subjectArea: number, targetPixels: number,
   output?: Float32Array,
+  onRawNoiseC?: (rawNoiseC: Float32Array, width: number, height: number) => void,
 ): Float32Array {
   if (!(Number.isInteger(width) && width > 0 && Number.isInteger(height) && height > 0 &&
       luminance.length === width * height && coarse.length === width * height &&
@@ -568,10 +670,10 @@ export function buildStfInverseNoiseCFromLuminanceAtTargetPixels(
     throw new Error("STF fixed 4MP inverse noise C luminance input is invalid.");
   }
   const normalizedC = width * height <= targetPixels
-    ? buildStfNoiseCFromPreparedLuminance(luminance, coarse, width, height, coarseP50, subjectArea)
+    ? buildStfNoiseCFromPreparedLuminance(luminance, coarse, width, height, coarseP50, subjectArea, true, onRawNoiseC)
     : (() => {
       const trial = downsampleStfNoiseCInputs(luminance, 1, coarse, width, height, targetPixels);
-      const reduced = buildStfNoiseCFromPreparedLuminance(trial.luminance, trial.coarse, trial.width, trial.height, coarseP50, subjectArea);
+      const reduced = buildStfNoiseCFromPreparedLuminance(trial.luminance, trial.coarse, trial.width, trial.height, coarseP50, subjectArea, true, onRawNoiseC);
       return upsampleStfNoiseCUnitMask(reduced, trial.width, trial.height, width, height, output);
     })();
   // The input luminance is no longer needed once the structure tensor or its

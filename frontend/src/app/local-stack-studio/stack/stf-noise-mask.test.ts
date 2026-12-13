@@ -3,6 +3,11 @@ import {
   buildStfSpatialCoherenceFromLuminance,
   buildStfNoiseMaskB,
   buildStfNoiseMaskC,
+  buildStfNoiseCFromSpatialCoherence,
+  buildStfRawNoiseCFromReducedLuminance,
+  buildStfInverseNoiseCFromRawAt4MP,
+  downsampleStfNoiseCCoarseOnly,
+  STF_NOISE_C_ALGORITHM_VERSION,
   applyStfNoiseMaskSubjectAreaLinearInPlace,
   invertStfNoiseMaskInPlace,
   downsampleStfNoiseCInputs,
@@ -15,6 +20,7 @@ import {
   buildStfInverseNoiseCFromCachedCoarseAtTargetPixels,
   upsampleStfNoiseCUnitMask,
 } from "./stf-noise-mask";
+import { applyStfFixedAutoGaussianInPlace, STF_NOISE_C_GAUSSIAN_SIZE } from "./stf-gate-gaussian";
 
 describe("STF noise masks", () => {
   test("Phase 5 reuses an independent percentile workspace without changing Subject area mapping", () => {
@@ -31,7 +37,7 @@ describe("STF noise masks", () => {
     expect(() => applyStfNoiseMaskSubjectAreaLinearInPlace(values, 0.3, values)).toThrow();
   });
 
-  test("noise C with at most 4MP preserves the original full-size formula for small images", () => {
+  test("noise C at <=4MP exactly matches Gaussian15 before original edge support", () => {
     const width = 17, height = 13;
     const luminance = Float32Array.from({ length: width * height }, (_, i) =>
       ((i * 13 + Math.floor(i / width) * 5) % 67) / 67);
@@ -39,6 +45,7 @@ describe("STF noise masks", () => {
       ((i * 17 + 3) % 31) / 31);
     const spatial = buildStfSpatialCoherenceFromLuminance(luminance, width, height);
     let expected = buildStfNoiseMaskB(spatial);
+    applyStfFixedAutoGaussianInPlace(expected, width, height, STF_NOISE_C_GAUSSIAN_SIZE);
     expected = buildStfNoiseMaskC(expected, coarse, spatial, width, height, 0.4, expected);
     applyStfNoiseMaskSubjectAreaLinearInPlace(expected, 0.3);
     invertStfNoiseMaskInPlace(expected);
@@ -51,6 +58,43 @@ describe("STF noise masks", () => {
     expect(Array.from(reused)).toEqual(Array.from(expected));
     expect(() => buildStfInverseNoiseCFromLuminanceAt4MP(
       luminance, coarse, width, height, 0.4, 0.3, coarse)).toThrow();
+  });
+
+  test("raw Noise C cached before remapping reproduces fresh inverse for all Subject areas", () => {
+    const width = 35, height = 27, pixels = width * height, targetPixels = 193;
+    const luma = Float32Array.from({ length: pixels }, (_, i) => Math.fround((i * 43 % 101) / 120));
+    const coarse = Float32Array.from({ length: pixels }, (_, i) => Math.fround((i * 17 % 89) / 90));
+    const reduced = downsampleStfNoiseCInputs(luma, 1, coarse, width, height, targetPixels);
+    const onlyCoarse = downsampleStfNoiseCCoarseOnly(coarse, width, height, targetPixels);
+    expect(Array.from(onlyCoarse.coarse)).toEqual(Array.from(reduced.coarse));
+    const raw = buildStfRawNoiseCFromReducedLuminance(reduced.luminance, reduced.coarse,
+      reduced.width, reduced.height, 0.25);
+    const retained = raw.slice();
+    for (const subject of [0.1, 0.3, 0.7, 0.9]) {
+      const expected = buildStfInverseNoiseCFromLuminanceAtTargetPixels(
+        luma, coarse, width, height, 0.25, subject, targetPixels);
+      const result = buildStfInverseNoiseCFromRawAt4MP(
+        raw, reduced.width, reduced.height, width, height, subject);
+      expect(Array.from(result)).toEqual(Array.from(expected));
+    }
+    expect(Array.from(raw)).toEqual(Array.from(retained));
+    expect(() => buildStfInverseNoiseCFromRawAt4MP(raw, reduced.width, reduced.height,
+      width, height, 0.3, raw)).toThrow();
+  });
+
+  test("fresh Denoise exposes exact raw Noise C before Subject-area mapping without changing result", () => {
+    const w = 27, h = 23, n = w * h, targetPixels = 104;
+    const luma = Float32Array.from({ length: n }, (_, i) => Math.fround((i * 31 % 73) / 79));
+    const coarse = Float32Array.from({ length: n }, (_, i) => Math.fround((i * 53 % 83) / 95));
+    let raw: Float32Array | null = null;
+    let rw = 0, rh = 0, calls = 0;
+    const actual = buildStfInverseNoiseCFromLuminanceAtTargetPixels(
+      luma, coarse, w, h, 0.25, 0.3, targetPixels, undefined, (v, x, y) => {
+        raw = v.slice(); rw = x; rh = y; calls++;
+      });
+    expect(calls).toBe(1);
+    const cached = buildStfInverseNoiseCFromRawAt4MP(raw!, rw, rh, w, h, 0.3);
+    expect(Array.from(cached)).toEqual(Array.from(actual));
   });
 
   test("fixed 4MP implementation resamples and enlarges when its pixel budget is exceeded", () => {
@@ -111,11 +155,55 @@ describe("STF noise masks", () => {
     }
     const spatial = buildStfSpatialCoherenceFromLinear(rgb, width, height);
     const expected = buildStfNoiseMaskB(spatial);
+    applyStfFixedAutoGaussianInPlace(expected, width, height, STF_NOISE_C_GAUSSIAN_SIZE);
     buildStfNoiseMaskC(expected, coarse, spatial, width, height, 0.2, expected);
     const raw = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3, false);
     const adjusted = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.2, 0.3, true);
     expect(Array.from(raw)).toEqual(Array.from(expected));
     expect(Array.from(raw)).not.toEqual(Array.from(adjusted));
+  });
+
+  test("common Noise C Gaussian stage smooths Noise B, not the edge-support coherence", () => {
+    expect(STF_NOISE_C_ALGORITHM_VERSION).toBe("noise-c-gaussian15-fixed-auto1p5-before-support-v1");
+    expect(STF_NOISE_C_GAUSSIAN_SIZE).toBe(15);
+    const width = 21, height = 17, pixels = width * height;
+    const spatial = Float32Array.from({ length: pixels }, (_, i) =>
+      Math.fround(((i * 79 + Math.floor(i / width) * 31) % 97) / 96));
+    const coarse = Float32Array.from({ length: pixels }, (_, i) =>
+      Math.fround(0.05 + ((i * 17) % 83) / 125));
+    const before = spatial.slice(), coarseBefore = coarse.slice();
+    const independentB = buildStfNoiseMaskB(spatial);
+    applyStfFixedAutoGaussianInPlace(independentB, width, height, 15);
+    const expected = buildStfNoiseMaskC(independentB, coarse, spatial, width, height, 0.35, independentB);
+    const actual = buildStfNoiseCFromSpatialCoherence(spatial, coarse, width, height, 0.35);
+    expect(actual).toEqual(expected);
+    expect(spatial).toEqual(before);
+    expect(coarse).toEqual(coarseBefore);
+    const unsmoothedB = buildStfNoiseMaskB(spatial);
+    const unsmoothedC = buildStfNoiseMaskC(unsmoothedB, coarse, spatial, width, height, 0.35, unsmoothedB);
+    expect(actual).not.toEqual(unsmoothedC);
+    expect(() => buildStfNoiseCFromSpatialCoherence(spatial, spatial, width, height, 0.35)).toThrow();
+  });
+
+  test("raw Noise C uses Gaussian15 before Subject area and all RGB/luminance paths agree", () => {
+    const width = 23, height = 19, count = width * height;
+    const luma = Float32Array.from({ length: count }, (_, i) =>
+      Math.fround(0.1 + ((i * 53 + Math.floor(i / width) * 7) % 101) / 200));
+    const rgb = new Float32Array(count * 3);
+    const coarse = Float32Array.from({ length: count }, (_, i) =>
+      Math.fround(0.04 + ((i * 41) % 83) / 150));
+    for (let i = 0; i < count; i++) rgb[3*i] = rgb[3*i+1] = rgb[3*i+2] = luma[i];
+    const rawRgb = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.3, 0.3, false);
+    const spatial = buildStfSpatialCoherenceFromLuminance(luma, width, height);
+    const expected = buildStfNoiseCFromSpatialCoherence(spatial, coarse, width, height, 0.3);
+    expect(rawRgb).toEqual(expected);
+    // Changing Subject area cannot change raw C, only its percentile remap.
+    const rawOtherSubject = buildStfNoiseCFromLinearAt4MP(rgb, coarse, width, height, 0.3, 0.9, false);
+    expect(rawOtherSubject).toEqual(rawRgb);
+    const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(luma, coarse, width, height, 0.3, 0.3);
+    const normalized = applyStfNoiseMaskSubjectAreaLinearInPlace(rawRgb.slice(), 0.3);
+    invertStfNoiseMaskInPlace(normalized);
+    expect(denoise).toEqual(normalized);
   });
 
   test("noise C bilinear mask enlargement respects pixel centers and preserves constants", () => {

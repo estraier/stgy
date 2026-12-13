@@ -1,6 +1,6 @@
 import {
   StfWeightedLuminanceCache, STF_WEIGHTED_LUMINANCE_CACHE_MAX_BYTES,
-  buildStfWeightedLuminanceCacheKey,
+  buildStfWeightedLuminanceCacheKey, buildStfRawNoiseCCacheKey,
 } from "./stf-weighted-luminance-cache";
 import {
   buildStfInverseNoiseCFromCachedCoarseAtTargetPixels,
@@ -47,6 +47,22 @@ describe("STF Subject-area reduced luminance cache", () => {
     cache.clear();
     expect(cache.get("A", 3, 3)).toBeNull();
     expect(STF_WEIGHTED_LUMINANCE_CACHE_MAX_BYTES).toBe(32 * 1024 * 1024);
+  });
+
+  test("raw Noise C replaces reduced luminance without doubling the 32 MiB budget", () => {
+    const cache = new StfWeightedLuminanceCache(32);
+    const key = buildStfRawNoiseCCacheKey("aligned", [0.2, 0.8]);
+    expect(key).not.toBe(buildStfRawNoiseCCacheKey("aligned", [0.8, 0.2]));
+    const entry = (v: number) => ({ width: 2, height: 2, reducedWidth: 2, reducedHeight: 2,
+      rawNoiseC: new Float32Array(4).fill(v) });
+    expect(cache.retain(key, entry(0.1))).toBe(true);
+    expect(cache.get(key, 2, 2)?.rawNoiseC?.[0]).toBeCloseTo(0.1, 6);
+    expect(cache.retain(key, entry(0.2))).toBe(true);
+    expect(cache.get(key, 2, 2)?.rawNoiseC?.[0]).toBeCloseTo(0.2, 6);
+    expect(cache.retain("other", entry(0.3))).toBe(true);
+    expect(cache.retain("third", entry(0.4))).toBe(true);
+    expect(cache.get(key, 2, 2)).toBeNull();
+    expect(cache.retain("bad", { ...entry(0), luminance: new Float32Array(4) })).toBe(false);
   });
 
   test("reused 4MP luminance computes bit-identical noise C for multiple Subject areas", () => {

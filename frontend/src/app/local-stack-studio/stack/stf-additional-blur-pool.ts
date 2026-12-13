@@ -5,6 +5,7 @@ import {
   type StfAdditionalBlurExpandGateRequest,
 } from "./stf-additional-blur-client";
 import type { LinearMergeStripeJob } from "./linear-merge-pool";
+import type { StfGateGaussianStrength } from "./stf-gate-gaussian";
 import type { StfBlurJobTiming } from "./stf-performance-metrics";
 import {
   STF_ADDITIONAL_BLUR_MAX_WORKERS, type StfPerImageChannelFloors,
@@ -168,12 +169,17 @@ export class StfAdditionalBlurWorkerPool {
     onComplete: (job: LinearMergeStripeJob, samples: Float32Array, completed: number, total: number) => void | Promise<void>) {
     return this.runJobs(jobs, (client, job) => client.sampleBrightnessStripe(job, grid), onComplete);
   }
-  volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
-    cocWeights: Float32Array, volumePerMP = 256) {
-    return this.clients[0].volumeClose(values, width, height, captureDelta, cocWeights, volumePerMP);
+  gaussianGate(values: Float32Array, width: number, height: number,
+    gaussianStrength: StfGateGaussianStrength) {
+    return this.clients[0].gaussianGate(values, width, height, gaussianStrength);
   }
-  applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array) {
-    return this.clients[0].applyVolumeDelta(values, width, height, delta);
+  volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
+    cocWeights: Float32Array, volumePerMP = 256, gaussianStrength: StfGateGaussianStrength = "off") {
+    return this.clients[0].volumeClose(values, width, height, captureDelta, cocWeights, volumePerMP, gaussianStrength);
+  }
+  applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array,
+    gaussianStrength: StfGateGaussianStrength = "off") {
+    return this.clients[0].applyVolumeDelta(values, width, height, delta, gaussianStrength);
   }
   graphCut(values: Float32Array, width: number, height: number, subjectArea: number) {
     return this.clients[0].graphCut(values, width, height, subjectArea);

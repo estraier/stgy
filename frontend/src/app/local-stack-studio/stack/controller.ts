@@ -30,7 +30,7 @@ import {
 import { cleanupLssTemporaryCacheOnNewSession, deleteLssSession } from "./cache-cleanup";
 import { persistStfAnalysisMap, restoreStfAnalysisMap } from "./stf-analysis-cache";
 import { StfGateEvidenceCache, STF_GATE_EVIDENCE_MAX_BYTES } from "./stf-gate-evidence-cache";
-import { StfWeightedLuminanceCache, buildStfWeightedLuminanceCacheKey } from "./stf-weighted-luminance-cache";
+import { StfWeightedLuminanceCache, buildStfRawNoiseCCacheKey } from "./stf-weighted-luminance-cache";
 import { StfGraphCutMaskCache } from "./stf-graph-cut-mask-cache";
 import { persistStfVolumeDelta, restoreStfVolumeDelta } from "./stf-volume-delta-cache";
 import {
@@ -105,7 +105,7 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, stfGapGuardVolumePerMP, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_POSTPROCESS_GAP_GUARD_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
+import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, stfGapGuardVolumePerMP, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_POSTPROCESS_GAP_GUARD_VALUES, STF_POSTPROCESS_GAUSSIAN_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
 import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe,
   resolveStfRestoreFeatherRadius } from "./stf-restore-blend";
 import { featherStfRestoreGateOptimized } from "./stf-restore-feather-wasm";
@@ -245,6 +245,8 @@ const stfPostprocessTuneChevron = getElement("stf-postprocess-tune-chevron");
 const stfPostprocessTuningRow = getElement("stf-postprocess-tuning-row");
 let stfPostprocessTuneExpanded = false;
 const stfSubjectArea = getElement("stf-subject-area");
+const stfPostprocessGaussianOption = getElement("stf-postprocess-gaussian-option");
+const stfPostprocessGaussian = getElement("stf-postprocess-gaussian");
 const stfPostprocessGapGuardOption = getElement("stf-postprocess-gap-guard-option");
 const stfPostprocessGapGuard = getElement("stf-postprocess-gap-guard");
 const stfPostprocessAreaGuardOption = getElement("stf-postprocess-area-guard-option");
@@ -645,6 +647,7 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
     } else if (stfPostprocessMode.value !== "none" && !stfPostprocessMode.value.startsWith("exp-")) {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
+      settings.push({ label: "Gaussian", value: stfPostprocessGaussian.selectedOptions[0]?.textContent || stfPostprocessGaussian.value });
       settings.push({ label: "Gap guard", value: stfPostprocessGapGuard.selectedOptions[0]?.textContent || stfPostprocessGapGuard.value });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
       settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
@@ -1191,11 +1194,12 @@ function updateStfPostprocessOptionsVisibility() {
   stfPostprocessTuneChevron.classList.toggle("rotate-180", tuningVisible);
   stfPostprocessTuningRow.classList.toggle("hidden", !tuningVisible);
 
-  for (const element of [stfPostprocessGapGuardOption, stfPostprocessAreaGuardOption, stfPostprocessSigmoidOption]) {
+  for (const element of [stfPostprocessGaussianOption, stfPostprocessGapGuardOption, stfPostprocessAreaGuardOption, stfPostprocessSigmoidOption]) {
     const visible = tuningVisible;
     element.classList.toggle("hidden", !visible);
     element.classList.toggle("flex", visible);
   }
+  stfPostprocessGaussian.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessGapGuard.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessAreaGuard.disabled = processingActive || !shapingActive || !tuningVisible;
   stfPostprocessSigmoid.disabled = processingActive || !shapingActive || !tuningVisible;
@@ -1272,6 +1276,7 @@ function selectedStfPostprocessPlan() {
   const subjectArea = Number(stfSubjectArea.value);
   const areaGuard = stfPostprocessAreaGuard.value;
   const gapGuard = stfPostprocessGapGuard.value;
+  const gaussian = stfPostprocessGaussian.value;
   const sigmoid = Number(stfPostprocessSigmoid.value);
   return buildStfPostprocessPlan({
     mode,
@@ -1280,6 +1285,7 @@ function selectedStfPostprocessPlan() {
       ? subjectArea : DEFAULT_STF_POSTPROCESS_OPTIONS.subjectArea,
     areaGuard: STF_POSTPROCESS_AREA_GUARD_VALUES.includes(areaGuard) ? areaGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.areaGuard,
     gapGuard: STF_POSTPROCESS_GAP_GUARD_VALUES.includes(gapGuard) ? gapGuard : DEFAULT_STF_POSTPROCESS_OPTIONS.gapGuard,
+    gaussian: STF_POSTPROCESS_GAUSSIAN_VALUES.includes(gaussian) ? gaussian : DEFAULT_STF_POSTPROCESS_OPTIONS.gaussian,
     sigmoid: STF_POSTPROCESS_SIGMOID_VALUES.includes(sigmoid) ? sigmoid : DEFAULT_STF_POSTPROCESS_OPTIONS.sigmoid,
   });
 }
@@ -1317,6 +1323,7 @@ listen(stfPostprocessTune, "click", () => {
   stfPostprocessTuneExpanded = !stfPostprocessTuneExpanded;
   updateStfPostprocessOptionsVisibility();
 });
+listen(stfPostprocessGaussian, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessGapGuard, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessAreaGuard, "change", updateStfPostprocessOptionsVisibility);
 listen(stfPostprocessSigmoid, "change", updateStfPostprocessOptionsVisibility);
@@ -4371,7 +4378,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gap-guard-20261213-v1";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gaussian-phase4-raw-noise-c-worker-scratch-v1-20261214";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4503,7 +4510,7 @@ async function renderStfNoiseDiagnostic(
   });
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp-${variant === "denoise" ? "p-subject-midpoint-v3" : "v1"}:${variant === "denoise" ? subjectArea : "raw"}:${sourceWeightsKey}`;
+  const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp:${noise.STF_NOISE_C_ALGORITHM_VERSION}:${variant === "denoise" ? `p-subject-midpoint-v3:${subjectArea}` : "raw"}:${sourceWeightsKey}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4733,7 +4740,7 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
   const diagnosticKey = needsDenoise
-    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-p-subject-midpoint-v3:${subjectArea}:${sourceWeightsKey}`
+    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-p-subject-midpoint-v3:${noise.STF_NOISE_C_ALGORITHM_VERSION}:${subjectArea}:${sourceWeightsKey}`
     : `${normalKey}:exp-raw-ratio-preclose-v4`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
@@ -4900,7 +4907,7 @@ async function getOrBuildStfBaseConfidence(
   const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
   const diagnosticKey = base.buildStfBaseConfidenceCacheKey(normalKey, subjectArea, mergePlan.weights);
   const evidenceKey = base.buildStfGateEvidenceCacheKey(normalKey);
-  const luminanceKey = buildStfWeightedLuminanceCacheKey(normalKey, mergePlan.weights);
+  const rawNoiseKey = buildStfRawNoiseCCacheKey(normalKey, mergePlan.weights);
   const reusableEvidence = stfGateEvidenceCache.get(evidenceKey, width, height);
   // Never pin a different alignment/session's large evidence while a new
   // full Sobel/CoC analysis may allocate its working buffers.
@@ -4948,15 +4955,14 @@ async function getOrBuildStfBaseConfidence(
   };
   try {
     if (reusable) {
-      // Subject area is not part of the reduced luminance identity. Only
-      // when real-frame weights change must the full-resolution weighted
-      // luminance be sampled again. Keep its exact pixel-center reduction,
-      // not a second resampling of an already reduced image.
-      const luminanceStartedAt = performance.now();
-      let reduced = stfWeightedLuminanceCache.get(luminanceKey, width, height);
+      // The raw Noise C identity excludes Subject area. Once cached, changing
+      // Subject area only remaps/upsamples/inverts a reduced 4MP map, without
+      // another coherence tensor, Gaussian15 or edge-support computation.
+      const rawStartedAt = performance.now();
+      let reduced = stfWeightedLuminanceCache.get(rawNoiseKey, width, height);
       let output: Float32Array | undefined;
-      if (reduced) {
-        mark("weighted luminance [4MP RAM hit]", luminanceStartedAt);
+      if (reduced?.rawNoiseC) {
+        mark("raw Noise C [4MP RAM hit]", rawStartedAt);
       } else {
         const luminance = new Float32Array(width * height);
         const readerPool = await getPool();
@@ -4968,24 +4974,27 @@ async function getOrBuildStfBaseConfidence(
           luminance.set(stripe, job.y * width);
           setProgress(`${modeName} sampling newly weighted luminance ${completed}/${total}...`);
         });
-        mark("weighted luminance [evidence hit]", luminanceStartedAt);
+        mark("weighted luminance [evidence hit]", rawStartedAt);
         const smaller = width * height > noise.STF_NOISE_C_FIXED_TARGET_PIXELS
           ? noise.downsampleStfNoiseCLuminanceOnly(
               luminance, width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS)
-          : { luminance: luminance.slice(), width, height };
+          : { luminance, width, height };
+        const rawNoiseC = noise.buildStfRawNoiseCFromReducedLuminance(
+          smaller.luminance, reusable.coarseForNoiseC,
+          smaller.width, smaller.height, reusable.coarseP50);
         reduced = { width, height, reducedWidth: smaller.width,
-          reducedHeight: smaller.height, luminance: smaller.luminance };
-        stfWeightedLuminanceCache.retain(luminanceKey, reduced);
-        // The full-resolution samples are dead and may be overwritten by
-        // the final expanded denoise result, as in the old code path.
+          reducedHeight: smaller.height, rawNoiseC };
+        stfWeightedLuminanceCache.retain(rawNoiseKey, reduced);
+        // The full-size luminance may be overwritten by the result. It is no
+        // longer held by the subject-independent cache.
         output = luminance;
+        mark("raw Noise C [4MP generated]", rawStartedAt);
       }
       const denoiseStartedAt = performance.now();
-      const denoise = noise.buildStfInverseNoiseCFromReducedLuminanceAt4MP(
-        reduced.luminance, reusable.coarseForNoiseC,
-        reduced.reducedWidth, reduced.reducedHeight,
-        width, height, reusable.coarseP50, subjectArea, output);
-      mark("4MP denoise [evidence hit]", denoiseStartedAt);
+      const denoise = noise.buildStfInverseNoiseCFromRawAt4MP(
+        reduced.rawNoiseC!, reduced.reducedWidth, reduced.reducedHeight,
+        width, height, subjectArea, output);
+      mark("4MP denoise [raw Noise C cache]", denoiseStartedAt);
       const modulationStartedAt = performance.now();
       for (let i = 0; i < denoise.length; i++) {
         denoise[i] = Math.fround(reusable.rawOverCoC[i] * denoise[i]);
@@ -5071,14 +5080,15 @@ async function getOrBuildStfBaseConfidence(
       ? algorithm.deriveStfMedianSharpnessC(sharpnessSamples) : 0;
     const reducedInputs = !canRetainEvidence ? null
       : width * height <= noise.STF_NOISE_C_FIXED_TARGET_PIXELS
-        ? { luminance: luminance.slice(), coarse: coarseMap.slice(), width, height }
-        : noise.downsampleStfNoiseCInputs(luminance, 1, coarseMap,
+        ? { coarse: coarseMap.slice(), width, height }
+        : noise.downsampleStfNoiseCCoarseOnly(coarseMap,
             width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS);
     const reducedCoarse = reducedInputs?.coarse ?? null;
     if (canRetainEvidence) {
       mark("4MP Coarse evidence preparation [fresh]", evidenceRetentionStartedAt);
     }
     let rawOverCoC: Float32Array | null = null;
+    let rawNoiseC: Float32Array | null = null;
     // The helper generates denoise FIRST from original coarse sharpness,
     // before the raw log-ratio calculation overwrites coarseMap in place.
     score = base.buildStfBaseConfidenceFromEvidence({
@@ -5086,17 +5096,23 @@ async function getOrBuildStfBaseConfidence(
       coarseSamples: sharpnessSamples, width, height, subjectArea,
       ...(infoTrace ? { onTiming: (stage: string, durationMs: number) =>
         infoTrace.add(`STF P5 ${stage}`, durationMs, "Merge") } : {}),
-      ...(canRetainEvidence ? { onRawOverCoC: (values: Float32Array) => {
-        rawOverCoC = values.slice();
-      } } : {}),
+      ...(canRetainEvidence ? {
+        onRawNoiseC: (values: Float32Array, rw: number, rh: number) => {
+          if (!reducedInputs || rw !== reducedInputs.width || rh !== reducedInputs.height) {
+            throw new Error("STF raw Noise C retention grid does not match coarse evidence.");
+          }
+          rawNoiseC = values.slice();
+        },
+        onRawOverCoC: (values: Float32Array) => { rawOverCoC = values.slice(); },
+      } : {}),
     });
-    if (rawOverCoC && reducedCoarse && reducedInputs &&
+    if (rawOverCoC && rawNoiseC && reducedCoarse && reducedInputs &&
         stfGateEvidenceCache.retain(evidenceKey, {
           rawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
         })) {
-      stfWeightedLuminanceCache.retain(luminanceKey, {
+      stfWeightedLuminanceCache.retain(rawNoiseKey, {
         width, height, reducedWidth: reducedInputs.width,
-        reducedHeight: reducedInputs.height, luminance: reducedInputs.luminance,
+        reducedHeight: reducedInputs.height, rawNoiseC,
       });
       infoTrace?.performanceDetails?.push(
         `Retained STF gate evidence: ${((rawOverCoC.byteLength + reducedCoarse.byteLength) / 1048576).toFixed(1)} MiB (unnormalized raw/CoC + reduced coarse; subject to cache limit).`);
@@ -5205,7 +5221,10 @@ async function mergeStfWithPostprocess(
   // Only downstream Closing/shaping depends on Gap guard. Retain the costly
   // unchanged base confidence across Off/Weak/Medium/Strong selections.
   const volumePerMP = stfGapGuardVolumePerMP(plan.gapGuard ?? "medium");
-  const closingKey = `${gateKey}:gap-guard:${volumePerMP}`;
+  // Gaussian/USM changes the very input to Volume Closing, including the
+  // stored positive delta. Never reuse a delta or downstream graph-cut mask
+  // computed for another Gaussian setting or for the pre-Phase-3 algorithm.
+  const closingKey = `${gateKey}:gaussian-before-closing-usm75-v1:${plan.gaussian}:gap-guard:${volumePerMP}`;
   if (cache.volumeGuardKey !== closingKey) {
     cache.volumeGuardKey = closingKey;
     cache.closedConfidence = null;
@@ -5279,17 +5298,23 @@ async function mergeStfWithPostprocess(
     });
     return pool;
   };
-  // Manual Off closes the unchanged adopted base confidence. Cache the 2MP
+  // Manual Off closes a Gaussian/USM-smoothed copy of the adopted base. Cache the 2MP
   // Closing uplift by its analysis identity, retaining the unclosed buffer
   // for Manual Gamma edits.
   // Apply both new and restored deltas in the Worker (never on the UI thread).
+  const gaussianBeforeClosing = async (values: Float32Array): Promise<Float32Array> => {
+    if (plan.gaussian === "off") return values;
+    const p = await ensurePool();
+    setProgress(`STF Gaussian ${plan.gaussian} + Unsharp 75% before Volume Closing...`);
+    return p.gaussianGate(values, width, height, plan.gaussian);
+  };
   const closeUnmodifiedBaseConfidence = async (values: Float32Array): Promise<Float32Array> => {
     const closingStartedAt = performance.now();
-    if (volumePerMP === 0) return values;
+    if (volumePerMP === 0) return gaussianBeforeClosing(plan.gaussian === "off" ? values : values.slice());
     const cachedDelta = await restoreStfVolumeDelta(volumeDeltaIdentity);
     const p = await ensurePool();
     if (cachedDelta) {
-      const result = await p.applyVolumeDelta(values.slice(), width, height, cachedDelta);
+      const result = await p.applyVolumeDelta(values.slice(), width, height, cachedDelta, plan.gaussian);
       infoTrace?.add("STF P5 Volume Closing [delta hit]", performance.now() - closingStartedAt, "Merge");
       return result;
     }
@@ -5299,7 +5324,7 @@ async function mergeStfWithPostprocess(
     const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
       sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height);
-    const closed = await p.volumeClose(values.slice(), width, height, true, cocWeights, volumePerMP);
+    const closed = await p.volumeClose(values.slice(), width, height, true, cocWeights, volumePerMP, plan.gaussian);
     if (closed.delta) {
       void persistStfVolumeDelta(volumeDeltaIdentity, closed.delta);
     }
@@ -5314,6 +5339,9 @@ async function mergeStfWithPostprocess(
     if (manualMode === "dominant") {
       const dominantStartedAt = performance.now();
       activeRatio = await expandStfManualMaskInWorker(manualMask);
+      // Dominant intentionally bypasses Closing but still uses the selected
+      // Gaussian/USM shaping before Graph Cut and Sigmoid.
+      activeRatio = await gaussianBeforeClosing(activeRatio);
       infoTrace?.add("STF P5 Manual Dominant", performance.now() - dominantStartedAt, "Merge");
     } else if (manualMode === "off" && !activeRatio) {
       // A cache miss can still reuse the session-owned Volume Closing uplift.
@@ -5334,7 +5362,7 @@ async function mergeStfWithPostprocess(
         manualMode === "gamma3" ? 3 : manualMode === "gamma2" ? 2 : 1);
       infoTrace?.add("STF P5 Manual Gamma", performance.now() - gammaStartedAt, "Merge");
       if (volumePerMP === 0) {
-        activeRatio = adjusted;
+        activeRatio = await gaussianBeforeClosing(adjusted);
       } else {
         const p = await ensurePool();
         setProgress("STF applying Volume Closing to Manual gamma...");
@@ -5342,7 +5370,7 @@ async function mergeStfWithPostprocess(
         const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
           sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
           inputInfos, mergePlan, width, height);
-        activeRatio = (await p.volumeClose(adjusted, width, height, false, cocWeights, volumePerMP)).values;
+        activeRatio = (await p.volumeClose(adjusted, width, height, false, cocWeights, volumePerMP, plan.gaussian)).values;
         infoTrace?.add("STF P5 Volume Closing [Manual fresh]", performance.now() - manualClosingStartedAt, "Merge");
       }
     }
@@ -7613,6 +7641,7 @@ function setProcessing(processing) {
   stfPostprocessMode.disabled = processing;
   stfPostprocessTune.disabled = processing;
   stfSubjectArea.disabled = processing;
+  stfPostprocessGaussian.disabled = processing;
   stfPostprocessGapGuard.disabled = processing;
   stfPostprocessAreaGuard.disabled = processing;
   stfPostprocessSigmoid.disabled = processing;

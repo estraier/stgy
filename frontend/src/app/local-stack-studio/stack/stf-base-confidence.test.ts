@@ -9,7 +9,7 @@ import {
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import { buildStfRawOverCoC2Into } from "./stf-coc-rms";
-import { buildStfInverseNoiseCFromCachedCoarseAt4MP, buildStfInverseNoiseCFromLuminanceAt4MP } from "./stf-noise-mask";
+import { buildStfInverseNoiseCFromCachedCoarseAt4MP, buildStfInverseNoiseCFromLuminanceAt4MP, STF_NOISE_C_ALGORITHM_VERSION } from "./stf-noise-mask";
 
 function makeEvidence(width = 33, height = 23) {
   const pixels = width * height;
@@ -137,8 +137,23 @@ describe("STF adopted base confidence, before Manual/Volume Closing", () => {
     expect(Array.from(output)).toEqual(Array.from(quotient));
   });
 
+  test("base confidence raw Noise C callback is pre-Subject-area and output-neutral", () => {
+    const original = makeEvidence();
+    const reference = makeEvidence();
+    const captured: Float32Array[] = [];
+    const output = buildStfBaseConfidenceFromEvidence({ ...original,
+      onRawNoiseC: (raw: Float32Array) => { captured.push(raw.slice()); },
+    });
+    expect(captured).toHaveLength(1);
+    const identical = buildStfBaseConfidenceFromEvidence(reference);
+    expect(Array.from(output)).toEqual(Array.from(identical));
+  });
+
   test("cache identity distinguishes source weights, Subject area and analysis identity", () => {
     const key = buildStfBaseConfidenceCacheKey("session-analysis", 0.3, Float32Array.of(0.25, 0.75));
+    expect(key).toEqual(JSON.stringify(["stf-base-confidence-denoise-p-subject-midpoint-before-p3p97-v5",
+      STF_NOISE_C_ALGORITHM_VERSION, "session-analysis", 0.3, [0.25, 0.75]]));
+    expect(key.includes("gaussian15")).toBe(true);
     expect(key).toBe(buildStfBaseConfidenceCacheKey("session-analysis", 0.3, [0.25, 0.75]));
     expect(key).not.toBe(buildStfBaseConfidenceCacheKey("session-analysis", 0.35, [0.25, 0.75]));
     expect(key).not.toBe(buildStfBaseConfidenceCacheKey("session-analysis", 0.3, [0.75, 0.25]));

@@ -1,5 +1,6 @@
 /** STF production additional-blur Worker protocol. */
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gap-guard-v42-20261213";
+import type { StfGateGaussianStrength } from "../../stack/stf-gate-gaussian";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gaussian-worker-scratch-reuse-v44-20261214";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -31,11 +32,13 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "sample-coc-rms-baseline-stripe"; requestId: number;
       y: number; height: number; stride: number; offsetX: number; offsetY: number }
   | { type: "analyze-coc-rms-stripe"; requestId: number; y: number; height: number; tau: number }
+  | { type: "gate-gaussian"; requestId: number; width: number; height: number;
+      unitRatioBuffer: ArrayBuffer; gaussianStrength: StfGateGaussianStrength }
   | { type: "volume-close"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; captureDelta?: boolean; cocWeightsBuffer: ArrayBuffer;
-      volumePerMP: number }
+      volumePerMP: number; gaussianStrength?: StfGateGaussianStrength }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;
-      unitRatioBuffer: ArrayBuffer; deltaBuffer: ArrayBuffer }
+      unitRatioBuffer: ArrayBuffer; deltaBuffer: ArrayBuffer; gaussianStrength?: StfGateGaussianStrength }
   | { type: "graph-cut"; requestId: number; width: number; height: number; subjectArea: number; confidenceBuffer: ArrayBuffer }
   | { type: "expand-gate-stripe"; requestId: number; regionHeight: number; coreOffsetY: number; coreHeight: number;
       radius: number; gateBuffer: ArrayBuffer }
@@ -89,6 +92,10 @@ export type StfAdditionalBlurWorkerConfigureFloorsResponse = {
   type: "relative-floors-configured"; requestId: number;
   fineFloors: [number, number, number][]; coarseFloors: [number, number, number][];
 };
+export type StfAdditionalBlurWorkerGaussianResponse = {
+  type: "gate-gaussian-result"; requestId: number; protocolVersion: string;
+  unitRatioBuffer: ArrayBuffer;
+};
 export type StfAdditionalBlurWorkerVolumeClosingResponse = {
   type: "volume-close-result"; requestId: number; protocolVersion: string;
   unitRatioBuffer: ArrayBuffer; workingWidth: number; workingHeight: number; volumeThreshold: number;
@@ -121,6 +128,7 @@ export type StfAdditionalBlurWorkerResponse =
   | StfAdditionalBlurWorkerCoCRmsBaselineResponse
   | StfAdditionalBlurWorkerCoCRmsAnalyzeResponse
   | StfAdditionalBlurWorkerConfigureFloorsResponse
+  | StfAdditionalBlurWorkerGaussianResponse
   | StfAdditionalBlurWorkerVolumeClosingResponse
   | StfAdditionalBlurWorkerDeltaAppliedResponse
   | StfAdditionalBlurWorkerGraphCutResponse

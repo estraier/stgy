@@ -11,12 +11,14 @@ import {
   type StfAdditionalBlurWorkerCoCRmsBaselineResponse,
   type StfAdditionalBlurWorkerCoCRmsAnalyzeResponse,
   type StfAdditionalBlurWorkerGraphCutResponse,
+  type StfAdditionalBlurWorkerGaussianResponse,
   type StfAdditionalBlurWorkerVolumeClosingResponse,
   type StfAdditionalBlurWorkerDeltaAppliedResponse,
   type StfAdditionalBlurWorkerBlurStripeResponse,
   type StfAdditionalBlurWorkerExpandGateStripeResponse,
 } from "../workers/protocols/stf-additional-blur-protocol";
 import type { LinearMergeStripeJob } from "./linear-merge-pool";
+import type { StfGateGaussianStrength } from "./stf-gate-gaussian";
 import type { StfPerImageChannelFloors, StfSampleGrid } from "./stf-additional-blur";
 import type { StfRestoreSampleStripe } from "./stf-restore-sampling";
 
@@ -149,8 +151,19 @@ export class StfAdditionalBlurWorkerClient {
       type: "configure-relative-floors", fineFloors, coarseFloors,
     }, []).then((r) => ({ fineFloors: r.fineFloors, coarseFloors: r.coarseFloors }));
   }
+  gaussianGate(values: Float32Array, width: number, height: number,
+    gaussianStrength: StfGateGaussianStrength): Promise<Float32Array> {
+    const unitRatioBuffer = values.buffer as ArrayBuffer;
+    return this.request("gate-gaussian-result", {
+      type: "gate-gaussian", width, height, unitRatioBuffer, gaussianStrength,
+    }, [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerGaussianResponse) => {
+      checkVersion(r.protocolVersion);
+      return new Float32Array(asBuffer(r.unitRatioBuffer, "Gaussian Gate"));
+    });
+  }
   volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
-    cocWeights: Float32Array, volumePerMP = 256): Promise<{
+    cocWeights: Float32Array, volumePerMP = 256,
+    gaussianStrength: StfGateGaussianStrength = "off"): Promise<{
     values: Float32Array; delta?: Float32Array;
     info: { workingWidth: number; workingHeight: number; volumeThreshold: number };
   }> {
@@ -159,7 +172,7 @@ export class StfAdditionalBlurWorkerClient {
     // reusable source buffer. The full-resolution Gate is transferred.
     const cocWeightsBuffer = cocWeights.buffer as ArrayBuffer;
     return this.request("volume-close-result", {
-      type: "volume-close", width, height, unitRatioBuffer, captureDelta, cocWeightsBuffer, volumePerMP,
+      type: "volume-close", width, height, unitRatioBuffer, captureDelta, cocWeightsBuffer, volumePerMP, gaussianStrength,
     }, [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerVolumeClosingResponse) => {
       checkVersion(r.protocolVersion);
       if (captureDelta && !r.deltaBuffer) throw new Error("STF Volume Closing Worker did not return delta.");
@@ -168,11 +181,12 @@ export class StfAdditionalBlurWorkerClient {
         info: { workingWidth: r.workingWidth, workingHeight: r.workingHeight, volumeThreshold: r.volumeThreshold } };
     });
   }
-  applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array): Promise<Float32Array> {
+  applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array,
+    gaussianStrength: StfGateGaussianStrength = "off"): Promise<Float32Array> {
     const unitRatioBuffer = values.buffer as ArrayBuffer;
     const deltaBuffer = delta.buffer as ArrayBuffer;
     return this.request("volume-delta-applied-result", {
-      type: "volume-apply-delta", width, height, unitRatioBuffer, deltaBuffer,
+      type: "volume-apply-delta", width, height, unitRatioBuffer, deltaBuffer, gaussianStrength,
     // Keep the small delta buffer intact for another concurrent Process;
     // postMessage clones it while only the full-resolution working copy transfers.
     }, [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerDeltaAppliedResponse) => {

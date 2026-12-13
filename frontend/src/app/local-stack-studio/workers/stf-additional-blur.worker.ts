@@ -24,6 +24,7 @@ import {
   resolveStfVolumeWorkingDimensions,
 } from "../stack/stf-volume-closing";
 import { buildStfGraphCutMask } from "../stack/stf-graph-cut";
+import { applyStfGateGaussianUnsharpInPlace, resolveStfGateGaussianScratchLength } from "../stack/stf-gate-gaussian";
 import {
   STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
   type StfAdditionalBlurWorkerRequest, type StfAdditionalBlurWorkerResponse,
@@ -53,6 +54,19 @@ let fineBrightnessLuts: StfFineBrightnessLut[] | null = null;
 let coarseChannelFloors: StfPerImageChannelFloors | null = null;
 let restoreReferenceIndex = -1;
 const guardedBlurWorkspace = createStfGuardedGaussianBlurWorkspace();
+// Only client[0] performs Gate Gaussian. The scratch is owned by this Worker,
+// reused across Gaussian-only, fresh Closing and cached-delta requests.
+// It is never transferred or shared with another Worker.
+let gateGaussianScratch: Float32Array | null = null;
+function smoothGateInWorker(values: Float32Array, width: number, height: number,
+  strength: Parameters<typeof applyStfGateGaussianUnsharpInPlace>[3]): void {
+  if (strength === "off") return;
+  const required = resolveStfGateGaussianScratchLength(width, height, strength);
+  if (!gateGaussianScratch || gateGaussianScratch.length < required) {
+    gateGaussianScratch = new Float32Array(required);
+  }
+  applyStfGateGaussianUnsharpInPlace(values, width, height, strength, gateGaussianScratch);
+}
 // Each Worker owns one WASM instance and reuses the per-frame LUTs across stripes.
 // If unsupported, use the same LUT normalization in the JavaScript fallback.
 let fineWasmPromise: Promise<StfFineSobelWasm | null> | null = null;
@@ -67,6 +81,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
   try {
     if (message.type === "init") {
       reader?.close();
+      gateGaussianScratch = null; // reset on image/session geometry change
       reader = await WorkerCanonicalReader.open({
         sessionId: message.sessionId, alignmentPlan: message.alignmentPlan,
         matrices: message.matrices, cacheBytes: message.cacheBytes,
@@ -206,6 +221,19 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         scoreBuffer: score.buffer as ArrayBuffer }, [score.buffer as ArrayBuffer]);
       return;
     }
+    if (message.type === "gate-gaussian") {
+      ensureInitialized();
+      const { width, height, gaussianStrength } = message;
+      if (width !== reader!.width || height !== reader!.height ||
+          message.unitRatioBuffer.byteLength !== width * height * 4) {
+        throw new Error("STF Gaussian Gate Worker geometry is invalid.");
+      }
+      const values = new Float32Array(message.unitRatioBuffer);
+      smoothGateInWorker(values, width, height, gaussianStrength);
+      post({ type: "gate-gaussian-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,
+        unitRatioBuffer: values.buffer as ArrayBuffer }, [values.buffer as ArrayBuffer]);
+      return;
+    }
     if (message.type === "volume-close") {
       ensureInitialized();
       const { width, height } = message;
@@ -220,6 +248,11 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         throw new Error("STF Volume Closing Gap guard threshold is invalid.");
       }
       const values = new Float32Array(message.unitRatioBuffer);
+      // Smooth/USM the original full-resolution Gate BEFORE the 2MP Closing.
+      // The returned positive delta is relative to this smoothed input.
+      if ((message.gaussianStrength ?? "off") !== "off") {
+        smoothGateInWorker(values, width, height, message.gaussianStrength!);
+      }
       const cocWeights = new Float32Array(message.cocWeightsBuffer);
       const { delta, ...info } = interpolateStfVolumeUnitRatioInPlace(values, width, height,
         undefined, message.volumePerMP, Boolean(message.captureDelta), cocWeights);
@@ -240,6 +273,10 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
         throw new Error("STF Volume Closing cached delta Worker geometry is invalid.");
       }
       const values = new Float32Array(message.unitRatioBuffer);
+      // Cached Closing uplift is defined in the post-Gaussian domain.
+      if ((message.gaussianStrength ?? "off") !== "off") {
+        smoothGateInWorker(values, width, height, message.gaussianStrength!);
+      }
       const delta = new Float32Array(message.deltaBuffer);
       applyStfVolumeDeltaInPlace(values, width, height, delta, workingWidth, workingHeight);
       post({ type: "volume-delta-applied-result", requestId, protocolVersion: STF_ADDITIONAL_BLUR_PROTOCOL_VERSION,

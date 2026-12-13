@@ -28,6 +28,7 @@ function sourceOf(name: string): string {
 function createHarness(options: {
   manualMode?: "off" | "gamma" | "dominant";
   gapGuard?: "off" | "weak" | "medium" | "strong";
+  gaussian?: "off" | "weak" | "medium" | "strong";
   restoreGateOnly?: boolean;
   graphCut?: boolean;
   sigmoid?: number;
@@ -46,6 +47,7 @@ function createHarness(options: {
     experimentMode: null,
     manualGateProcessMode: options.manualMode ?? "off",
     gapGuard: options.gapGuard ?? "medium",
+    gaussian: options.gaussian ?? "medium",
     subjectArea: 0.3,
     effectiveSubjectArea: options.graphCut || options.sigmoid ? 0.3 : null,
     areaExponent: options.graphCut ? 0.85 : null,
@@ -62,8 +64,15 @@ function createHarness(options: {
   };
   const jobs = [{ index: 0, y: 0, height: 2 }];
   const worker = {
+    gaussianGate: async (values: Float32Array, width: number, height: number, strength: string) => {
+      expect([width, height]).toEqual([2, 2]);
+      expect(strength).toBe(inputPlan.gaussian);
+      events.push("gaussian-only");
+      return values;
+    },
     volumeClose: async (values: Float32Array, width: number, height: number, includeDelta: boolean,
-      weights: Float32Array, volumePerMP: number) => {
+      weights: Float32Array, volumePerMP: number, strength: string) => {
+      expect(strength).toBe(inputPlan.gaussian); // Worker fuses Gaussian before Closing.
       expect(weights).toBe(cocVolumeWeights);
       expect(volumePerMP).toBe(inputPlan.gapGuard === "weak" ? 128 : inputPlan.gapGuard === "strong" ? 512 : 256);
       events.push(includeDelta ? "volume-close-unedited" : "volume-close-manual");
@@ -283,9 +292,51 @@ test("Manual Gamma with Gap guard Off bypasses Volume Closing", async () => {
   const harness = createHarness({ manualMode: "gamma", gapGuard: "off" });
   await harness.run();
   expect(harness.events).toEqual([
-    "shared-base-confidence", "manual-mask", "manual-gamma",
+    "shared-base-confidence", "manual-mask", "manual-gamma", "gaussian-only",
     "blur-gate-expansion", "preview", "terminate",
   ]);
+});
+
+test("Gate Gaussian selection invalidates only Closing and downstream Graph Cut, not adopted evidence", async () => {
+  const harness = createHarness({ graphCut: true });
+  const count = (s: string) => harness.events.filter((v) => v === s).length;
+  await harness.run(); // Medium
+  expect(count("volume-close-unedited")).toBe(1);
+  harness.inputPlan.gaussian = "weak";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(2);
+  expect(count("graph-cut")).toBe(2);
+  harness.inputPlan.gaussian = "strong";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(3);
+  expect(count("graph-cut")).toBe(3);
+  harness.inputPlan.gaussian = "off";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(4);
+  expect(count("graph-cut")).toBe(4);
+  harness.inputPlan.gaussian = "medium";
+  await harness.run();
+  expect(count("volume-close-unedited")).toBe(5);
+  // Gaussian identity is in both Closing delta and Graph Cut cache keys.
+  expect(count("graph-cut")).toBe(4);
+  expect(count("shared-base-confidence")).toBe(5);
+});
+
+test("Gap guard Off still applies Gaussian in Worker before Graph Cut", async () => {
+  const harness = createHarness({ gapGuard: "off", graphCut: true });
+  await harness.run();
+  expect(harness.events).toEqual([
+    "shared-base-confidence", "gaussian-only", "graph-cut", "graph-boost",
+    "blur-gate-expansion", "preview", "terminate",
+  ]);
+  expect(Array.from(harness.baseConfidence)).toEqual([0.12, 0.34, 0.56, 0.78].map(Math.fround));
+});
+
+test("Gaussian Off with Gap guard Off leaves adopted confidence unmodified", async () => {
+  const harness = createHarness({ gapGuard: "off", gaussian: "off" });
+  await harness.run();
+  expect(harness.events).not.toContain("gaussian-only");
+  expect(harness.events).not.toContain("volume-close-unedited");
 });
 
 test("Graph Cut and Sigmoid shape the shared base after Closing, never before it", async () => {
@@ -336,7 +387,7 @@ test("Manual Dominant does not demand Sobel, CoC or adopted confidence", async (
   const testRun = createHarness({ manualMode: "dominant" });
   await testRun.run();
   expect(testRun.events).toEqual([
-    "manual-mask", "dominant-manual-map", "blur-gate-expansion", "preview", "terminate",
+    "manual-mask", "dominant-manual-map", "gaussian-only", "blur-gate-expansion", "preview", "terminate",
   ]);
 });
 

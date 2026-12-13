@@ -423,6 +423,20 @@ export default function PageBody() {
                 </div>
                 <div id="stf-postprocess-tuning-row" className="hidden w-full basis-full">
                   <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-4">
+                    <label id="stf-postprocess-gaussian-option" className="hidden flex-col items-start gap-1.5">
+                      <span className="text-xs font-medium text-gray-500">Gaussian</span>
+                      <select
+                        id="stf-postprocess-gaussian"
+                        defaultValue="medium"
+                        title="Gate Gaussian (fixed-width Auto ×1.5) followed by 75% Unsharp, before Volume Closing."
+                        className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm"
+                      >
+                        <option value="off">Off</option>
+                        <option value="weak">Weak</option>
+                        <option value="medium">Medium</option>
+                        <option value="strong">Strong</option>
+                      </select>
+                    </label>
                     <label id="stf-postprocess-gap-guard-option" className="hidden flex-col items-start gap-1.5">
                       <span className="text-xs font-medium text-gray-500">Gap guard</span>
                       <select

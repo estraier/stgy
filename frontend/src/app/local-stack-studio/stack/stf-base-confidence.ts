@@ -9,7 +9,7 @@ import {
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import { buildStfRawOverCoC2Into } from "./stf-coc-rms";
-import { buildStfInverseNoiseCFromLuminanceAt4MP } from "./stf-noise-mask";
+import { buildStfInverseNoiseCFromLuminanceAt4MP, STF_NOISE_C_ALGORITHM_VERSION } from "./stf-noise-mask";
 
 /** An algorithm-versioned identity. In particular, the merged luminance used
  * by denoise depends on the real-frame source weights, whereas a normal Sobel
@@ -31,7 +31,7 @@ export function buildStfBaseConfidenceCacheKey(
     }
     weights.push(weight);
   }
-  return JSON.stringify(["stf-base-confidence-denoise-p-subject-midpoint-before-p3p97-v4", realAnalysisKey, subjectArea, weights]);
+  return JSON.stringify(["stf-base-confidence-denoise-p-subject-midpoint-before-p3p97-v5", STF_NOISE_C_ALGORITHM_VERSION, realAnalysisKey, subjectArea, weights]);
 }
 
 /** Weight-independent, versioned identity for costly 16MP/1MP Sobel and
@@ -63,6 +63,8 @@ export type StfBaseConfidenceEvidence = {
   /** Called with the unnormalized raw/CoC quotient before denoise and
    * P3-P97 mapping. The callback must copy it if it retains the values. */
   onRawOverCoC?: (values: Float32Array) => void;
+  /** Called BEFORE the subject-specific percentile mapping mutates raw Noise C. */
+  onRawNoiseC?: (values: Float32Array, width: number, height: number) => void;
   /** Optional wall-clock timing callback. Does not change the numerical path. */
   onTiming?: (stage: string, durationMs: number) => void;
 };
@@ -99,7 +101,7 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   // After the 4MP reduction, the original full-resolution luminance is dead.
   // Preserve the original arithmetic, but store the final denoise in its buffer.
   const denoise = buildStfInverseNoiseCFromLuminanceAt4MP(
-    luminance, coarse, width, height, coarseP50, subjectArea, luminance);
+    luminance, coarse, width, height, coarseP50, subjectArea, luminance, evidence.onRawNoiseC);
   evidence.onTiming?.("4MP denoise (noise C)", performance.now() - denoiseStartedAt);
   const ratioStartedAt = evidence.onTiming ? performance.now() : 0;
 

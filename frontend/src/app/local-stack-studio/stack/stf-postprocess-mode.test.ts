@@ -1,7 +1,7 @@
 import {
   buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, DEFAULT_STF_POSTPROCESS_OPTIONS,
   STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES,
-  STF_POSTPROCESS_GAP_GUARD_VALUES, stfGapGuardVolumePerMP,
+  STF_POSTPROCESS_GAP_GUARD_VALUES, STF_POSTPROCESS_GAUSSIAN_VALUES, stfGapGuardVolumePerMP,
   STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES, STF_MANUAL_GATE_MODES,
 } from "./stf-postprocess-mode";
 
@@ -14,6 +14,7 @@ describe("STF Postprocess production option specification", () => {
     ]);
     expect([...STF_POSTPROCESS_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
     expect([...STF_POSTPROCESS_GAP_GUARD_VALUES]).toEqual(["off", "weak", "medium", "strong"]);
+    expect([...STF_POSTPROCESS_GAUSSIAN_VALUES]).toEqual(["off", "weak", "medium", "strong"]);
     expect(STF_SUBJECT_AREA_VALUES).toHaveLength(17);
     expect(STF_SUBJECT_AREA_VALUES[0]).toBeCloseTo(0.1);
     expect(STF_SUBJECT_AREA_VALUES[16]).toBeCloseTo(0.9);
@@ -21,8 +22,21 @@ describe("STF Postprocess production option specification", () => {
     expect(STF_POSTPROCESS_SIGMOID_VALUES[0]).toBe(0);
     expect(STF_POSTPROCESS_SIGMOID_VALUES[20]).toBe(100);
     expect(DEFAULT_STF_POSTPROCESS_OPTIONS).toEqual({
-      mode: "none", subjectArea: 0.3, areaGuard: "medium", gapGuard: "medium", sigmoid: 75,
+      mode: "none", subjectArea: 0.3, areaGuard: "medium", gaussian: "medium", gapGuard: "medium", sigmoid: 75,
     });
+  });
+
+  test("Gaussian defaults to Medium and accepts only Off/Weak/Medium/Strong", () => {
+    const baseline = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "gate-blur", gaussian: undefined });
+    expect(baseline.gaussian).toBe("medium");
+    for (const gaussian of STF_POSTPROCESS_GAUSSIAN_VALUES) {
+      const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "gate-blur", gaussian });
+      expect(plan.gaussian).toBe(gaussian);
+      expect(plan.gapGuard).toBe("medium");
+      expect(plan.areaExponent).toBe(0.85);
+    }
+    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gaussian: "21" as never })).toThrow();
+    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gaussian: "invalid" as never })).toThrow();
   });
 
   test("Gap guard changes only the Volume Closing threshold", () => {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
 import { StfGateEvidenceCache } from "./stf-gate-evidence-cache";
-import { StfWeightedLuminanceCache, buildStfWeightedLuminanceCacheKey } from "./stf-weighted-luminance-cache";
+import { StfWeightedLuminanceCache, buildStfRawNoiseCCacheKey } from "./stf-weighted-luminance-cache";
 import { StfCocVolumeAccumulator, STF_COC_VOLUME_ALGORITHM_VERSION } from "./stf-coc-volume-contribution";
 import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
 
@@ -62,7 +62,9 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
     buildStfGateEvidenceCacheKey: (key: string) => JSON.stringify(["evidence-v1", key]),
     buildStfBaseConfidenceCacheKey: analysisKey,
     buildStfBaseConfidenceFromEvidence: (arg: { luminance: Float32Array;
-      onRawOverCoC?: (v: Float32Array) => void }) => {
+      onRawOverCoC?: (v: Float32Array) => void;
+      onRawNoiseC?: (v: Float32Array, w: number, h: number) => void }) => {
+      arg.onRawNoiseC?.(arg.luminance.slice(), 3, 2);
       const quotient = Float32Array.from(arg.luminance, () => 1.2);
       arg.onRawOverCoC?.(quotient);
       const result = Float32Array.from(quotient, (v, i) => Math.fround(v * (0.9 - arg.luminance[i] * 0.1)));
@@ -72,11 +74,15 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   };
   const fakeNoise = {
     STF_NOISE_C_FIXED_TARGET_PIXELS: 4_000_000,
-    buildStfInverseNoiseCFromReducedLuminanceAt4MP: (luma: Float32Array,
-      _coarse: Float32Array, _rw: number, _rh: number, w: number, h: number,
-      _p50: number, _subject: number, out?: Float32Array) => {
+    buildStfRawNoiseCFromReducedLuminance: (luma: Float32Array) => {
+      events.push("raw-noise-c-compute");
+      return luma.slice();
+    },
+    buildStfInverseNoiseCFromRawAt4MP: (raw: Float32Array,
+      _rw: number, _rh: number, w: number, h: number,
+      _subject: number, out?: Float32Array) => {
       const result = out ?? new Float32Array(w * h);
-      for (let i = 0; i < result.length; i++) result[i] = Math.fround(0.9 - luma[i] * 0.1);
+      for (let i = 0; i < result.length; i++) result[i] = Math.fround(0.9 - raw[i] * 0.1);
       return result;
     },
   };
@@ -116,7 +122,7 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
     stfCocVolumeCache: null,
     stfGateEvidenceCache: evidence,
     stfWeightedLuminanceCache: weightedLuminance,
-    buildStfWeightedLuminanceCacheKey,
+    buildStfRawNoiseCCacheKey,
     STF_GATE_EVIDENCE_MAX_BYTES: 128 * 1024 * 1024,
     resetStfGateCache: () => { context.stfGateCache = null; },
     retainStfAnalysisMap: (cache: { analysisMap: Float32Array | null }, value: Float32Array) => {
@@ -161,16 +167,16 @@ test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B
   expect(events).toEqual(["full-Sobel-CoC"]);
   weights = Float32Array.of(0.2, 0.8); // Radial/Frame change
   const b = await run();
-  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only"]);
+  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only", "raw-noise-c-compute"]);
   expect(Array.from(a)).not.toEqual(Array.from(b));
   weights = Float32Array.of(0.4, 0.6); // A again
   disk.clear(); // Simulate a failed/quota-limited IDB persist: RAM must suffice.
   const backToA = await run();
   expect(Array.from(backToA)).toEqual(Array.from(a));
-  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only"]);
+  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only", "raw-noise-c-compute"]);
   weights = Float32Array.of(0.2, 0.8);
   await run(0.4); // Subject area only: same real evidence
-  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only"]);
+  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only", "raw-noise-c-compute"]);
   alignmentKey = "aligned-B"; // Actual pixel/geometry change
   await run();
   expect(events[events.length - 1]).toBe("full-Sobel-CoC");
