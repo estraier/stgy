@@ -1,4 +1,4 @@
-/** User-facing summary of a completed Local Stack Studio operation. No debug data. */
+/** Summary of a completed operation; normally user-facing, with opt-in timing diagnostics. */
 export type StackInfoInput = {
   fileName: string;
   bytes: number;
@@ -93,7 +93,12 @@ export function formatStackInfoText(report: LocalStackStudioInfoReport): string 
     `  Reference image: ${report.referenceFileName ?? "Not applicable"}`,
   );
   for (const setting of report.settings) lines.push(`  ${setting.label}: ${setting.value}`);
-  lines.push("", `Total processing time: ${formatStackDuration(report.totalMs)}`, "Stages (wall time unless marked as overlapping Worker sums):");
+  lines.push("", `Total processing time: ${formatStackDuration(report.totalMs)}`,
+    report.performanceDetails?.length
+      ? "Stages (wall time unless marked as overlapping Worker sums):"
+      : report.timings.some((timing) => timing.includedIn)
+        ? "Stages (substeps are included in Merge):"
+        : "Stages:");
   for (const timing of report.timings) lines.push(`  ${timing.label}: ${formatStackDuration(timing.durationMs)}${timing.includedIn ? ` (included in ${timing.includedIn})` : ""}`);
   if (report.performanceDetails?.length) {
     lines.push("", "Performance details (Worker stripe sums overlap; do not add to wall time):");

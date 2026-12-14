@@ -117,6 +117,307 @@ export function buildStfFineAndCoC2FromGroupsInto(
   }
 }
 
+/** Aggregate Fine, Coarse and CoC2 from the same F-group stripe in one pixel pass.
+ *
+ * Keep the separate reference functions above and in stf-additional-blur.ts
+ * for diagnostics and independent equivalence tests.  In particular:
+ * - Fine's zero/invalid values short-circuit only Fine's logarithms;
+ * - Coarse's zero/invalid values short-circuit only Coarse's logarithms;
+ * - CoC2 still checks the signed per-group scores, including after Fine=0;
+ * - group sums, Math.log/exp, and final Float32 stores retain their order.
+ * This is an IO/iteration fusion, not a change to the CoC2 or mean formulas.
+ */
+export function buildStfFineCoarseAndCoC2FromGroupsInto(
+  averagedFineGroups: Float32Array, averagedCoarseGroups: Float32Array,
+  groupFNumbers: ArrayLike<number>, groupWeights: ArrayLike<number>, tau: number,
+  fineOutput: Float32Array, coarseOutput: Float32Array, coc2Output: Float32Array,
+): void {
+  const groups = groupFNumbers.length;
+  const pixels = fineOutput.length;
+  if (groups < 2 || pixels < 1 || coc2Output.length !== pixels || coarseOutput.length !== pixels ||
+      averagedFineGroups.length !== groups * pixels || averagedCoarseGroups.length !== groups * pixels ||
+      groupWeights.length !== groups || !(Number.isFinite(tau) && tau > 0)) {
+    throw new Error("STF fused Fine/Coarse/CoC2 geometry or noise floor is invalid.");
+  }
+  const fMax = Number(groupFNumbers[groups - 1]);
+  if (!(Number.isFinite(fMax) && fMax > 0)) {
+    throw new Error("STF fused Fine/Coarse/CoC2 maximum F-number is invalid.");
+  }
+  const contrasts = new Float64Array(groups - 1);
+  const offsets = new Int32Array(groups);
+  const weights = new Float64Array(groups);
+  let weightSum = 0;
+  for (let group = 0; group < groups; group++) {
+    const weight = Number(groupWeights[group]);
+    if (!(Number.isFinite(weight) && weight > 0)) throw new Error("STF fused group weight is invalid.");
+    weightSum += weight;
+    offsets[group] = group * pixels;
+    weights[group] = weight;
+    if (group < groups - 1) {
+      const f = Number(groupFNumbers[group]);
+      if (!(Number.isFinite(f) && f > 0 && f < fMax &&
+          (group === 0 || f > Number(groupFNumbers[group - 1])))) {
+        throw new Error("STF fused Fine/Coarse/CoC2 groups must be increasing.");
+      }
+      const ratio = f / fMax;
+      contrasts[group] = 1 - ratio * ratio;
+    }
+  }
+  if (Math.abs(weightSum - 1) > 1e-5) throw new Error("STF fused group weights must sum to 1.");
+
+  // STF's normal seven distinct apertures are the hot path. Explicitly
+  // unroll this fixed group count to avoid the dynamic group loop in every
+  // pixel; this does NOT reorder any group summation or Math.log operations.
+  // Other F-group counts retain the generic fused path below.
+  if (groups === 7) {
+    buildStfFineCoarseAndCoC2SevenGroupsInto(averagedFineGroups, averagedCoarseGroups,
+      groupWeights, contrasts, tau, fineOutput, coarseOutput, coc2Output);
+    return;
+  }
+  const lastOffset = (groups - 1) * pixels;
+  for (let pixel = 0; pixel < pixels; pixel++) {
+    const baseline = averagedFineGroups[lastOffset + pixel];
+    if (!(Number.isFinite(baseline) && baseline >= 0)) {
+      throw new Error("STF fused Fine/CoC2 baseline is invalid.");
+    }
+    let fineLogSum = 0;
+    let coarseLogSum = 0;
+    let validFine = true;
+    let validCoarse = true;
+    let squares = 0;
+    for (let group = 0; group < groups; group++) {
+      const offset = offsets[group] + pixel;
+      const sharpness = averagedFineGroups[offset];
+      if (group < groups - 1 && !(Number.isFinite(sharpness) && sharpness >= 0)) {
+        throw new Error("STF fused Fine/CoC2 sharpness is invalid.");
+      }
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weights[group];
+        } else {
+          validFine = false;
+        }
+      }
+      const coarse = averagedCoarseGroups[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarse) && coarse > 0) {
+          coarseLogSum += Math.log(coarse) * weights[group];
+        } else {
+          validCoarse = false;
+        }
+      }
+      if (group < groups - 1) {
+        const signed = contrasts[group] * (sharpness - baseline) / (sharpness + baseline + tau);
+        squares += signed * signed;
+      }
+    }
+    fineOutput[pixel] = validFine ? Math.exp(fineLogSum) : 0;
+    coarseOutput[pixel] = validCoarse ? Math.exp(coarseLogSum) : 0;
+    coc2Output[pixel] = Math.fround(Math.min(1, Math.max(0, Math.sqrt(squares / (groups - 1)))));
+  }
+}
+
+/** Seven distinct aperture groups: statically unrolled version of the
+ * validated fused loop. No runtime code generation and no approximation. */
+function buildStfFineCoarseAndCoC2SevenGroupsInto(
+  averagedFine: Float32Array, averagedCoarse: Float32Array,
+  groupWeights: ArrayLike<number>, contrasts: Float64Array, tau: number,
+  fine: Float32Array, coarse: Float32Array, coc2: Float32Array,
+): void {
+  const pixels = fine.length;
+  const weight0 = Number(groupWeights[0]);
+  const contrast0 = contrasts[0];
+  const weight1 = Number(groupWeights[1]);
+  const contrast1 = contrasts[1];
+  const weight2 = Number(groupWeights[2]);
+  const contrast2 = contrasts[2];
+  const weight3 = Number(groupWeights[3]);
+  const contrast3 = contrasts[3];
+  const weight4 = Number(groupWeights[4]);
+  const contrast4 = contrasts[4];
+  const weight5 = Number(groupWeights[5]);
+  const contrast5 = contrasts[5];
+  const weight6 = Number(groupWeights[6]);
+  const lastOffset = 6 * pixels;
+  for (let pixel = 0; pixel < pixels; pixel++) {
+    const baseline = averagedFine[lastOffset + pixel];
+    if (!(Number.isFinite(baseline) && baseline >= 0)) {
+      throw new Error("STF fused Fine/CoC2 baseline is invalid.");
+    }
+    let fineLogSum = 0;
+    let coarseLogSum = 0;
+    let squares = 0;
+    let validFine = true;
+    let validCoarse = true;
+    {
+      const offset = 0 * pixels + pixel;
+      const sharpness = averagedFine[offset];
+      if (!(Number.isFinite(sharpness) && sharpness >= 0)) {
+        throw new Error("STF fused Fine/CoC2 sharpness is invalid.");
+      }
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weight0;
+        } else {
+          validFine = false;
+        }
+      }
+      const coarseValue = averagedCoarse[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarseValue) && coarseValue > 0) {
+          coarseLogSum += Math.log(coarseValue) * weight0;
+        } else {
+          validCoarse = false;
+        }
+      }
+      const signed = contrast0 * (sharpness - baseline) / (sharpness + baseline + tau);
+      squares += signed * signed;
+    }
+    {
+      const offset = 1 * pixels + pixel;
+      const sharpness = averagedFine[offset];
+      if (!(Number.isFinite(sharpness) && sharpness >= 0)) {
+        throw new Error("STF fused Fine/CoC2 sharpness is invalid.");
+      }
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weight1;
+        } else {
+          validFine = false;
+        }
+      }
+      const coarseValue = averagedCoarse[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarseValue) && coarseValue > 0) {
+          coarseLogSum += Math.log(coarseValue) * weight1;
+        } else {
+          validCoarse = false;
+        }
+      }
+      const signed = contrast1 * (sharpness - baseline) / (sharpness + baseline + tau);
+      squares += signed * signed;
+    }
+    {
+      const offset = 2 * pixels + pixel;
+      const sharpness = averagedFine[offset];
+      if (!(Number.isFinite(sharpness) && sharpness >= 0)) {
+        throw new Error("STF fused Fine/CoC2 sharpness is invalid.");
+      }
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weight2;
+        } else {
+          validFine = false;
+        }
+      }
+      const coarseValue = averagedCoarse[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarseValue) && coarseValue > 0) {
+          coarseLogSum += Math.log(coarseValue) * weight2;
+        } else {
+          validCoarse = false;
+        }
+      }
+      const signed = contrast2 * (sharpness - baseline) / (sharpness + baseline + tau);
+      squares += signed * signed;
+    }
+    {
+      const offset = 3 * pixels + pixel;
+      const sharpness = averagedFine[offset];
+      if (!(Number.isFinite(sharpness) && sharpness >= 0)) {
+        throw new Error("STF fused Fine/CoC2 sharpness is invalid.");
+      }
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weight3;
+        } else {
+          validFine = false;
+        }
+      }
+      const coarseValue = averagedCoarse[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarseValue) && coarseValue > 0) {
+          coarseLogSum += Math.log(coarseValue) * weight3;
+        } else {
+          validCoarse = false;
+        }
+      }
+      const signed = contrast3 * (sharpness - baseline) / (sharpness + baseline + tau);
+      squares += signed * signed;
+    }
+    {
+      const offset = 4 * pixels + pixel;
+      const sharpness = averagedFine[offset];
+      if (!(Number.isFinite(sharpness) && sharpness >= 0)) {
+        throw new Error("STF fused Fine/CoC2 sharpness is invalid.");
+      }
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weight4;
+        } else {
+          validFine = false;
+        }
+      }
+      const coarseValue = averagedCoarse[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarseValue) && coarseValue > 0) {
+          coarseLogSum += Math.log(coarseValue) * weight4;
+        } else {
+          validCoarse = false;
+        }
+      }
+      const signed = contrast4 * (sharpness - baseline) / (sharpness + baseline + tau);
+      squares += signed * signed;
+    }
+    {
+      const offset = 5 * pixels + pixel;
+      const sharpness = averagedFine[offset];
+      if (!(Number.isFinite(sharpness) && sharpness >= 0)) {
+        throw new Error("STF fused Fine/CoC2 sharpness is invalid.");
+      }
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weight5;
+        } else {
+          validFine = false;
+        }
+      }
+      const coarseValue = averagedCoarse[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarseValue) && coarseValue > 0) {
+          coarseLogSum += Math.log(coarseValue) * weight5;
+        } else {
+          validCoarse = false;
+        }
+      }
+      const signed = contrast5 * (sharpness - baseline) / (sharpness + baseline + tau);
+      squares += signed * signed;
+    }
+    {
+      const offset = 6 * pixels + pixel;
+      const sharpness = averagedFine[offset];
+      if (validFine) {
+        if (Number.isFinite(sharpness) && sharpness > 0) {
+          fineLogSum += Math.log(sharpness) * weight6;
+        } else {
+          validFine = false;
+        }
+      }
+      const coarseValue = averagedCoarse[offset];
+      if (validCoarse) {
+        if (Number.isFinite(coarseValue) && coarseValue > 0) {
+          coarseLogSum += Math.log(coarseValue) * weight6;
+        } else {
+          validCoarse = false;
+        }
+      }
+    }
+    fine[pixel] = validFine ? Math.exp(fineLogSum) : 0;
+    coarse[pixel] = validCoarse ? Math.exp(coarseLogSum) : 0;
+    coc2[pixel] = Math.fround(Math.min(1, Math.max(0, Math.sqrt(squares / 6))));
+  }
+}
+
 /** Divide the unnormalized 16MP/1MP raw ratio by CoC2+epsilon.
  * The input numerator is the natural log ratio from the production Sobel
  * calculation; exponentiate here to recover the positive raw ratio without

@@ -1,3 +1,4 @@
+import { summarizeStackInfoTimings } from "./info-timing-summary";
 import {
   detectStackInputBits,
   formatStackBytes,
@@ -29,6 +30,34 @@ describe("user-facing stack info", () => {
     expect(detectStackInputBits("a.tif", "image/tiff", new ArrayBuffer(0), 16)).toBe(16);
     expect(detectStackInputBits("a.tif", "image/tiff", new ArrayBuffer(0))).toBeNull();
     expect(detectStackInputBits("a.cr3", "", new ArrayBuffer(0))).toBeNull();
+  });
+
+  test("normal copied Info has user-level timing stages and no Worker internals", () => {
+    const timings = summarizeStackInfoTimings([
+      { label: "Alignment frames and transforms", durationMs: 5110 },
+      { label: "STF P5 Sobel Workers Fine Sobel calculation [sum of overlapping stripes]", durationMs: 6240, includedIn: "Merge" },
+      { label: "STF P5 base confidence total [fresh]", durationMs: 8750, includedIn: "Merge" },
+      { label: "STF Gate preparation", durationMs: 2340, includedIn: "Merge" },
+      { label: "STF protection gate", durationMs: 1550, includedIn: "Merge" },
+      { label: "STF source merge and blur", durationMs: 6880, includedIn: "Merge" },
+      { label: "Merge and result generation", durationMs: 19550 },
+      { label: "Preview preparation and display", durationMs: 78 },
+    ], "stf");
+    const report: LocalStackStudioInfoReport = {
+      inputs: [], settings: [], mergeMode: "STF", alignmentMode: "Auto", actualAlignmentMode: "ORB",
+      referenceFileName: null, totalMs: 24750, timings, performanceDetails: [],
+      resultWidth: 100, resultHeight: 100, outputColorSpace: "sRGB", outputFormat: "JPEG",
+      outputWidth: 100, outputHeight: 100, outputBitsPerChannel: 8, encodedBytes: null,
+      retainedOutputBufferBytes: 60000, alignmentFrameCacheBytes: 0, canonicalChunkCacheBytes: 0,
+      canonicalCachePayloadBytes: 0, pageJsHeapBytes: null, warnings: [],
+    };
+    const text = formatStackInfoText(report);
+    expect(text).toContain("STF subject analysis: 8.75 s (included in Merge)");
+    expect(text).toContain("STF protection mask: 3.89 s (included in Merge)");
+    expect(text).toContain("STF image rendering: 6.88 s (included in Merge)");
+    expect(text).toContain("Total processing time: 24.75 s");
+    expect(text.includes("P0 Sobel") || text.includes("Fine Sobel calculation")).toBe(false);
+    expect(text.includes("Performance details")).toBe(false);
   });
 
   test("reports unencoded output as unknown rather than guessing", () => {

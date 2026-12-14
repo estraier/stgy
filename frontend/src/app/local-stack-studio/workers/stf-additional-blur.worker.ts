@@ -10,7 +10,7 @@ import {
   type StfPerImageChannelFloors, validateStfPerImageChannelFloors,
   createStfSharpnessScratch, resolveStfSharpnessHalo, resolveStfSharpnessScale,
 } from "../stack/stf-additional-blur";
-import { buildStfCoCRmsScoreInto, buildStfFineAndCoC2FromGroupsInto, sampleStfCoCRmsBaselineCore } from "../stack/stf-coc-rms";
+import { buildStfCoCRmsScoreInto, buildStfFineCoarseAndCoC2FromGroupsInto, sampleStfCoCRmsBaselineCore } from "../stack/stf-coc-rms";
 import { WorkerCanonicalReader } from "../stack/worker-canonical-reader";
 import { StfFineSobelWasm } from "../stack/stf-fine-sobel-wasm";
 import { buildStfFineBrightnessLut, type StfFineBrightnessLut } from "../stack/stf-fine-brightness-lut";
@@ -603,7 +603,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     readWaitMs: 0, toneMatchMs: 0, restoreSampleMs: 0,
     rgbMergeMs: 0, fineWasmReadyMs: 0,
     coarseBinMs: 0, coarseComputeMs: 0, coarseUpsampleMs: 0,
-    groupAverageMs: 0, fineAggregateMs: 0, coarseAggregateMs: 0,
+    groupAverageMs: 0, fineAggregateMs: 0, coarseAggregateMs: 0, fusedAggregateMs: 0,
     coarseSampleMs: 0, luminanceMs: 0,
   };
   const width = reader!.width;
@@ -761,17 +761,23 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
   // Float64 P50 sampling values; only move the geometric mean into this Worker.
   const coc2 = cocTau !== undefined ? new Float32Array(corePixels) : undefined;
   let fine: Float32Array;
-  const fineAggregateStartedAt = performance.now();
+  let coarse: Float32Array;
   if (coc2) {
     fine = new Float32Array(corePixels);
-    buildStfFineAndCoC2FromGroupsInto(packedFineGroups, groupFNumbers!, groupWeights!, cocTau!, fine, coc2);
+    coarse = new Float32Array(corePixels);
+    const fusedStartedAt = performance.now();
+    buildStfFineCoarseAndCoC2FromGroupsInto(packedFineGroups, coarseGroups,
+      groupFNumbers!, groupWeights!, cocTau!, fine, coarse, coc2);
+    timings.fusedAggregateMs = performance.now() - fusedStartedAt;
   } else {
+    // The non-CoC analysis request retains the original independent means.
+    const fineAggregateStartedAt = performance.now();
     fine = buildStfFineGeometricMeanFromDerived(packedFineGroups, groupCount, groupWeights!);
+    timings.fineAggregateMs = performance.now() - fineAggregateStartedAt;
+    const coarseAggregateStartedAt = performance.now();
+    coarse = buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights!);
+    timings.coarseAggregateMs = performance.now() - coarseAggregateStartedAt;
   }
-  timings.fineAggregateMs = performance.now() - fineAggregateStartedAt;
-  const coarseAggregateStartedAt = performance.now();
-  const coarse = buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights!);
-  timings.coarseAggregateMs = performance.now() - coarseAggregateStartedAt;
   const coarseSampleStartedAt = performance.now();
   const coarseSampleValues: number[] = [];
   appendPersistentCoarseSamplesFromStripe(coarseSampleValues, coarseGroups, groupCount,

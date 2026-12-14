@@ -1,7 +1,7 @@
 /** STF production additional-blur Worker protocol. */
 import type { StfGateGaussianStrength } from "../../stack/stf-gate-gaussian";
 import type { StfGaussianBackendChoice } from "../../stack/stf-gate-gaussian-wasm";
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-phase0-timings-v47-20261214";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-fused-aggregates-v49-20261214";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -68,7 +68,7 @@ export type StfFineAnalysisTimings = {
   readWaitMs: number; toneMatchMs: number; restoreSampleMs: number;
   rgbMergeMs: number; fineWasmReadyMs: number;
   coarseBinMs: number; coarseComputeMs: number; coarseUpsampleMs: number;
-  groupAverageMs: number; fineAggregateMs: number; coarseAggregateMs: number;
+  groupAverageMs: number; fineAggregateMs: number; coarseAggregateMs: number; fusedAggregateMs: number;
   coarseSampleMs: number; luminanceMs: number;
 };
 export type StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse = {

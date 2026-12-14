@@ -196,8 +196,18 @@ describe("AlignedImageReader full RGB16 reads", () => {
   });
 
   test("wide images use the pixel budget as well as the row limit", async () => {
-    const width = 5000, height = 320;
-    sources[0] = rgb(Array.from({ length: width * height }, (_, i) => (i % 29) / 28));
+    // A width just above 8192 forces the pixel budget below the 128-row cap.
+    // Exactly 128 rows would fit the row cap, but exceed the 1Mi-pixel
+    // budget by 128 pixels. A second read therefore proves the pixel limit.
+    const width = 8193, height = 128;
+    sources[0] = new Float32Array(width * height * 3);
+    for (let pixel = 0; pixel < width * height; pixel++) {
+      const value = (pixel % 29) / 28;
+      const base = pixel * 3;
+      sources[0][base] = value;
+      sources[0][base + 1] = value;
+      sources[0][base + 2] = value;
+    }
     const reader = new AlignedImageReader(session(width, height),
       { normalizationMode: "feature-match", targetWidth: width, targetHeight: height },
       { matrices: [new Float64Array([1, 0, 0.25, 0, 1, -0.25, 0, 0, 1])] });
@@ -205,17 +215,26 @@ describe("AlignedImageReader full RGB16 reads", () => {
     rows.mockClear();
     await reader.readGamma2Image(0);
     expect(rows.mock.calls.length).toBeGreaterThan(1);
-    expect(rows.mock.calls.every((call) => call[3] < height)).toBe(true);
+    // The source read may include interpolation halo rows, so the canonical
+    // read height need not equal the requested output-stripe row count.
+    expect(rows.mock.calls.every((call) => call[3] < height + 1)).toBe(true);
   });
 });
 
 
 describe("AlignedImageReader gamma2 identity fast path", () => {
   test("all 65,536 canonical codes survive Float32 decode/re-encode exactly", () => {
+    // Check the complete 16-bit code space, but call the Jest matcher only
+    // for a mismatch rather than allocating 65,536 matcher objects.
+    let firstMismatch = -1;
     for (let code = 0; code <= 65535; code++) {
       const linear = Math.fround(decodeStoredRgb16Channel(code, "gamma20", 4));
-      expect(encodeStoredRgb16Channel(linear, "gamma20", 4)).toBe(code);
+      if (encodeStoredRgb16Channel(linear, "gamma20", 4) !== code) {
+        firstMismatch = code;
+        break;
+      }
     }
+    expect(firstMismatch).toBe(-1);
   });
 
   test("copies stored RGB16 without decoding only for a true range4 identity", async () => {

@@ -88,6 +88,7 @@ import {
   type StackInfoTiming,
   type StackInfoSetting,
 } from "./info-report";
+import { summarizeStackInfoTimings } from "./info-timing-summary";
 import {
   CanonicalInputWorkerClient,
   resolveCanonicalInputMemoryBudget,
@@ -1780,6 +1781,10 @@ listen(processButton, "click", async () => {
     const canonicalCachePayloadBytes = currentCanonicalSession.images.reduce(
       (sum, image) => sum + (image?.rowBytes ?? 0) * (image?.height ?? 0), 0,
     );
+    // Info uses comparable, user-oriented wall-time stages across every merge
+    // mode. The fine-grained P0/P5 Worker diagnostics remain available only
+    // when explicitly requested for performance investigations.
+    const detailedInfo = new URLSearchParams(window.location.search).get("lssInfoDetail") === "1";
     currentInfoReport = {
       inputs: infoInputs,
       settings: [
@@ -1793,8 +1798,8 @@ listen(processButton, "click", async () => {
       actualAlignmentMode: alignmentNames[actualAlignment] || actualAlignment,
       referenceFileName: referenceIndex === null ? null : files[referenceIndex].name,
       totalMs: performance.now() - startedAt,
-      timings,
-      performanceDetails: trace.performanceDetails,
+      timings: detailedInfo ? timings : summarizeStackInfoTimings(timings, effectiveMergeMode),
+      performanceDetails: detailedInfo ? trace.performanceDetails : [],
       resultWidth: currentStackResult.width,
       resultHeight: currentStackResult.height,
       outputColorSpace: formatColorSpaceName(currentPreviewColorSpace),
@@ -4380,7 +4385,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-sobel-phase0-timings-v1-20261214";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-sobel-fused-aggregates-v1-20261214";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because

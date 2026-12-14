@@ -5,7 +5,7 @@ const FINE_FIELDS = [
   "readMs", "readWaitMs", "toneMatchMs", "restoreSampleMs", "rgbMergeMs", "fineWasmReadyMs",
   "fineComputeMs", "fineCopyMs", "coarseMs", "coarseBinMs", "coarseComputeMs",
   "coarseUpsampleMs", "accumulateMs", "aggregateMs", "groupAverageMs",
-  "fineAggregateMs", "coarseAggregateMs", "coarseSampleMs", "luminanceMs", "totalMs",
+  "fineAggregateMs", "coarseAggregateMs", "fusedAggregateMs", "coarseSampleMs", "luminanceMs", "totalMs",
 ] as const;
 type FineField = typeof FINE_FIELDS[number];
 
@@ -100,8 +100,14 @@ export class StfFineTimingSummary {
     child("Coarse 1MP Sobel [child of coarse]", "coarseComputeMs");
     child("Coarse upsample + group add [child of coarse]", "coarseUpsampleMs");
     child("F-group averaging [child of aggregate]", "groupAverageMs");
-    child("Fine geometric mean + CoC2 [child of aggregate]", "fineAggregateMs");
-    child("Coarse geometric mean [child of aggregate]", "coarseAggregateMs");
+    // Fused and independent paths are mutually exclusive within a Worker stripe.
+    // Keep legacy labels for the independent path, and report combined elapsed
+    // once rather than assigning the same interval to both child metrics.
+    if (this.totals.fusedAggregateMs > 0) {
+      child("Fused Fine + Coarse geometric means + CoC2 [child of aggregate]", "fusedAggregateMs");
+    }
+    if (this.totals.fineAggregateMs > 0) child("Fine geometric mean + CoC2 [child of aggregate]", "fineAggregateMs");
+    if (this.totals.coarseAggregateMs > 0) child("Coarse geometric mean [child of aggregate]", "coarseAggregateMs");
     child("Coarse P50 sampling [child of aggregate]", "coarseSampleMs");
     child("Luminance conversion [child of aggregate]", "luminanceMs");
     if (Number.isFinite(wallMs) && wallMs !== undefined && wallMs >= 0) {

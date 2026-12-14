@@ -6,7 +6,7 @@ test("fine analysis breakdown sums overlapping Worker stripes without changing w
     accumulateMs: 2, aggregateMs: 5, totalMs: 65, wasmCalls: 7, jsCalls: 0,
     readWaitMs: 6, toneMatchMs: 3, restoreSampleMs: 0, rgbMergeMs: 1,
     fineWasmReadyMs: 0, coarseBinMs: 3, coarseComputeMs: 4, coarseUpsampleMs: 5,
-    groupAverageMs: 1, fineAggregateMs: 2, coarseAggregateMs: 1,
+    groupAverageMs: 1, fineAggregateMs: 2, coarseAggregateMs: 1, fusedAggregateMs: 0,
     coarseSampleMs: 0.5, luminanceMs: 0.5 };
   stats.record(stripe);
   stats.record({ ...stripe, totalMs: 70, wasmCalls: 6, jsCalls: 1 });
@@ -50,7 +50,7 @@ test("Phase 0 child breakdown, Worker lanes and main-thread assembly stay separa
     fineComputeMs: 20, fineCopyMs: 4, coarseMs: 12,
     coarseBinMs: 3, coarseComputeMs: 4, coarseUpsampleMs: 5,
     accumulateMs: 2, aggregateMs: 15, groupAverageMs: 2, fineAggregateMs: 8,
-    coarseAggregateMs: 3, coarseSampleMs: 1, luminanceMs: 1,
+    coarseAggregateMs: 3, fusedAggregateMs: 0, coarseSampleMs: 1, luminanceMs: 1,
     totalMs: 70, wasmCalls: 7, jsCalls: 0,
   };
   stats.record(stripe);
@@ -88,4 +88,20 @@ test("Phase 0 ignores corrupt timings without contaminating totals", () => {
   expect(stats.hostCount).toBe(0);
   expect(stats.assemblyCount).toBe(0);
   expect(stats.bytesReturned).toBe(0);
+});
+
+
+test("fused aggregate timing is reported once, not counted as both legacy child stages", () => {
+  const stats = new StfFineTimingSummary();
+  stats.record({ readMs: 0, readWaitMs: 0, toneMatchMs: 0, restoreSampleMs: 0,
+    rgbMergeMs: 0, fineWasmReadyMs: 0, fineComputeMs: 0, fineCopyMs: 0,
+    coarseMs: 0, coarseBinMs: 0, coarseComputeMs: 0, coarseUpsampleMs: 0,
+    accumulateMs: 0, aggregateMs: 4, groupAverageMs: 1,
+    fineAggregateMs: 0, coarseAggregateMs: 0, fusedAggregateMs: 3,
+    coarseSampleMs: 0, luminanceMs: 0, totalMs: 4, wasmCalls: 0, jsCalls: 0 });
+  const stages: Array<{ label: string; ms: number }> = [];
+  stats.report((label, ms) => stages.push({ label, ms }));
+  expect(stages.find((s) => s.label.includes("Fused Fine + Coarse"))?.ms).toBe(3);
+  expect(stages.some((s) => s.label.includes("Fine geometric mean + CoC2"))).toBe(false);
+  expect(stages.some((s) => s.label.includes("Coarse geometric mean [child"))).toBe(false);
 });

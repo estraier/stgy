@@ -21,6 +21,17 @@ import { deriveStfFiniteMedian, buildStfLogRatioNormalizationPlan,
   dilateStfSharpnessAbovePercentile, resolveStfDilatedFineRadius,
 } from "./stf-additional-blur";
 
+/** Same value semantics as Array.from(..., NaN => "NaN") in the exhaustive
+ * reference tests, without creating two number[] and a Jest matcher per pixel. */
+function expectFloat32ValuesEqual(actual: Float32Array, expected: Float32Array): void {
+  expect(actual.length).toBe(expected.length);
+  for (let i = 0; i < actual.length; i++) {
+    if (!Object.is(actual[i], expected[i])) {
+      throw new Error(`Float32 mismatch at pixel ${i}: ${actual[i]} !== ${expected[i]}`);
+    }
+  }
+}
+
 describe("STF production sharpness and protection gate", () => {
   test("adopted sharpness floors and normal gamma remain fixed", () => {
     expect(STF_FINE_BRIGHTNESS_P50_DIVISOR).toBe(32);
@@ -684,7 +695,7 @@ describe("STF worker-parallel gate expansion stripe boundaries", () => {
             const offset = y - regionY;
             stitched.set(stripe.subarray(offset * width, (offset + jobHeight) * width), y * width);
           }
-          expect(Array.from(stitched)).toEqual(Array.from(reference));
+          expectFloat32ValuesEqual(stitched, reference);
         }
       }
     }
@@ -751,14 +762,11 @@ describe("STF Additional Blur memory optimizations", () => {
             const copy = values.slice();
             const expected = legacyDilate(values, width, height, q, radius);
             const actual = dilateStfSharpnessAbovePercentile(values, width, height, q, radius);
-            expect(Array.from(actual, (v) => Number.isNaN(v) ? "NaN" : v))
-              .toEqual(Array.from(expected, (v) => Number.isNaN(v) ? "NaN" : v));
+            expectFloat32ValuesEqual(actual, expected);
             const reused = values.slice();
             expect(dilateStfSharpnessAbovePercentile(reused, width, height, q, radius, reused)).toBe(reused);
-            expect(Array.from(reused, (v) => Number.isNaN(v) ? "NaN" : v))
-              .toEqual(Array.from(expected, (v) => Number.isNaN(v) ? "NaN" : v));
-            expect(Array.from(values, (v) => Number.isNaN(v) ? "NaN" : v))
-              .toEqual(Array.from(copy, (v) => Number.isNaN(v) ? "NaN" : v));
+            expectFloat32ValuesEqual(reused, expected);
+            expectFloat32ValuesEqual(values, copy);
           }
         }
       }
