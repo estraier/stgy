@@ -3,20 +3,23 @@
 // while retaining strong restoration inside it. The blur gate is not modified.
 export const STF_RESTORE_SIGMOID_CENTER = 0.7;
 export const STF_RESTORE_SIGMOID_STEEPNESS = 20;
+// Restore alpha >= 0.98 becomes a full reference replacement before feathering.
+export const STF_RESTORE_SATURATION_THRESHOLD = 0.98;
 const restoreSigmoid = (x: number) => 1 / (1 + Math.exp(-STF_RESTORE_SIGMOID_STEEPNESS * (x - STF_RESTORE_SIGMOID_CENTER)));
 const restoreSigmoidLow = restoreSigmoid(0);
 const restoreSigmoidHigh = restoreSigmoid(1);
 
-/** Fixed-endpoint sigmoid with the exact 0.7 -> 0.5 midpoint. */
+/** Fixed-endpoint sigmoid (0.7 -> 0.5), followed by [0,0.98] -> [0,1] saturation. */
 export function shapeStfRestoreGateValue(value: number): number {
   if (!Number.isFinite(value) || value < 0 || value > 1) {
     throw new Error("STF Restore gate must be in [0,1].");
   }
   if (value === 0 || value === 1) return value;
   const sigmoid = restoreSigmoid(value);
-  return value <= STF_RESTORE_SIGMOID_CENTER
+  const shaped = value <= STF_RESTORE_SIGMOID_CENTER
     ? 0.5 * (sigmoid - restoreSigmoidLow) / (0.5 - restoreSigmoidLow)
     : 0.5 + 0.5 * (sigmoid - 0.5) / (restoreSigmoidHigh - 0.5);
+  return Math.min(1, shaped / STF_RESTORE_SATURATION_THRESHOLD);
 }
 
 /** Centered feather radius scales with the image diagonal; no morphological expansion. */
@@ -45,7 +48,7 @@ export function buildStfRestoreFeatherWeights(radius: number): Float64Array {
 }
 
 /**
- * Shape the blur gate with a 0.7-centered sigmoid, then feather the resulting
+ * Shape the blur gate with a 0.7-centered sigmoid, saturate at 0.98, then feather the resulting
  * Restore alpha (not the RGB image) with a centered, separable Gaussian.
  * No dilation is applied; the original blur gate is left untouched.
  * Edge pixels are replicated to avoid weakening image borders.

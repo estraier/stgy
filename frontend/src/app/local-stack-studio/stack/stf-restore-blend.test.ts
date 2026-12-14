@@ -1,4 +1,4 @@
-import { blendStfRestoreStripe, chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, featherStfRestoreGate, resolveStfRestoreFeatherRadius, shapeStfRestoreGateValue } from "./stf-restore-blend";
+import { blendStfRestoreStripe, chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, featherStfRestoreGate, resolveStfRestoreFeatherRadius, shapeStfRestoreGateValue, STF_RESTORE_SATURATION_THRESHOLD } from "./stf-restore-blend";
 
 describe("STF Restore", () => {
   test("chooses the middle logarithmic F value regardless of file order", () => {
@@ -119,19 +119,56 @@ describe("STF Restore", () => {
   });
 
 
-  test("secondary sigmoid centers 0.7 while strongly rejecting weak restore coverage", () => {
+  test("Restore applies the 0.98 linear saturation after the fixed-endpoint sigmoid", () => {
+    expect(STF_RESTORE_SATURATION_THRESHOLD).toBe(0.98);
     expect(shapeStfRestoreGateValue(0)).toBe(0);
     expect(shapeStfRestoreGateValue(1)).toBe(1);
-    expect(shapeStfRestoreGateValue(0.7)).toBeCloseTo(0.5, 8);
-    expect(shapeStfRestoreGateValue(0.6)).toBeCloseTo(0.119202, 5);
-    expect(shapeStfRestoreGateValue(0.8)).toBeCloseTo(0.882690, 5);
+    // Sigmoid maps input 0.7 to 0.5, then the linear saturation maps 0.5 to 0.5/0.98.
+    expect(shapeStfRestoreGateValue(0.7)).toBeCloseTo(0.5 / 0.98, 12);
+    expect(shapeStfRestoreGateValue(0.6)).toBeCloseTo(0.11920228873417801 / 0.98, 10);
+    expect(shapeStfRestoreGateValue(0.8)).toBeCloseTo(0.8826895721738017 / 0.98, 10);
+    // The sigmoid itself stays below 1 for these inputs, but clipping gives full Restore.
+    expect(shapeStfRestoreGateValue(0.88)).toBeGreaterThan(0.99);
+    expect(shapeStfRestoreGateValue(0.88)).toBeLessThan(1);
+    for (const value of [0.89, 0.90, 0.95, 0.98, 0.9999, 1]) {
+      expect(shapeStfRestoreGateValue(value)).toBe(1);
+    }
     let previous = 0;
-    for (let i = 0; i <= 100; i++) {
-      const shaped = shapeStfRestoreGateValue(i / 100);
+    for (let i = 0; i <= 1000; i++) {
+      const shaped = shapeStfRestoreGateValue(i / 1000);
       expect(shaped).toBeGreaterThanOrEqual(previous - 1e-12);
+      expect(shaped).toBeLessThanOrEqual(1);
       previous = shaped;
     }
-    expect(() => shapeStfRestoreGateValue(NaN)).toThrow();
+    for (const invalid of [NaN, Infinity, -Infinity, -0.01, 1.01]) {
+      expect(() => shapeStfRestoreGateValue(invalid)).toThrow();
+    }
+  });
+
+  test("Restore saturation happens before Gaussian, retaining full replacement in the plateau", () => {
+    const width = 21, height = 5;
+    const gate = new Float32Array(width * height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 10; x < width; x++) gate[y * width + x] = 0.9;
+    }
+    const original = gate.slice();
+    const shaped = featherStfRestoreGate(gate, width, height, 0);
+    expect(shaped[2 * width + 0]).toBe(0);
+    expect(shaped[2 * width + 20]).toBe(1);
+    const feathered = featherStfRestoreGate(gate, width, height, 2);
+    expect(feathered[2 * width + 0]).toBe(0);
+    expect(feathered[2 * width + 20]).toBe(1);
+    expect(feathered[2 * width + 9]).toBeGreaterThan(0);
+    expect(feathered[2 * width + 9]).toBeLessThan(0.5);
+    expect(feathered[2 * width + 10]).toBeGreaterThan(0.5);
+    expect(feathered[2 * width + 10]).toBeLessThan(1);
+    expect(gate).toEqual(original);
+
+    // A full replacement alpha must produce exactly the reference RGB values.
+    const image = new Float32Array([1, 2, 3]);
+    const reference = new Float32Array([4, 5, 6]);
+    blendStfRestoreStripe(image, reference, new Float32Array([feathered[2 * width + 20]]), 1, 0);
+    expect(image).toEqual(reference);
   });
 
   test("Restore gate is sigmoid-shaped before Gaussian, with unchanged source gate", () => {

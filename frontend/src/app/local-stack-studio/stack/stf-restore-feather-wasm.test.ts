@@ -38,6 +38,23 @@ describe("STF Restore SIMD feathering", () => {
     expect(input).toEqual(untouched);
   });
 
+  test("WASM and JS match exactly at the new saturation plateau and its feathered boundary", async () => {
+    const width = 25, height = 7, radius = 3;
+    const input = new Float32Array(width * height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) input[y * width + x] = x < 9 ? 0.88 : x < 11 ? 0.885 : 0.9;
+    }
+    const unchanged = input.slice();
+    const js = featherStfRestoreGate(input, width, height, radius);
+    const accelerated = await featherStfRestoreGateOptimized(input, width, height, radius);
+    expect(accelerated.backend).toBe("WASM SIMD");
+    expect(new Uint32Array(accelerated.gate.buffer)).toEqual(new Uint32Array(js.buffer));
+    expect(js[3 * width + 0]).toBeLessThan(1);
+    expect(js[3 * width + 12]).toBeGreaterThan(0);
+    expect(js[3 * width + 16]).toBe(1);
+    expect(input).toEqual(unchanged);
+  });
+
   test("constant masks and radius zero retain the exact original output", async () => {
     const constant = new Float32Array(253).fill(0.6);
     const actual = await featherStfRestoreGateOptimized(constant, 23, 11, 12);

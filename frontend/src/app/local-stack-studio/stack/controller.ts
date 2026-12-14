@@ -5476,7 +5476,7 @@ async function mergeStfWithPostprocess(
       [manualMode, manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version];
     const shapedGateKey = JSON.stringify([closingKey, effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
     const restoreFeatherKey = JSON.stringify([
-      "stf-restore-feather-simd-v1", gateKey, shapedGateKey,
+      "stf-restore-feather-simd-v2-saturation098", gateKey, shapedGateKey,
       resolveStfRestoreFeatherRadius(width, height), width, height,
     ]);
     const getOrFeatherRestoreGate = async () => {
@@ -5575,7 +5575,7 @@ async function mergeStfWithPostprocess(
     }
     infoTrace?.add("STF protection gate", performance.now() - gateStartedAt, "Merge");
     // Gate (Blur) previews the expanded blur-protection mask unchanged.
-    // Gate (Restore) previews exactly the sigmoid-shaped, Gaussian-feathered
+    // Gate (Restore) previews exactly the sigmoid-shaped, saturated, Gaussian-feathered
     // replacement alpha used by all Restore variants. Neither needs the STF
     // source merge, virtual frames, or the tone/color reference image.
     if (plan.gateOnly) {
