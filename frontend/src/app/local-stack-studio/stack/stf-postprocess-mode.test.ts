@@ -175,7 +175,7 @@ describe("STF Postprocess production option specification", () => {
 });
 
 describe("STF Manual gate selection", () => {
-  test("selector order is Off, Edit, Gamma 1, Gamma 2, Gamma 3, Dominant", () => {
+  test("selector order is Off, Edit, Weak, Medium, Strong, Dominant", () => {
     expect([...STF_MANUAL_GATE_MODES]).toEqual(["off", "edit", "gamma", "gamma2", "gamma3", "dominant"]);
   });
   test("Off preserves legacy plan; Edit is computed as Gamma", () => {

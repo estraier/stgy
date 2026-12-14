@@ -499,9 +499,9 @@ export default function PageBody() {
                         className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
                         <option value="off">Off</option>
                         <option value="edit">Edit</option>
-                        <option value="gamma">Gamma 1</option>
-                        <option value="gamma2">Gamma 2</option>
-                        <option value="gamma3">Gamma 3</option>
+                        <option value="gamma">Weak</option>
+                        <option value="gamma2">Medium</option>
+                        <option value="gamma3">Strong</option>
                         <option value="dominant">Dominant</option>
                       </select>
                     </label>

@@ -80,13 +80,13 @@ Mergeで「HDR」を選び、「Submode」で `Debevec`（既定値）または 
 
 「Radial attenuation」は、錯乱円の半径に応じた寄与の減衰曲線です。Power (inverse-sq)、Power (inverse)、Power (logarithmic)、Power (linear)、Power (quadratic)、Power (cubic)と、強さの異なる3つのS-curveから選べます。既定値は**Power (logarithmic)**です。
 
-「Frame generation」の既定値はOffです。`Interpolation 1`〜`Interpolation 4`では、隣り合う実画像の間に1〜4枚の仮想画像を生成します。`Extrapolation 1`、`2`、`3`、`4`、`5`、`6`、`9`、`12`では、開放側に指定枚数、絞り込み側に1枚の仮想画像を追加し、さらに隣り合う実画像の間にも1枚ずつ生成します。Optical Flowを利用するため、被写体の動きや構造によって仕上がりと処理時間が変化します。Frame generationには、EXIFの有効で重複しないF値を持つ実画像が2枚以上必要です。
+「Frame generation」の既定値はOffです。`Interpolation 1`〜`Interpolation 4`では、隣り合う実画像の間に1〜4枚の仮想画像を生成します。`Extrapolation 1`〜`Extrapolation 6`では、開放側に指定枚数、絞り込み側に1枚の仮想画像を追加し、さらに隣り合う実画像の間にも1枚ずつ生成します。Optical Flowを利用するため、被写体の動きや構造によって仕上がりと処理時間が変化します。Frame generationには、EXIFの有効で重複しないF値を持つ実画像が2枚以上必要です。
 
 #### STFのPostprocess
 
 「Postprocess」の既定値はNoneです。`Blur (weak/medium/strong)`は主要被写体を保護しながら背景のぼかしを加えます。`Restore`は選択した実画像を使い、保護領域のピント面を復元します。**Restore単体では追加ぼかしを行いません。** `Restore+B(w)`、`Restore+B(m)`、`Restore+B(s)`は復元に弱・中・強のぼかしを組み合わせます。`Gate (blur)`と`Gate (restore)`は、境界を確認するためにそれぞれの保護マスクを表示するモードです。
 
-Postprocessを有効にすると「Subject area」が表示されます。主要被写体が占める割合の目安で、既定値は30%です。「Tune」を展開すると「Area guard」「Sigmoid」「Manual gate」を調整できます。Area guardは面積に基づく保護の強さをNone、Weak、Medium、Strongから選び、既定値はMediumです。Sigmoidはマスクの形状を0〜100%で調整し、既定値は75%です。Restore系のモードで複数枚入力している場合は「Reference frame」も表示されます。Autoのほか、`1 (widest)`から末尾の`(narrowest)`まで絞り順に選択でき、目をつぶっているなど自動選択した画像が適切でない場合に切り替えられます。
+Blur、Restore、Gateなど通常のPostprocessを選ぶと「Subject area」が表示されます。主要被写体が占める割合の目安で、既定値は30%です。「Tune」を展開すると「Gaussian」「Gap guard」「Area guard」「Sigmoid」「Manual gate」を調整できます。Gaussianは信頼度マップの平滑化、Gap guardは小さな穴の補完、Area guardは面積に基づく保護の強さをそれぞれOff、Weak、Medium、Strongから選び、既定値はいずれもMediumです。Sigmoidはマスクの形状を0〜100%で調整し、既定値は75%です。Restore系のモードで複数枚入力している場合は「Reference frame」も表示されます。Autoのほか、`1 (widest)`から末尾の`(narrowest)`まで絞り順に選択でき、目をつぶっているなど自動選択した画像が適切でない場合に切り替えられます。
 
 #### Manual gateとSmart brush
 
@@ -96,7 +96,7 @@ STFのPostprocessで「Tune」を開き、「Manual gate」を`Edit`にすると
 
 参照画像の下には、アイコンで示されたExposure（−4〜+4 EV）とClarity（−100〜+100）のスライダーが横1行で並びます。操作すると**エディタの参照表示**に直ちに反映され、その後のSmart brushは補正後の画像を色判定に使います。合成画像そのもの、確定済みの筆跡、合成後のTone設定は直接変更しません。Postprocessの設定やRestore用のReference frameを変えても、同じ位置合わせ座標の確定済み筆跡は保持されます。入力画像やAlignmentを変えた場合は無効になることがあります。
 
-編集後はManual gateを`Gamma 1`、`Gamma 2`、`Gamma 3`、または`Dominant`にしてProcessします。Gamma 1〜3では、赤ペンの中心でシャープネス比をそれぞれ1/2乗、1/4乗、1/6乗、青ペンの中心で2乗、4乗、6乗に変換し、塗っていない部分では元の値を維持します。`Dominant`はSobel由来の自動比率ではなく、手動マスクを直接使います。Manual gateが`Edit`のままProcessを押した場合は、自動的にGamma 1へ切り替わります。
+編集後はManual gateを`Weak`、`Medium`、`Strong`、または`Dominant`にしてProcessします。Weak、Medium、Strongでは、赤ペンの中心で信頼度をそれぞれ1/2乗、1/4乗、1/6乗してから+0.05、+0.10、+0.15を加え、青ペンの中心では2乗、4乗、6乗してから−0.05、−0.10、−0.15を加えます。結果は[0,1]に収め、筆跡の境界では補正量を滑らかに減らし、塗っていない部分では元の値を維持します。`Dominant`はSobel由来の自動比率ではなく、手動マスクを直接使います。Manual gateが`Edit`のままProcessを押した場合は、自動的にWeakへ切り替わります。
 
 ### Focus
 
@@ -108,7 +108,7 @@ STFのPostprocessで「Tune」を開き、「Manual gate」を`Edit`にすると
 
 「Panorama」は、重なりのある2枚以上の写真から画像内容とカメラの幾何を推定し、1枚の広い画角へスティッチします。独自に位置合わせするため、通常のAlignment設定は無効になります。
 
-PanoramaのOptionsは「Downscale」「FoV」「Finish」です。Downscaleの既定値は16MPで、None、4MP、6MP、8MP、12MP、16MP、24MP、32MP、48MP、64MPからおおよその出力画素数を選びます。厳密な上限ではありません。「FoV」は画角の指定で、EXIF（既定値）、Estimate、または20°〜120°を5°刻みで手動指定できます。「Finish」の既定値は`Trim`で、実画像に覆われる大きな長方形にCropします。`Fill`は投影範囲を維持し、余白を近くの実画像の色で延長して埋めます。
+PanoramaのOptionsは「Downscale」「FoV」「Finish」です。Downscaleの既定値は24MPで、None、4MP、6MP、8MP、12MP、16MP、24MP、32MP、48MP、64MPからおおよその出力画素数を選びます。厳密な上限ではありません。「FoV」は画角の指定で、EXIF（既定値）、Estimate、または20°〜120°を5°刻みで手動指定できます。「Finish」の既定値は`Trim`で、実画像に覆われる大きな長方形にCropします。`Fill`は投影範囲を維持し、余白を近くの実画像の色で延長して埋めます。
 
 TrimではOpenCVのカメラ幾何と低解像度GraphCutの継ぎ目から求めた有効Crop比率を利用し、Crop後の出力を目安にサイズを決めます。Fillでは球面投影全体を目安にします。選んだDownscaleの値を多少上回っても、最後にサイズを合わせるためだけの追加リサイズは行いません。余白は入力画像が覆う範囲から判定し、写真内の黒い被写体を余白とはみなしません。十分な重なりと模様が必要で、対応点が不足する場合や視差が大きい場合には失敗することがあります。
 
@@ -126,7 +126,7 @@ TrimではOpenCVのカメラ幾何と低解像度GraphCutの継ぎ目から求�
 
 「Alignment」は、Mergeの前に入力画像の大きさと位置を揃える方法です。ほとんどの場合は「Auto」から始めれば十分です。
 
-「Auto」はMergeに応じて方式を自動選択します。BlendではCenter Crop、TileではCenter Fill、それ以外の通常の複数画像合成ではContent Match (ECC)が基本になります。Panoramaは独自に画像内容から位置関係を推定するため、Alignmentは使用しません。1枚入力ではContent Matchは行いません。
+「Auto」はMergeに応じて方式を自動選択します。BlendではCenter Crop、TileではCenter Fill、Denoise・HDR・STFではContent Match (ORB)、FocusではContent Match (ECC)が基本になります。Panoramaは独自に画像内容から位置関係を推定するため、Alignmentは使用しません。1枚入力ではContent Matchは行いません。
 
 「Center Crop」は、各画像の中央を基準に、全画像に共通する最小の幅と高さへ切り揃えます。画像の拡大縮小は行いません。同じカメラ、同じ解像度、ほぼ同じ構図の画像を単純に重ねたい場合に向いています。
 
@@ -172,7 +172,7 @@ JPEGは互換性が高く、写真を他のアプリケーションで扱う場�
 
 出力色空間は入力画像のICCプロファイルや色空間に応じてLSSが自動的に決めます。全入力がsRGBとして扱える場合はsRGB、それ以外の広色域入力を含む場合はDisplay P3を出力側に利用します。
 
-「Output size」ではFull-sizeのほか、元画像より小さい場合に限り16MP、8MP、4MP、2MP、1MPが表示されます。例えば元画像が1200万画素なら16MPは表示されず、8MP以下を選択できます。縮小時には縦横比を維持して指定画素数に近づけ、縮小後の見え方を整えるためのシャープ処理も行われます。
+「Output size」ではFull-sizeのほか、合成結果の画素数以下の場合に16MP、8MP、4MP、2MP、1MPが表示されます。例えば合成結果が1200万画素なら16MPは表示されず、8MP以下を選択できます。縮小時には縦横比を維持して指定画素数に近づけ、縮小後の見え方を整えるためのシャープ処理も行われます。
 
 ## 合成素材を用意する時の注意
 

@@ -346,9 +346,10 @@ export function stfManualGateMask8ToFloat32(mask: StfManualGateMask8): Float32Ar
   return Float32Array.from(mask, (code) => decodeStfManualGate8(code));
 }
 
-/** Log-interpolated gamma by manual-mask coverage (M=red 1, neutral .5, blue 0).
- * Gamma 1: exponents 1/2 to 2; Gamma 2: 1/4 to 4; Gamma 3: 1/6 to 6.
- * All modes preserve the original ratio at M=.5. */
+/** Manual gate (M=red 1, neutral .5, blue 0): gamma shaping plus an
+ * additive, mask-weighted offset. Weak/Medium/Strong (strength 1/2/3) use
+ * exponents 1/2..2, 1/4..4, 1/6..6; painted centers receive +/-0.05/0.10/0.15.
+ * Feathered mask values interpolate both adjustments; M=.5 is the identity. */
 export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Array | StfManualGateMask8, strength: 1 | 2 | 3 = 1): void {
   if (strength !== 1 && strength !== 2 && strength !== 3) throw new Error("STF Manual gamma strength is invalid.");
   if (ratio.length !== mask.length) throw new Error("STF Manual gamma geometry is invalid.");
@@ -357,12 +358,14 @@ export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Arr
     if (!Number.isFinite(s) || s < 0 || s > 1 || !Number.isFinite(m) || m < 0 || m > 1) {
       throw new Error("STF Manual gamma requires finite unit inputs.");
     }
-    // A neutral mask is the identity even for Gamma 3. Avoid millions of
-    // unnecessary exponentiations for sparse Manual edits.
+    // Neutral pixels must remain bit-exact, including when the input is 0 or 1.
+    // Skip expensive powers for untouched parts of a sparse manual mask.
     if (m === 0.5) continue;
-    // Keep Gamma 1/2's original power-of-two arithmetic bit-exact.
     const exponent = strength === 3 ? 6 ** (1 - 2 * m) : 2 ** (strength * (1 - 2 * m));
-    ratio[index] = Math.fround(s ** exponent);
+    // Fade +/- offset continuously across the same feathered mask as gamma.
+    // A fully red/blue center gets +/-0.05, +/-0.10, or +/-0.15.
+    const offset = 0.05 * strength * (2 * m - 1);
+    ratio[index] = Math.fround(Math.max(0, Math.min(1, s ** exponent + offset)));
   }
 }
 

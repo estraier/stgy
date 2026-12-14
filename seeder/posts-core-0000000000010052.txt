@@ -80,13 +80,13 @@ I recommend a seven-frame exposure bracket with 2/3-stop increments. Before taki
 
 “Radial attenuation” controls how the aperture-weighted bokeh contribution changes with the circle-of-confusion radius. The available profiles are Power (inverse-sq), Power (inverse), Power (logarithmic), Power (linear), Power (quadratic), Power (cubic), and three S-curve strengths. The default is **Power (logarithmic)**.
 
-“Frame generation” is Off by default. `Interpolation 1` through `Interpolation 4` create one to four virtual intermediate frames between each pair of neighboring real-aperture images. `Extrapolation 1`, `2`, `3`, `4`, `5`, `6`, `9`, or `12` additionally generate virtual frames beyond the widest aperture; these modes also create one frame beyond the narrowest aperture and one intermediate frame between each real pair. Frame generation uses Optical Flow, so the scene's motion and structure can affect the result and processing time. It requires at least two real images with valid, distinct EXIF f-numbers.
+“Frame generation” is Off by default. `Interpolation 1` through `Interpolation 4` create one to four virtual intermediate frames between each pair of neighboring real-aperture images. `Extrapolation 1` through `Extrapolation 6` additionally generate virtual frames beyond the widest aperture; these modes also create one frame beyond the narrowest aperture and one intermediate frame between each real pair. Frame generation uses Optical Flow, so the scene's motion and structure can affect the result and processing time. It requires at least two real images with valid, distinct EXIF f-numbers.
 
 #### STF Postprocess
 
 “Postprocess” is None by default. Choose `Blur (weak/medium/strong)` to add graded background blur while protecting the detected main subject. `Restore` uses a selected real image to restore the protected, sharp subject area; **Restore alone does not add blur**. `Restore+B(w)`, `Restore+B(m)`, and `Restore+B(s)` combine subject restoration with weak, medium, or strong blur. `Gate (blur)` and `Gate (restore)` display the corresponding protection masks for checking boundaries, rather than a normally rendered photograph.
 
-When Postprocess is enabled, “Subject area” controls the assumed proportion of the principal subject; the default is 30%. Open “Tune” for “Area guard”, “Sigmoid”, and “Manual gate”. Area guard adjusts area-based protection (None, Weak, Medium, Strong; default Medium), while Sigmoid controls mask shaping (0–100%, default 75%). For Restore variants with multiple inputs, “Reference frame” appears in Tune: use Auto or choose `1 (widest)` through the last frame `(narrowest)`. If an eye is closed or the automatically chosen reference is otherwise unsuitable, select another real frame.
+For regular Postprocess modes such as Blur, Restore, and Gate, “Subject area” controls the assumed proportion of the principal subject; the default is 30%. Open “Tune” for “Gaussian”, “Gap guard”, “Area guard”, “Sigmoid”, and “Manual gate”. Gaussian smooths the confidence map, Gap guard fills small gaps, and Area guard adjusts area-based protection; each offers Off, Weak, Medium, and Strong (default Medium). Sigmoid controls mask shaping (0–100%, default 75%). For Restore variants with multiple inputs, “Reference frame” appears in Tune: use Auto or choose `1 (widest)` through the last frame `(narrowest)`. If an eye is closed or the automatically chosen reference is otherwise unsuitable, select another real frame.
 
 #### Manual gate and Smart brush
 
@@ -96,7 +96,7 @@ The “Smart” switch beside the radius selector is **Off by default**. When On
 
 Below the reference image are two icon-only controls: Exposure (−4 to +4 EV) and Clarity (−100 to +100). They immediately change the **editor's reference display**, and subsequent Smart brush strokes use the adjusted display colors. They do not directly change the merged image, previously committed strokes, or the final Tone settings. Changing STF Postprocess parameters or the Restore reference does not by itself erase completed strokes; changing input images or alignment may invalidate them.
 
-After painting, select `Gamma 1`, `Gamma 2`, `Gamma 3`, or `Dominant` to apply the Manual gate. Gamma modes modify the automatic protection according to the painted areas: at the centers of red strokes, the sharpness ratio is raised to powers 1/2, 1/4, and 1/6 respectively; at blue centers, to powers 2, 4, and 6. Unpainted areas remain unchanged. `Dominant` uses the manual protection mask directly instead of the automatic Sobel-based ratio. If you click Process while Manual gate is still `Edit`, LSS switches it to Gamma 1 automatically.
+After painting, select `Weak`, `Medium`, `Strong`, or `Dominant` to apply the Manual gate. At the centers of red strokes, Weak, Medium, and Strong raise the confidence to powers 1/2, 1/4, and 1/6, then add 0.05, 0.10, and 0.15 respectively. At blue centers they use powers 2, 4, and 6, then subtract 0.05, 0.10, and 0.15 respectively. Results are clamped to [0,1], with smoothly reduced offsets at feathered brush edges; unpainted areas remain unchanged. `Dominant` uses the manual protection mask directly instead of the automatic Sobel-based ratio. If you click Process while Manual gate is still `Edit`, LSS switches it to Weak automatically.
 
 ### Focus
 
@@ -108,7 +108,7 @@ The “Softness” option sets the smoothness of transitions between focused reg
 
 “Panorama” stitches two or more overlapping photographs into a wider view. It estimates image correspondences and camera geometry internally, so the separate Alignment setting is disabled.
 
-The Panorama Options are “Downscale”, “FoV”, and “Finish”. “Downscale” defaults to 16MP; choose None or 4MP, 6MP, 8MP, 12MP, 16MP, 24MP, 32MP, 48MP, or 64MP as an approximate pixel-count target. This is not a strict output-size limit. “FoV” selects the field-of-view input: `EXIF` (default), `Estimate`, or a manually specified 20°–120° in 5° steps. “Finish” defaults to `Trim`, which crops to a large rectangle covered by real photographs. `Fill` keeps the projection bounds and extends adjacent real image colors into uncovered margins.
+The Panorama Options are “Downscale”, “FoV”, and “Finish”. “Downscale” defaults to 24MP; choose None or 4MP, 6MP, 8MP, 12MP, 16MP, 24MP, 32MP, 48MP, or 64MP as an approximate pixel-count target. This is not a strict output-size limit. “FoV” selects the field-of-view input: `EXIF` (default), `Estimate`, or a manually specified 20°–120° in 5° steps. “Finish” defaults to `Trim`, which crops to a large rectangle covered by real photographs. `Fill` keeps the projection bounds and extends adjacent real image colors into uncovered margins.
 
 Trim uses OpenCV camera geometry and the estimated effective crop ratio of the low-resolution GraphCut seams to target approximately the *cropped* size. Fill targets the full spherical projection. The result is not resized again merely to satisfy the selected Downscale value. Uncovered regions are determined from source-image coverage, not by assuming black pixels are empty. Panorama works best with sufficient overlap and visible detail; stitching can fail when correspondences cannot be found or parallax is large.
 
@@ -126,7 +126,7 @@ Make adjacent photographs overlap by roughly half the frame. Ideally, a subject 
 
 “Alignment” specifies how the sizes and positions of the input images are made consistent before Merge. In most cases, starting with “Auto” is sufficient.
 
-“Auto” chooses a method according to Merge. Blend normally uses Center Crop, Tile uses Center Fill, and other ordinary multi-image merges generally use Content Match (ECC). Panorama estimates image relationships internally and does not use the Alignment control. Content matching is not performed for a single input.
+“Auto” chooses a method according to Merge. Blend uses Center Crop, Tile uses Center Fill, Denoise, HDR, and STF use Content Match (ORB), and Focus uses Content Match (ECC). Panorama estimates image relationships internally and does not use the Alignment control. Content matching is not performed for a single input.
 
 “Center Crop” uses the center of each image and crops all images to the smallest width and height common to them. It does not resize the images. This is suitable for simply stacking photographs from the same camera, with the same resolution and nearly identical composition.
 
@@ -172,7 +172,7 @@ JPEG has broad compatibility and is convenient when photographs will be used in 
 
 LSS automatically determines the output color space from the ICC profiles and color spaces of the input images. If all inputs can be treated as sRGB, the output uses sRGB. If the inputs include other wide-gamut images, Display P3 is used for output.
 
-Under “Output size”, LSS shows Full-size and, only when smaller than the original image, 16MP, 8MP, 4MP, 2MP, and 1MP. For example, with a 12-megapixel source, 16MP is not shown and you can choose 8MP or below. When reducing the image, LSS preserves the aspect ratio, targets the selected pixel count, and applies sharpening intended to refine the reduced-size result.
+Under “Output size”, LSS shows Full-size and, when at or below the merged result’s pixel count, 16MP, 8MP, 4MP, 2MP, and 1MP. For example, with a 12-megapixel merged result, 16MP is not shown and you can choose 8MP or below. When reducing the image, LSS preserves the aspect ratio, targets the selected pixel count, and applies sharpening intended to refine the reduced-size result.
 
 ## Preparing source images for merging
 

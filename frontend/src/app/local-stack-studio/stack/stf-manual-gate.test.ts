@@ -108,7 +108,7 @@ describe("STF Manual gate", () => {
     expect(compact[0]).toBe(128);
   });
 
-  test("Uint8 mask supports Gamma 1-3 without changing cached raw Sobel values", () => {
+  test("Uint8 mask supports Weak/Medium/Strong without modifying cached base confidence", () => {
     const mask = new Uint8Array([0, 64, 128, 192, 255]);
     const ratio = new Float32Array([0.25, 0.25, 0.25, 0.25, 0.25]);
     for (const strength of [1, 2, 3] as const) {
@@ -116,9 +116,7 @@ describe("STF Manual gate", () => {
       const actual = ratio.slice();
       applyStfManualGammaInPlace(expected, stfManualGateMask8ToFloat32(mask), strength);
       applyStfManualGammaInPlace(actual, mask, strength);
-      for (let i = 0; i < ratio.length; i++) {
-        expect(Math.abs(actual[i] - expected[i])).toBeLessThan(1e-7);
-      }
+      expect(actual).toEqual(expected);
       expect(actual[2]).toBe(ratio[2]);
     }
     expect(Array.from(ratio)).toEqual([0.25, 0.25, 0.25, 0.25, 0.25]);
@@ -126,43 +124,48 @@ describe("STF Manual gate", () => {
     expect(isStfManualMaskSpecified(new Uint8Array([128, 127]))).toBe(true);
   });
 
-  test("Gamma exponent endpoints and neutrality", () => {
-    const ratio = new Float32Array([0.25, 0.25, 0.25, 0, 1]);
-    const manual = new Float32Array([1, 0.5, 0, 1, 0]);
-    applyStfManualGammaInPlace(ratio, manual);
-    expect(Array.from(ratio)).toEqual([0.5, 0.25, 0.0625, 0, 1]);
-    expect(() => applyStfManualGammaInPlace(new Float32Array([NaN]), new Float32Array([0.5]))).toThrow();
-    const doubled = new Float32Array([0.25, 0.25, 0.25, 0, 1]);
-    applyStfManualGammaInPlace(doubled, manual, 2);
-    expect(Array.from(doubled)).toEqual([Math.SQRT1_2, 0.25, 0.00390625, 0, 1].map(Math.fround));
-    const intermediateMask = new Float32Array([0.75, 0.25]);
-    const intermediateRatio = new Float32Array([0.25, 0.25]);
-    applyStfManualGammaInPlace(intermediateRatio, intermediateMask, 2);
-    expect(Array.from(intermediateRatio)).toEqual([0.5, 0.0625]);
-    const stronger = new Float32Array([0.25, 0.25, 0.25, 0, 1]);
-    applyStfManualGammaInPlace(stronger, manual, 3);
-    expect(Array.from(stronger)).toEqual([
-      Math.fround(0.25 ** (1 / 6)), 0.25, Math.fround(0.25 ** 6), 0, 1,
-    ]);
-    const feathered = new Float32Array([0.25, 0.25, 0.25]);
-    applyStfManualGammaInPlace(feathered, new Float32Array([0.75, 0.5, 0.25]), 3);
-    expect(Array.from(feathered)).toEqual([
-      Math.fround(0.25 ** (1 / Math.sqrt(6))), 0.25,
-      Math.fround(0.25 ** Math.sqrt(6)),
-    ]);
-    expect(() => applyStfManualGammaInPlace(new Float32Array([0.5]), new Float32Array([0.5]), 4 as never)).toThrow();
+  test("Weak/Medium/Strong apply gamma, +/- offset at painted centers, and clip to [0,1]", () => {
+    const manual = new Float32Array([1, 0.5, 0, 1, 0, 0, 1]);
+    for (const strength of [1, 2, 3] as const) {
+      const offset = strength * 0.05;
+      const redExponent = strength === 3 ? 1 / 6 : 1 / 2 ** strength;
+      const blueExponent = strength === 3 ? 6 : 2 ** strength;
+      const ratio = new Float32Array([0.25, 0.25, 0.25, 0, 1, 0, 1]);
+      applyStfManualGammaInPlace(ratio, manual, strength);
+      expect(ratio).toEqual(Float32Array.from([
+        0.25 ** redExponent + offset,
+        0.25, // An unpainted pixel must be bit-identical.
+        0.25 ** blueExponent - offset,
+        offset, // A red brush can raise even a previously zero confidence.
+        1 - offset, // A blue brush can lower even a fully protected pixel.
+        0, // Blue must not underflow below zero.
+        1, // Red must not overflow above one.
+      ], (x) => Math.min(1, Math.max(0, x))));
+    }
   });
 
-  test("Gamma 1/2 retain their original arithmetic at feathered mask values", () => {
+  test("feathered mask smoothly interpolates both gamma and additive offset", () => {
     const masks = new Float32Array([0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]);
-    for (const strength of [1, 2] as const) {
+    for (const strength of [1, 2, 3] as const) {
       const raw = Float32Array.from(masks, (_, i) => (i + 1) / 11);
       const actual = raw.slice();
       applyStfManualGammaInPlace(actual, masks, strength);
-      const expected = Float32Array.from(raw,
-        (value, i) => Math.fround(value ** 2 ** (strength * (1 - 2 * masks[i]))));
+      const expected = Float32Array.from(raw, (value, i) => {
+        const m = masks[i];
+        const exponent = strength === 3 ? 6 ** (1 - 2 * m) : 2 ** (strength * (1 - 2 * m));
+        const offset = 0.05 * strength * (2 * m - 1);
+        return Math.max(0, Math.min(1, value ** exponent + offset));
+      });
       expect(actual).toEqual(expected);
+      expect(actual[4]).toBe(raw[4]);
     }
+  });
+
+  test("Manual gate validates input and strength even when mask is neutral", () => {
+    expect(() => applyStfManualGammaInPlace(new Float32Array([NaN]), new Float32Array([0.5]))).toThrow();
+    expect(() => applyStfManualGammaInPlace(new Float32Array([0.25]), new Float32Array([0.5]), 4 as never)).toThrow();
+    expect(() => applyStfManualGammaInPlace(new Float32Array([0.25]), new Float32Array([1, 0]))).toThrow();
+    expect(() => applyStfManualGammaInPlace(new Float32Array([0.25]), new Float32Array([Infinity]))).toThrow();
   });
 
   test("invalid coordinates and strokes are rejected", () => {
