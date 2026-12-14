@@ -1,6 +1,7 @@
 /** Optional developer-only rebuild of the checked-in standalone Fine Sobel WASM.
  * The LUT hot path is pow-free and the four separable smoothing passes
- * use f64x2 SIMD interior lanes; fdlibm remains linked for HDR fallback.
+ * use f64x2 SIMD interior lanes, and interior gradients avoid repeated
+ * bounds checks; fdlibm remains linked for HDR fallback.
  * Ordinary `npm run build` publishes the precompiled binary; it never needs Clang.
  */
 import { spawnSync } from "node:child_process";
@@ -42,7 +43,7 @@ try {
     throw new Error("P50 reciprocal LUT WASM exports/backend marker are invalid.");
   }
   renameSync(temporaryOutput, output);
-  console.log(`Built ${output} (${bytes.length} bytes): P50 reciprocal LUT with SIMD interior and embedded fdlibm HDR fallback; zero imports`);
+  console.log(`Built ${output} (${bytes.length} bytes): P50 reciprocal LUT with SIMD blur and boundary-free interior gradients, embedded fdlibm HDR fallback; zero imports`);
 } finally {
   rmSync(temporaryOutput, { force: true });
 }

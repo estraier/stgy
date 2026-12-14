@@ -4380,7 +4380,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gaussian-phase5b-wasm-v1-20261214";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-sobel-phase0-timings-v1-20261214";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -5068,18 +5068,33 @@ async function getOrBuildStfBaseConfidence(
       if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.luminance || result.luminance.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
         throw new Error(`${modeName} analysis geometry is invalid.`);
       }
+      const copyStartedAt = sobelWorkerTimings ? performance.now() : 0;
       fineMap.set(result.fine, job.y * width);
       coarseMap.set(result.coarse, job.y * width);
       coc2Map.set(result.coc2, job.y * width);
-      volumeCoc.addStripe(job.y, result.coc2);
       luminance.set(result.luminance, job.y * width);
+      const volumeStartedAt = sobelWorkerTimings ? performance.now() : 0;
+      volumeCoc.addStripe(job.y, result.coc2);
+      const sampleStartedAt = sobelWorkerTimings ? performance.now() : 0;
       for (let index = 0; index < result.coarseSamples.length; index += 1) {
         sharpnessSamples.push(result.coarseSamples[index]);
       }
+      const progressStartedAt = sobelWorkerTimings ? performance.now() : 0;
       setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 ${completed}/${total}...`);
-    }, "normal", true);
+      if (sobelWorkerTimings) {
+        const endedAt = performance.now();
+        sobelWorkerTimings.recordAssembly({
+          mapCopyMs: volumeStartedAt - copyStartedAt,
+          volumeMs: sampleStartedAt - volumeStartedAt,
+          sampleMs: progressStartedAt - sampleStartedAt,
+          progressMs: endedAt - progressStartedAt,
+        });
+      }
+    }, "normal", true, sobelWorkerTimings
+      ? (_job, timing) => sobelWorkerTimings.recordHost(timing) : undefined);
+    const analysisWallMs = performance.now() - analysisStartedAt;
     mark("16MP/1MP Sobel + CoC + luminance [fresh]", analysisStartedAt);
-    sobelWorkerTimings?.report(infoTrace!.add, infoTrace?.performanceDetails);
+    sobelWorkerTimings?.report(infoTrace!.add, infoTrace?.performanceDetails, analysisWallMs);
     if (infoTrace) infoTrace.performanceDetails?.push(
       `Sobel/CoC analysis peak owned full-resolution evidence: 4 Float32 maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB (excluding Worker scratch, samples and caches).`);
     const composeStartedAt = performance.now();

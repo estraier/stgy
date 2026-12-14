@@ -1,7 +1,7 @@
 /** STF production additional-blur Worker protocol. */
 import type { StfGateGaussianStrength } from "../../stack/stf-gate-gaussian";
 import type { StfGaussianBackendChoice } from "../../stack/stf-gate-gaussian-wasm";
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gaussian-phase5b-wasm-simd-v46-20261214";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-phase0-timings-v47-20261214";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -59,9 +59,17 @@ export type StfAdditionalBlurWorkerAnalyzeStripeResponse = {
 /** Durations per Worker stripe, in milliseconds. Not console logging; callers
  * can aggregate into the existing Process trace. */
 export type StfFineAnalysisTimings = {
+  // Parent intervals (retained for comparison with previous Process Info runs).
   readMs: number; fineComputeMs: number; fineCopyMs: number;
   coarseMs: number; accumulateMs: number; aggregateMs: number; totalMs: number;
   wasmCalls: number; jsCalls: number;
+  // Phase 0 child intervals. These overlap their parent stages and must NOT
+  // be added to readMs/coarseMs/aggregateMs or to the wall clock.
+  readWaitMs: number; toneMatchMs: number; restoreSampleMs: number;
+  rgbMergeMs: number; fineWasmReadyMs: number;
+  coarseBinMs: number; coarseComputeMs: number; coarseUpsampleMs: number;
+  groupAverageMs: number; fineAggregateMs: number; coarseAggregateMs: number;
+  coarseSampleMs: number; luminanceMs: number;
 };
 export type StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse = {
   type: "analyze-raw-coc2-stripe-result"; requestId: number; y: number; height: number; groupCount: number;

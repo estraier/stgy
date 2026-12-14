@@ -600,6 +600,11 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
   const timings: StfFineAnalysisTimings = {
     readMs: 0, fineComputeMs: 0, fineCopyMs: 0, coarseMs: 0,
     accumulateMs: 0, aggregateMs: 0, totalMs: 0, wasmCalls: 0, jsCalls: 0,
+    readWaitMs: 0, toneMatchMs: 0, restoreSampleMs: 0,
+    rgbMergeMs: 0, fineWasmReadyMs: 0,
+    coarseBinMs: 0, coarseComputeMs: 0, coarseUpsampleMs: 0,
+    groupAverageMs: 0, fineAggregateMs: 0, coarseAggregateMs: 0,
+    coarseSampleMs: 0, luminanceMs: 0,
   };
   const width = reader!.width;
   const regionY = Math.max(0, y - analysisHalo);
@@ -648,15 +653,21 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     return request;
   };
   let pendingRead = startRead(0);
+  const wasmReadyStartedAt = performance.now();
   let fineWasm = await getFineWasm();
+  timings.fineWasmReadyMs = performance.now() - wasmReadyStartedAt;
   for (let imageIndex = 0; imageIndex < reader!.imageCount; imageIndex += 1) {
     const readStart = performance.now();
     const linear = await pendingRead;
+    timings.readWaitMs += performance.now() - readStart;
     if (imageIndex + 1 < reader!.imageCount) pendingRead = startRead(imageIndex + 1);
+    const toneStartedAt = performance.now();
     const lut = toneMatchLuts![imageIndex];
     if (lut) applyStfToneMatchInPlace(linear, gains![imageIndex], scaledLogs![imageIndex], lut);
+    timings.toneMatchMs += performance.now() - toneStartedAt;
     timings.readMs += performance.now() - readStart;
     if (imageIndex === restoreReferenceIndex) {
+      const restoreStartedAt = performance.now();
       // Sample only the core rows, not the halo read for Sobel. No second
       // read or full-resolution reference transfer is needed.
       const core = linear.subarray(coreOffsetY * width * 3, (coreOffsetY + height) * width * 3);
@@ -664,9 +675,11 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
         ? core.slice() : core;
       if (reference !== core) applyStfToneMatchInPlace(reference, gains![imageIndex], scaledLogs![imageIndex]);
       referenceSample = sampleStfRestoreStripe(reference, width, reader!.height, y);
+      timings.restoreSampleMs += performance.now() - restoreStartedAt;
     }
 
     if (includeSource || includeLuminance) {
+      const mergeStartedAt = performance.now();
       const mergeWeight = weights![imageIndex];
       for (let localY = 0; localY < height; localY += 1) {
         const sourceStart = (coreOffsetY + localY) * width * 3;
@@ -675,6 +688,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
           linearAccumulator[targetStart + offset] += linear[sourceStart + offset] * mergeWeight;
         }
       }
+      timings.rgbMergeMs += performance.now() - mergeStartedAt;
     }
 
     const fineLinear = linear.subarray(fineOffsetInRead, fineOffsetInRead + finePixels * 3);
@@ -708,7 +722,12 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     buildStfAreaBinnedCoarseSharpnessInto(linear, width, reader!.height, regionY,
       STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS,
       coarseGroups.subarray(coarseBase, coarseBase + corePixels),
-      coarseChannelFloors![imageIndex], areaBinGeometry!, y, true);
+      coarseChannelFloors![imageIndex], areaBinGeometry!, y, true, false,
+      (stage, ms) => {
+        if (stage === "bin") timings.coarseBinMs += ms;
+        else if (stage === "sobel") timings.coarseComputeMs += ms;
+        else timings.coarseUpsampleMs += ms;
+      });
     timings.coarseMs += performance.now() - coarseStart;
     const accumulateStart = performance.now();
     for (let localY = 0; localY < height; localY += 1) {
@@ -724,6 +743,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
 
   const aggregateStart = performance.now();
   const packedFineGroups = coherentPackedFine ?? new Float32Array(corePixels * groupCount);
+  const groupAverageStartedAt = performance.now();
   for (let group = 0; group < groupCount; group += 1) {
     const count = groupImageCounts![group];
     const inverse = 1 / count;
@@ -736,20 +756,28 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
     }
   }
 
+  timings.groupAverageMs = performance.now() - groupAverageStartedAt;
   // Preserve the original per-group Float32 averaging and the unswizzled
   // Float64 P50 sampling values; only move the geometric mean into this Worker.
   const coc2 = cocTau !== undefined ? new Float32Array(corePixels) : undefined;
   let fine: Float32Array;
+  const fineAggregateStartedAt = performance.now();
   if (coc2) {
     fine = new Float32Array(corePixels);
     buildStfFineAndCoC2FromGroupsInto(packedFineGroups, groupFNumbers!, groupWeights!, cocTau!, fine, coc2);
   } else {
     fine = buildStfFineGeometricMeanFromDerived(packedFineGroups, groupCount, groupWeights!);
   }
+  timings.fineAggregateMs = performance.now() - fineAggregateStartedAt;
+  const coarseAggregateStartedAt = performance.now();
   const coarse = buildStfCoarseGeometricMeanFromDerived(coarseGroups, groupCount, groupWeights!);
+  timings.coarseAggregateMs = performance.now() - coarseAggregateStartedAt;
+  const coarseSampleStartedAt = performance.now();
   const coarseSampleValues: number[] = [];
   appendPersistentCoarseSamplesFromStripe(coarseSampleValues, coarseGroups, groupCount,
     width, y, height, buildStfSampleGrid(width, reader!.height), groupWeights!);
+  timings.coarseSampleMs = performance.now() - coarseSampleStartedAt;
+  const luminanceStartedAt = performance.now();
   const luminance = includeLuminance ? new Float32Array(corePixels) : undefined;
   if (luminance) {
     // Convert the exact Float32 RGB merge, in the Worker stripe, before transfer.
@@ -761,6 +789,7 @@ async function analyzeStripe(y: number, height: number, includeSource: boolean,
         + 0.7152 * linearAccumulator[rgb + 1] + 0.0722 * linearAccumulator[rgb + 2]);
     }
   }
+  timings.luminanceMs = performance.now() - luminanceStartedAt;
   timings.aggregateMs = performance.now() - aggregateStart;
   timings.totalMs = performance.now() - startedAt;
   return { linear: luminance ? new Float32Array(0) : linearAccumulator, luminance, fine, coarse, coc2,

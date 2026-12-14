@@ -41,6 +41,14 @@ const interiorCases = [
   { width: 53, height: 40, scale: 2.7, mode: "dark", sha256: "88d60cce3deb95f77fe57af8325dd5ace19adb67525e5e950c62f02e6bdae439" },
   { width: 71, height: 83, scale: 1, mode: "random", sha256: "9350119f3b6a4694cd2dc97c4e5ec2b4fda377642595fd3edb10131e171c4a65" },
   { width: 71, height: 83, scale: 0.6, mode: "dark", sha256: "350d81f22d15575793024b3868923056fcab007ec0adc63974cb81bb28b49440" },
+  // Reference digests from the unoptimized 2026-12-13 WASM. Include odd/even
+  // boundaries, fractional/integer scales, floor/subnormal, HDR fallback and
+  // large-radius cases. Any altered Float32 output fails the asset check.
+  { width: 17, height: 23, scale: 0.6, mode: "dark", sha256: "acd5e8cd3c7825abaf0b3dd6e870ffed343e23c55506ef86fdbac40e1b776651" },
+  { width: 64, height: 53, scale: 1.058, mode: "random", sha256: "c662a88d25999551c72cad75643898266159531d4afb8ce4cb856e1365529506" },
+  { width: 47, height: 55, scale: 2.7, mode: "hdr", sha256: "4f07c4798e4982f9b6c07f40d599881324f6b0ff26da73c2ba67bf72c7f6721d" },
+  { width: 64, height: 59, scale: 1, mode: "black", sha256: "66026fdcd1ce585b7abed7189e9668dec2b7107f74de10c6fc3f4d373bd527bc" },
+  { width: 67, height: 49, scale: 8.1, mode: "random", sha256: "560a7a4d217e56d9cbd98ecfbc9df9bb4ded44416fda09f4d83788f3e87a416a" },
 ];
 
 function makeInput(pixelCount, mode) {
@@ -49,7 +57,8 @@ function makeInput(pixelCount, mode) {
   for (let i = 0; i < input.length; i++) {
     seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
     const noise = (seed >>> 0) / 0x100000000;
-    input[i] = mode === "dark" ? noise * 0.002 : noise * 1.8;
+    input[i] = mode === "black" ? 0 : mode === "hdr" ? noise * 1500
+      : mode === "dark" ? noise * 0.002 : noise * 1.8;
   }
   return input;
 }

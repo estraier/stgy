@@ -242,14 +242,21 @@ export function buildStfAreaBinnedCoarseSharpnessInto(
   linear: Float32Array, width: number, fullHeight: number, regionY: number,
   targetPixels: number, output: Float32Array, floors: StfRelativeChannelFloors,
   geometry?: StfAreaBinGeometry, outputY = regionY, accumulate = false, naive = false,
+  onStageTiming?: (stage: "bin" | "sobel" | "upsample", ms: number) => void,
 ): void {
+  const binStartedAt = onStageTiming ? performance.now() : 0;
   const binned = binStfLinearRegionArea(linear, width, fullHeight, regionY, targetPixels, geometry);
+  if (onStageTiming) onStageTiming("bin", performance.now() - binStartedAt);
+  const sobelStartedAt = onStageTiming ? performance.now() : 0;
   const coarse = new Float32Array(binned.width * binned.height);
   buildStfRelativeCoarseSharpnessMapInto(
     binned.linear, binned.width, binned.height, coarse, floors, naive,
   );
+  if (onStageTiming) onStageTiming("sobel", performance.now() - sobelStartedAt);
+  const upsampleStartedAt = onStageTiming ? performance.now() : 0;
   upsampleStfAreaBinSharpnessInto(
     coarse, binned.width, binned.firstBinY, binned.fullBinHeight,
     output, width, fullHeight, outputY, geometry, accumulate,
   );
+  if (onStageTiming) onStageTiming("upsample", performance.now() - upsampleStartedAt);
 }

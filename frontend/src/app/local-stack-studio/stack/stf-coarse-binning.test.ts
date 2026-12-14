@@ -66,6 +66,21 @@ describe("STF production full-information area-binned 1MP Sobel", () => {
     }
   });
 
+  test("Phase 0 optional bin/Sobel/upsample callbacks do not change Float32 output", () => {
+    const width = 151, height = 113, targetPixels = 2200;
+    const source = testImage(width, height);
+    const base = new Float32Array(width * height);
+    const instrumented = new Float32Array(width * height);
+    const measured: Array<{ stage: string; ms: number }> = [];
+    buildStfAreaBinnedCoarseSharpnessInto(source, width, height, 0, targetPixels, base, floors);
+    buildStfAreaBinnedCoarseSharpnessInto(source, width, height, 0, targetPixels,
+      instrumented, floors, undefined, 0, false, false,
+      (stage, ms) => measured.push({ stage, ms }));
+    expect(instrumented).toEqual(base);
+    expect(measured.map((v) => v.stage)).toEqual(["bin", "sobel", "upsample"]);
+    expect(measured.every((v) => Number.isFinite(v.ms) && v.ms >= 0)).toBe(true);
+  });
+
   test("a constant image remains constant after true area binning", () => {
     const width = 103, height = 77;
     const linear = new Float32Array(width * height * 3);

@@ -7,7 +7,7 @@ import {
 import type { LinearMergeStripeJob } from "./linear-merge-pool";
 import type { StfGateGaussianStrength } from "./stf-gate-gaussian";
 import type { StfGaussianBackendChoice } from "./stf-gate-gaussian-wasm";
-import type { StfBlurJobTiming } from "./stf-performance-metrics";
+import type { StfAnalysisJobHostTiming, StfBlurJobTiming } from "./stf-performance-metrics";
 import {
   STF_ADDITIONAL_BLUR_MAX_WORKERS, type StfPerImageChannelFloors,
   type StfSampleGrid, validateStfPerImageChannelFloors,
@@ -57,8 +57,12 @@ export class StfAdditionalBlurWorkerPool {
   }
   runRawCoC2AnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean, tau: number,
     onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>,
-    analysisMode: "normal", includeLuminance = false) {
-    return this.runJobs(jobs, (client, job) => client.analyzeRawCoC2Stripe(job, includeSource, analysisMode, tau, includeLuminance), onComplete);
+    analysisMode: "normal", includeLuminance = false,
+    onHostTiming?: (job: LinearMergeStripeJob, timing: StfAnalysisJobHostTiming) => void) {
+    return this.runJobs(jobs, (client, job) => client.analyzeRawCoC2Stripe(job, includeSource, analysisMode, tau, includeLuminance),
+      onComplete, onHostTiming, (r) => r.linear.byteLength + r.fine.byteLength + r.coarse.byteLength +
+        r.coarseSamples.byteLength + (r.coc2?.byteLength ?? 0) + (r.luminance?.byteLength ?? 0) +
+        (r.referenceSample?.sums.byteLength ?? 0));
   }
   sampleWeightedLuminanceStripes(jobs: readonly LinearMergeStripeJob[],
     onComplete: (job: LinearMergeStripeJob, luminance: Float32Array, completed: number, total: number) => void | Promise<void>) {
@@ -210,24 +214,33 @@ export class StfAdditionalBlurWorkerPool {
   }
   private async runJobs<Result>(jobs: readonly LinearMergeStripeJob[],
     run: (client: StfAdditionalBlurWorkerClient, job: LinearMergeStripeJob) => Promise<Result>,
-    onComplete: (job: LinearMergeStripeJob, result: Result, completed: number, total: number) => void | Promise<void>): Promise<void> {
+    onComplete: (job: LinearMergeStripeJob, result: Result, completed: number, total: number) => void | Promise<void>,
+    onHostTiming?: (job: LinearMergeStripeJob, timing: StfAnalysisJobHostTiming) => void,
+    returnedBytes?: (result: Result) => number): Promise<void> {
     let nextJob = 0, completed = 0;
     let firstError: Error | null = null;
-    const runWorker = async (client: StfAdditionalBlurWorkerClient) => {
+    const runWorker = async (client: StfAdditionalBlurWorkerClient, workerSlot: number) => {
       while (!firstError) {
         const index = nextJob++;
         if (index >= jobs.length) return;
         try {
+          const dispatchedAt = onHostTiming ? performance.now() : 0;
           const result = await run(client, jobs[index]);
+          const receivedAt = onHostTiming ? performance.now() : 0;
           completed++;
           await onComplete(jobs[index], result, completed, jobs.length);
+          if (onHostTiming) onHostTiming(jobs[index], {
+            workerSlot, roundTripMs: receivedAt - dispatchedAt,
+            completionMs: performance.now() - receivedAt,
+            bytesReturned: returnedBytes?.(result) ?? 0,
+          });
         } catch (error) {
           if (!firstError) firstError = error instanceof Error ? error : new Error(String(error));
           throw firstError;
         }
       }
     };
-    await Promise.all(this.clients.map((client) => runWorker(client)));
+    await Promise.all(this.clients.map((client, index) => runWorker(client, index)));
     if (firstError) throw firstError;
   }
 }

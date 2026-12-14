@@ -168,22 +168,57 @@ static int stf_fine_sobel_core(int inputPtr, int outputPtr,
     blur_v(b, c, width, height, step, frac);
     blur_v(c, a, width, height, step, frac);
     blur_h(c, b, width, height, step, frac);
+    /* Boundary pixels retain the original clamp-aware interpolation.
+     * For the interior, skip per-pixel bound checks by addressing the same
+     * nearest/farther samples directly.  Keep the exact f64 operation order
+     * and the f32 rounding when accumulating each RGB channel. */
+    const int xStart = step + 1;
+    const int xEnd = width - step - 1;
+    const int yStart = step + 1;
+    const int yEnd = height - step - 1;
+    const int nearRow = step * width;
+    const int farRow = (step + 1) * width;
+#define ACCUMULATE_SOBEL(PIXEL, GX, GY) do { \
+      const double gx = (GX); \
+      const double gy = (GY); \
+      const double magnitude = (float)__builtin_sqrt(gx * gx + gy * gy); \
+      double brightness = ((double)a[PIXEL] + (double)b[PIXEL]) * 0.5; \
+      if (brightness < 0.0) brightness = 0.0; \
+      const double reciprocal = brightness_reciprocal(lut, brightness, floors[channel]); \
+      const double normalized = magnitude * reciprocal; \
+      output[PIXEL] = (float)((double)output[PIXEL] + normalized * normalized * weights[channel]); \
+    } while (0)
     for (int y = 0; y < height; y++) {
       const int row = y * width;
-      for (int x = 0; x < width; x++) {
+      int x = 0;
+      if (y >= yStart && y < yEnd && xStart < xEnd) {
+        for (; x < xStart; x++) {
+          const int pixel = row + x;
+          ACCUMULATE_SOBEL(pixel,
+            (sample_h(a, row, width, x, 1, step, frac) - sample_h(a, row, width, x, -1, step, frac)) * 0.5,
+            (sample_v(b, x, width, height, y, 1, step, frac) - sample_v(b, x, width, height, y, -1, step, frac)) * 0.5);
+        }
+        for (; x < xEnd; x++) {
+          const int pixel = row + x;
+          const double hPosNear = (double)a[pixel + step];
+          const double hNegNear = (double)a[pixel - step];
+          const double vPosNear = (double)b[pixel + nearRow];
+          const double vNegNear = (double)b[pixel - nearRow];
+          const double hPos = frac > 0.0 ? hPosNear + ((double)a[pixel + step + 1] - hPosNear) * frac : hPosNear;
+          const double hNeg = frac > 0.0 ? hNegNear + ((double)a[pixel - step - 1] - hNegNear) * frac : hNegNear;
+          const double vPos = frac > 0.0 ? vPosNear + ((double)b[pixel + farRow] - vPosNear) * frac : vPosNear;
+          const double vNeg = frac > 0.0 ? vNegNear + ((double)b[pixel - farRow] - vNegNear) * frac : vNegNear;
+          ACCUMULATE_SOBEL(pixel, (hPos - hNeg) * 0.5, (vPos - vNeg) * 0.5);
+        }
+      }
+      for (; x < width; x++) {
         const int pixel = row + x;
-        const double gx = (sample_h(a, row, width, x, 1, step, frac) -
-                           sample_h(a, row, width, x, -1, step, frac)) * 0.5;
-        const double gy = (sample_v(b, x, width, height, y, 1, step, frac) -
-                           sample_v(b, x, width, height, y, -1, step, frac)) * 0.5;
-        const double magnitude = (float)__builtin_sqrt(gx * gx + gy * gy);
-        double brightness = ((double)a[pixel] + (double)b[pixel]) * 0.5;
-        if (brightness < 0.0) brightness = 0.0;
-        const double reciprocal = brightness_reciprocal(lut, brightness, floors[channel]);
-        const double normalized = magnitude * reciprocal;
-        output[pixel] = (float)((double)output[pixel] + normalized * normalized * weights[channel]);
+        ACCUMULATE_SOBEL(pixel,
+          (sample_h(a, row, width, x, 1, step, frac) - sample_h(a, row, width, x, -1, step, frac)) * 0.5,
+          (sample_v(b, x, width, height, y, 1, step, frac) - sample_v(b, x, width, height, y, -1, step, frac)) * 0.5);
       }
     }
+#undef ACCUMULATE_SOBEL
   }
   for (int pixel = 0; pixel < count; pixel++) {
     double v = (double)output[pixel];

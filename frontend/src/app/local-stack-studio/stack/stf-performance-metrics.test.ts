@@ -3,7 +3,11 @@ import { StfBlurTimingSummary, StfFineTimingSummary } from "./stf-performance-me
 test("fine analysis breakdown sums overlapping Worker stripes without changing wall time", () => {
   const stats = new StfFineTimingSummary();
   const stripe = { readMs: 10, fineComputeMs: 20, fineCopyMs: 4, coarseMs: 12,
-    accumulateMs: 2, aggregateMs: 5, totalMs: 65, wasmCalls: 7, jsCalls: 0 };
+    accumulateMs: 2, aggregateMs: 5, totalMs: 65, wasmCalls: 7, jsCalls: 0,
+    readWaitMs: 6, toneMatchMs: 3, restoreSampleMs: 0, rgbMergeMs: 1,
+    fineWasmReadyMs: 0, coarseBinMs: 3, coarseComputeMs: 4, coarseUpsampleMs: 5,
+    groupAverageMs: 1, fineAggregateMs: 2, coarseAggregateMs: 1,
+    coarseSampleMs: 0.5, luminanceMs: 0.5 };
   stats.record(stripe);
   stats.record({ ...stripe, totalMs: 70, wasmCalls: 6, jsCalls: 1 });
   const stages: Array<{ label: string; ms: number }> = [];
@@ -35,4 +39,53 @@ test("blur timing separates preparation and in-worker compute from round trips",
   expect(stages.find((s) => s.label.includes("slowest Worker"))?.ms).toBe(25);
   expect(details.join(" ")).toContain("2 stripes");
   expect(details.join(" ")).toContain("overlap");
+});
+
+
+test("Phase 0 child breakdown, Worker lanes and main-thread assembly stay separate from wall time", () => {
+  const stats = new StfFineTimingSummary();
+  const stripe = {
+    readMs: 10, readWaitMs: 6, toneMatchMs: 3, restoreSampleMs: 0,
+    rgbMergeMs: 8, fineWasmReadyMs: 0,
+    fineComputeMs: 20, fineCopyMs: 4, coarseMs: 12,
+    coarseBinMs: 3, coarseComputeMs: 4, coarseUpsampleMs: 5,
+    accumulateMs: 2, aggregateMs: 15, groupAverageMs: 2, fineAggregateMs: 8,
+    coarseAggregateMs: 3, coarseSampleMs: 1, luminanceMs: 1,
+    totalMs: 70, wasmCalls: 7, jsCalls: 0,
+  };
+  stats.record(stripe);
+  stats.record({ ...stripe, totalMs: 80 });
+  stats.recordHost({ workerSlot: 0, roundTripMs: 75, completionMs: 5, bytesReturned: 128 });
+  stats.recordHost({ workerSlot: 1, roundTripMs: 85, completionMs: 3, bytesReturned: 256 });
+  stats.recordAssembly({ mapCopyMs: 2, volumeMs: 1, sampleMs: 0.5, progressMs: 0.2 });
+  stats.recordAssembly({ mapCopyMs: 1, volumeMs: 0.5, sampleMs: 0.4, progressMs: 0.1 });
+  const stages: Array<{ label: string; ms: number }> = [];
+  const details: string[] = [];
+  stats.report((label, ms) => stages.push({ label, ms }), details, 90);
+  const get = (label: string) => stages.find((stage) => stage.label.includes(label))?.ms;
+  expect(get("[wall time, all stripes]")).toBe(90);
+  expect(get("Coarse area binning")).toBe(6);
+  expect(get("Coarse 1MP Sobel")).toBe(8);
+  expect(get("Coarse upsample + group add")).toBe(10);
+  expect(get("Fine geometric mean + CoC2")).toBe(16);
+  expect(get("Luminance conversion")).toBe(2);
+  expect(get("RGB weighted merge")).toBe(16);
+  expect(get("host round trips")).toBe(160);
+  expect(get("host map copies")).toBe(3);
+  expect(get("Worker lane 1 round trips")).toBe(75);
+  expect(get("Worker lane 2 round trips")).toBe(85);
+  expect(stats.maxStripeMs).toBe(80);
+  expect(stats.assemblyCount).toBe(2);
+  expect(stats.bytesReturned).toBe(384); // payload bytes, not JS heap peak
+  expect(details.join(" ")).toContain("NOT wall time");
+});
+
+test("Phase 0 ignores corrupt timings without contaminating totals", () => {
+  const stats = new StfFineTimingSummary();
+  stats.recordHost({ workerSlot: -1, roundTripMs: 5, completionMs: 1, bytesReturned: 10 });
+  stats.recordHost({ workerSlot: 0, roundTripMs: Number.NaN, completionMs: 1, bytesReturned: 10 });
+  stats.recordAssembly({ mapCopyMs: -1, volumeMs: 1, sampleMs: 1, progressMs: 1 });
+  expect(stats.hostCount).toBe(0);
+  expect(stats.assemblyCount).toBe(0);
+  expect(stats.bytesReturned).toBe(0);
 });
