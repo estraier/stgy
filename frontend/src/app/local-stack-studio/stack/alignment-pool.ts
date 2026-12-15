@@ -92,7 +92,7 @@ export async function runAlignmentPool<Ready, Result>({
   createClient: () => AlignmentPoolClient<Ready, Result>;
   hardwareConcurrency?: number | null;
   onReady?: (workerIndex: number, ready: Ready) => void;
-  onJobStart?: (job: AlignmentPoolJob, workerIndex: number) => void;
+  onJobStart?: (job: AlignmentPoolJob, workerIndex: number, workerCount: number) => void;
   onJobComplete?: (
     job: AlignmentPoolJob,
     workerIndex: number,
@@ -182,7 +182,7 @@ export async function runAlignmentPool<Ready, Result>({
         try {
           if (jobReady) await jobReady(job.id);
           if (fatalError) return;
-          onJobStart?.(job, workerIndex);
+          onJobStart?.(job, workerIndex, initializedClients.length);
           const result = await client.align(
             job.id,
             job.fileName,
@@ -243,7 +243,7 @@ export async function runProgressivePipelinedPool<Ready, Result>({
   /** Resolves when both the reference and this target have 8MP frames. */
   refinementReady?: (id: number) => Promise<void>;
   onStageEvent?: (job: AlignmentPoolJob, workerIndex: number, stage: string) => void;
-  onJobStart?: (job: AlignmentPoolJob, workerIndex: number) => void;
+  onJobStart?: (job: AlignmentPoolJob, workerIndex: number, workerCount: number) => void;
   onJobComplete?: (job: AlignmentPoolJob, workerIndex: number,
     outcome: { result: Result } | { error: Error }) => void;
 }): Promise<AlignmentPoolResult<Ready, Result>> {
@@ -299,7 +299,7 @@ export async function runProgressivePipelinedPool<Ready, Result>({
         try {
           if (coarseReady) await coarseReady(job.id);
           if (fatalError) break;
-          onJobStart?.(job, index);
+          onJobStart?.(job, index, initialized.length);
           onStageEvent?.(job, index, "orb-1mp-start");
           await client.alignCoarse(job.id, job.fileName, copyGrayBytes(job.frame), job.frame.exposureScalar);
           onStageEvent?.(job, index, "orb-1mp-ready");

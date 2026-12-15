@@ -82,7 +82,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
     : options.mode === "exp-raw-denoise" ? "raw-denoise"
     : options.mode === "exp-raw-inverse-noise-c-coc2" ? "raw-inverse-noise-c-over-coc2"
     : null;
-  const manualGate = experimentMode ? "off" : options.manualGate ?? "off";
+  const manualGate = options.mode === "none" || experimentMode ? "off" : options.manualGate ?? "off";
   const manualGateProcessMode = manualGate === "edit" ? STF_MANUAL_GATE_EDIT_PROCESS_MODE : manualGate;
   const restoreGateOnly = options.mode === "gate-restore";
   const gateOnly = options.mode === "gate-blur" || restoreGateOnly || experimentMode !== null;

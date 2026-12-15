@@ -331,3 +331,40 @@ describe("alignment worker pool", () => {
   });
 
 });
+
+
+// Both paths use the initialized worker count in the controller's progress text.
+for (const progressive of [false, true]) {
+  for (const [jobCount, hardware, failOne, expected] of [
+    [6, 10, false, 4], [2, 10, false, 2], [6, 2, false, 2], [6, 10, true, 3],
+  ] as const) {
+    test(`progress reports ${expected} workers (progressive=${progressive}, jobs=${jobCount}, hardware=${hardware}, failOne=${failOne})`, async () => {
+      const counts: number[] = [];
+      let created = 0;
+      const withFine = () => ({ ...frame(), refinement: frame() });
+      const opts = {
+        jobs: Array.from({ length: jobCount }, (_, id) => ({ id, fileName: `${id}.tif`, frame: withFine() })),
+        referenceFrame: withFine(), hardwareConcurrency: hardware,
+        createClient: () => {
+          const workerId = created++;
+          return {
+            async initialize() {
+              if (failOne && workerId === 0) throw new Error("mock init failure");
+              return { workerId };
+            },
+            async align(id: number) { return { id, workerId }; },
+            async alignCoarse(id: number) { return { id, workerId }; },
+            async refine(id: number) { return { id, workerId }; },
+            terminate() {},
+          };
+        },
+        onJobStart: (_job: unknown, _workerIndex: number, count: number) => { counts.push(count); },
+      };
+      const result = progressive ? await runProgressivePipelinedPool({ ...opts, async prepareRefinement() {} })
+        : await runAlignmentPool(opts);
+      expect(result.workerCount).toBe(expected);
+      expect(counts).toEqual(Array(jobCount).fill(expected));
+      expect(result.successes).toHaveLength(jobCount);
+    });
+  }
+}

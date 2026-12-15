@@ -48,7 +48,7 @@ function setup() {
   const stfPostprocessMode = { value: "blur-medium" };
   const stfManualGate = { value: "edit" };
   const context = vm.createContext({
-    stfPostprocessMode, stfManualGate,
+    stfPostprocessMode, stfManualGate, mergeMode: { value: "stf" },
     previousStfManualRestoreReferenceMode: false,
     isStfRestoreModeSelected: () => stfPostprocessMode.value.startsWith("restore"),
     stfManualEditor: { hasSmartStrokes: true, discardSmartStrokes: () => { discarded++; return 1; } },
@@ -56,10 +56,16 @@ function setup() {
     manualGatePreparingGeneration: 0,
     manualGatePendingAlignedPreview: null,
     processingActive: false, processButton: { disabled: false },
-    updateStfPostprocessOptionsVisibility: () => { visibilityUpdates++; },
+    updateStfPostprocessOptionsVisibility: () => {
+      visibilityUpdates++;
+      vm.runInContext("updateProcessButtonAvailability()", context);
+    },
     prepareStfManualEditorBackground: () => { preparations++; return Promise.resolve(); },
   });
-  vm.runInContext(helperFor("isStfExperimentModeSelected"), context);
+  for (const name of ["isStfExperimentModeSelected", "isStfManualGateActive",
+    "updateProcessButtonAvailability", "isStfManualSessionCurrent"]) {
+    vm.runInContext(helperFor(name), context);
+  }
   return {
     context, stfPostprocessMode, stfManualGate,
     get discarded() { return discarded; },
@@ -175,7 +181,7 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     stfPostprocessMode,
     stfPostprocessTuneExpanded: false,
     mergeMode: { value: "stf" },
-    processingActive: false,
+    processingActive: false, manualGateBackgroundPreparing: false, processButton: { disabled: false },
     stfPostprocessPrimaryOptions,
     stfPostprocessTune,
     stfPostprocessTuneChevron: element(),
@@ -197,7 +203,8 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     stfSubjectArea,
   });
   for (const name of ["isStfExperimentModeSelected", "isStfNoiseCExperimentSelected",
-    "isStfRestoreModeSelected", "updateStfPostprocessOptionsVisibility"]) {
+    "isStfRestoreModeSelected", "isStfManualGateActive", "updateProcessButtonAvailability",
+    "updateStfPostprocessOptionsVisibility"]) {
     vm.runInContext(helperFor(name), context);
   }
   const update = () => vm.runInContext("updateStfPostprocessOptionsVisibility()", context);
@@ -227,4 +234,85 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
   expect(stfPostprocessPrimaryOptions.classList.values.has("flex")).toBe(true);
   expect(stfPostprocessTune.classList.values.has("hidden")).toBe(false);
   expect(stfSubjectArea.disabled).toBe(true); // none Area guard and 0% sigmoid
+});
+
+for (const mode of ["blur-medium", "restore", "gate-blur", "exp-raw-ratio"]) {
+  test(`switching ${mode} to None releases the Process lock without losing strokes`, () => {
+    const state = setup();
+    state.stfPostprocessMode.value = mode;
+    state.context.manualGateBackgroundPreparing = true;
+    state.context.processButton.disabled = true;
+    state.context.manualGatePendingAlignedPreview = { generation: 0 };
+    vm.runInContext(handlerFor("stfPostprocessMode"), state.context);
+    state.stfPostprocessMode.value = "none";
+    vm.runInContext("handler()", state.context);
+    expect(state.context.processButton.disabled).toBe(false);
+    expect(state.context.manualGateBackgroundPreparing).toBe(false);
+    expect(state.context.manualGatePendingAlignedPreview).toBeNull();
+    expect(vm.runInContext("isStfManualSessionCurrent(0)", state.context)).toBe(false);
+    expect(state.stfManualGate.value).toBe("edit");
+    expect(state.discarded).toBe(0);
+    // A stale manual preparation flag cannot re-lock None.
+    state.context.manualGateBackgroundPreparing = true;
+    vm.runInContext("updateProcessButtonAvailability()", state.context);
+    expect(state.context.processButton.disabled).toBe(false);
+    state.context.processingActive = true;
+    vm.runInContext("updateProcessButtonAvailability()", state.context);
+    expect(state.context.processButton.disabled).toBe(true);
+  });
+}
+
+test("a late manual preview completion cannot re-lock None or unlock an active Process", async () => {
+  const state = setup();
+  let release!: (value: null) => void;
+  const pending = new Promise<null>((resolve) => { release = resolve; });
+  const el = () => ({ classList: { add() {}, remove() {} }, textContent: "" });
+  Object.assign(state.context, {
+    manualGatePreparedSessionId: null,
+    stfManualCanvasContainer: el(), stfManualStatus: el(),
+    inputFiles: { files: [{ name: "a.tif" }] },
+    chooseQuickStfManualReferenceFile: () => pending,
+  });
+  Object.assign(state.context.stfManualEditor, { clearAlignedReference() {}, setEnabled() {} });
+  vm.runInContext(helperFor("prepareStfManualEditorBackground"), state.context);
+  // Preserve real preparation function: the test's setup normally stubs it.
+  const preparation = vm.runInContext("prepareStfManualEditorBackground()", state.context);
+  expect(state.context.processButton.disabled).toBe(true);
+  vm.runInContext(handlerFor("stfPostprocessMode"), state.context);
+  state.stfPostprocessMode.value = "none";
+  vm.runInContext("handler()", state.context);
+  expect(state.context.processButton.disabled).toBe(false);
+  state.context.processingActive = true;
+  vm.runInContext("updateProcessButtonAvailability()", state.context);
+  release(null);
+  await preparation;
+  expect(state.context.processButton.disabled).toBe(true);
+  expect(state.context.manualGateBackgroundPreparing).toBe(false);
+  state.context.processingActive = false;
+  vm.runInContext("updateProcessButtonAvailability()", state.context);
+  // A new call to prepare the editor while hidden must be a no-op.
+  await vm.runInContext("prepareStfManualEditorBackground()", state.context);
+  expect(state.context.processButton.disabled).toBe(false);
+  expect(state.context.manualGatePreparingGeneration).toBe(2);
+});
+
+test("Process with None ignores the hidden manual editor even if its stroke is unfinished", async () => {
+  const state = setup();
+  state.stfPostprocessMode.value = "none";
+  state.context.manualGateBackgroundPreparing = true;
+  state.context.stfManualEditor.isPainting = true;
+  const stopBeforeMerge = new Error("stop before merge");
+  Object.assign(state.context, {
+    processClickedThisSession: false,
+    updateUsagePanelVisibility: () => {},
+    inputFiles: { files: [] }, naturalSortFiles: (files: unknown[]) => files,
+    showError: (error: Error) => { throw error; },
+    clearError: () => { throw stopBeforeMerge; },
+  });
+  vm.runInContext(handlerFor("processButton"), state.context);
+  let caught: unknown;
+  try { await vm.runInContext("handler()", state.context); } catch (error) { caught = error; }
+  expect(caught).toBe(stopBeforeMerge);
+  expect(state.stfManualGate.value).toBe("edit");
+  expect(state.discarded).toBe(0);
 });

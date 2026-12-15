@@ -813,9 +813,19 @@ async function loadStfManualQuickBitmap(file) {
   }
 }
 
+function isStfManualGateActive() {
+  return mergeMode.value === "stf" && stfPostprocessMode.value !== "none" &&
+    !isStfExperimentModeSelected() && stfManualGate.value !== "off";
+}
+
+/** One source of truth: hidden/inactive manual controls cannot lock Process. */
+function updateProcessButtonAvailability() {
+  processButton.disabled = processingActive ||
+    (isStfManualGateActive() && manualGateBackgroundPreparing);
+}
+
 function isStfManualSessionCurrent(generation) {
-  return generation === manualGatePreparingGeneration && mergeMode.value === "stf" &&
-    stfPostprocessMode.value !== "none" && stfManualGate.value !== "off";
+  return generation === manualGatePreparingGeneration && isStfManualGateActive();
 }
 
 function isStfManualPreviewCurrent(generation) {
@@ -1017,13 +1027,14 @@ async function showQuickStfManualPreview(file, generation) {
 
 /** Prepare a reference-only aligned preview without merging STF or Flow. */
 async function prepareStfManualEditorBackground() {
+  if (!isStfManualGateActive() || processingActive) return;
   const generation = ++manualGatePreparingGeneration;
   manualGateBackgroundPreparing = true;
   stfManualEditor.clearAlignedReference();
   manualGateAlignmentKey = null;
   manualGatePreparedSessionId = null;
   manualGatePendingAlignedPreview = null;
-  processButton.disabled = true;
+  updateProcessButtonAvailability();
   stfManualCanvasContainer.classList.add("hidden");
   stfManualEditor.setEnabled(false);
   stfManualStatus.classList.remove("hidden");
@@ -1031,7 +1042,7 @@ async function prepareStfManualEditorBackground() {
   if (!selectedFiles.length) {
     stfManualStatus.textContent = "Choose input files before editing the manual gate.";
     manualGateBackgroundPreparing = false;
-    if (!processingActive) processButton.disabled = false;
+    updateProcessButtonAvailability();
     return;
   }
   stfManualStatus.textContent = "Preparing aligned reference image...";
@@ -1113,7 +1124,7 @@ async function prepareStfManualEditorBackground() {
   } finally {
     if (generation === manualGatePreparingGeneration) {
       manualGateBackgroundPreparing = false;
-      if (!processingActive) processButton.disabled = false;
+      updateProcessButtonAvailability();
     }
   }
 }
@@ -1227,6 +1238,7 @@ function updateStfPostprocessOptionsVisibility() {
       ? "This setting is not used when area guard is none and sigmoid is 0%."
       : ""
     : "";
+  updateProcessButtonAvailability();
 }
 
 function selectedInternalMergeMode() {
@@ -1297,7 +1309,6 @@ listen(mergeMode, "change", () => {
     manualGatePreparingGeneration++;
     manualGateBackgroundPreparing = false;
     manualGatePendingAlignedPreview = null;
-    if (!processingActive) processButton.disabled = false;
   }
   updateMergeOptionsVisibility();
 });
@@ -1305,18 +1316,16 @@ let previousStfManualRestoreReferenceMode = isStfRestoreModeSelected();
 listen(stfPostprocessMode, "change", () => {
   const restoreReferenceChanged = previousStfManualRestoreReferenceMode !== isStfRestoreModeSelected();
   previousStfManualRestoreReferenceMode = isStfRestoreModeSelected();
-  if (stfPostprocessMode.value === "none") {
+  if (!isStfManualGateActive()) {
     manualGatePreparingGeneration++;
     manualGateBackgroundPreparing = false;
     manualGatePendingAlignedPreview = null;
-    if (!processingActive) processButton.disabled = false;
   }
   updateStfPostprocessOptionsVisibility();
   // Ordinary Postprocess changes only affect downstream processing. Do not
   // rebuild the aligned editor background (or discard its strokes) for them.
   // Only a change of the actual Restore display reference needs new colors.
-  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" &&
-      !isStfExperimentModeSelected() &&
+  if (isStfManualGateActive() && stfManualGate.value === "edit" &&
       (restoreReferenceChanged || (!manualGateAlignmentKey && !manualGateBackgroundPreparing))) {
     void prepareStfManualEditorBackground();
   }
@@ -1336,12 +1345,11 @@ listen(stfManualGate, "change", () => {
       manualGatePreparingGeneration++;
       manualGateBackgroundPreparing = false;
     }
-    // Gamma and Dominant still need the alignment key. Let an existing
-    // preparation finish rather than canceling it and failing on Process.
-    if (!processingActive) processButton.disabled = manualGateBackgroundPreparing;
+    // Weak/Medium/Strong and Dominant still need the alignment key. Let
+    // an existing preparation finish rather than canceling it.
   }
   updateStfPostprocessOptionsVisibility();
-  if (stfManualGate.value === "edit" && !manualGateBackgroundPreparing) {
+  if (isStfManualGateActive() && stfManualGate.value === "edit" && !manualGateBackgroundPreparing) {
     void prepareStfManualEditorBackground();
   }
 });
@@ -1349,7 +1357,7 @@ listen(stfReferenceFrame, "change", () => {
   // The reference photograph supplies the colors for FUTURE strokes. Existing
   // Smart strokes already contain their committed coverage in the unchanged
   // aligned output coordinates, and must not be discarded here.
-  if (stfManualGate.value === "edit" && stfPostprocessMode.value !== "none" && !isStfExperimentModeSelected()) {
+  if (isStfManualGateActive() && stfManualGate.value === "edit") {
     void prepareStfManualEditorBackground();
   }
 });
@@ -1364,8 +1372,8 @@ listen(alignmentMode, "change", () => {
   manualGateAlignmentKey = null;
   manualGatePreparedSessionId = null;
   stfManualEditor.reset();
-  if (stfManualGate.value !== "off" && mergeMode.value === "stf" &&
-      stfPostprocessMode.value !== "none") void prepareStfManualEditorBackground();
+  updateProcessButtonAvailability();
+  if (isStfManualGateActive()) void prepareStfManualEditorBackground();
 });
 
 updateToneControlLabels();
@@ -1502,16 +1510,16 @@ listen(infoButton, "click", () => {
 });
 
 listen(processButton, "click", async () => {
+  if (processingActive || (isStfManualGateActive() && manualGateBackgroundPreparing)) return;
   processClickedThisSession = true;
   updateUsagePanelVisibility();
   const selectedFiles = Array.from(inputFiles.files || []);
   let files = naturalSortFiles(selectedFiles);
-  if (stfManualEditor.isPainting) {
+  if (isStfManualGateActive() && stfManualEditor.isPainting) {
     showError(new Error("Finish the current Manual gate stroke before processing."));
     return;
   }
-  if (mergeMode.value === "stf" && stfPostprocessMode.value !== "none" &&
-      stfManualGate.value === "edit") {
+  if (isStfManualGateActive() && stfManualGate.value === "edit") {
     stfManualGate.value = STF_MANUAL_GATE_EDIT_PROCESS_MODE;
     manualGatePreparingGeneration++;
     updateStfPostprocessOptionsVisibility();
@@ -3742,11 +3750,11 @@ async function alignAndMergeFilesWithOpenCv(
               ...(pipeline ? { prepareRefinement: prepareProgressiveFine, coarseReady: coarseReadyByIndex,
                 refinementReady: fineReadyByIndex, coarsePreparation: coarsePreparation?.done }
                 : { jobReady: coarseReadyByIndex }),
-              onJobStart: (job) => {
+              onJobStart: (job, _workerIndex, activeWorkerCount) => {
                 started += 1;
                 setProgress(
                   `Aligning ${job.fileName} with ${algorithmLabel} feature matching ` +
-                  `(${phaseLabel}, ${Math.min(started, jobs.length)}/${jobs.length} started; ${workerLimit} workers)...`,
+                  `(${phaseLabel}, ${Math.min(started, jobs.length)}/${jobs.length} started; ${activeWorkerCount} workers)...`,
                 );
               },
               onJobComplete: () => {
@@ -7755,7 +7763,7 @@ function setProcessing(processing) {
   previewSaturation.disabled = processing || !currentStackResult;
   editButton.disabled = processing || !currentStackResult;
   infoButton.disabled = processing || !currentInfoReport;
-  processButton.disabled = processing;
+  updateProcessButtonAvailability();
   progressPanel.classList.toggle("hidden", !processing);
   updateAlignmentAvailability();
 }

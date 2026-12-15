@@ -284,3 +284,15 @@ test("EXP (raw noise/denoise) use independent ungated previews", () => {
     expect(() => resolveStfGateExpansionMultiplier(plan)).toThrow();
   }
 });
+
+
+test("None disables every manual gate mode without changing the selected UI value", () => {
+  for (const manualGate of STF_MANUAL_GATE_MODES) {
+    const options = { ...DEFAULT_STF_POSTPROCESS_OPTIONS, manualGate };
+    const plan = buildStfPostprocessPlan(options);
+    expect(plan.enabled).toBe(false);
+    expect(plan.manualGate).toBe("off");
+    expect(plan.manualGateProcessMode).toBe("off");
+    expect(options.manualGate).toBe(manualGate);
+  }
+});
