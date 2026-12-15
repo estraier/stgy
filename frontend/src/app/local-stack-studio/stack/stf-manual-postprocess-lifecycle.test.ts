@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
+import { STF_MANUAL_GATE_EDIT_PROCESS_MODE } from "./stf-postprocess-mode";
 
 const file = ts.createSourceFile("controller.ts", readFileSync(join(__dirname, "controller.ts"), "utf8"),
   ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
@@ -66,6 +67,33 @@ function setup() {
     get visibilityUpdates() { return visibilityUpdates; },
   };
 }
+
+test("Process from Edit selects Medium without discarding strokes", async () => {
+  const state = setup();
+  const stopBeforeMerge = new Error("stop before merge");
+  Object.assign(state.context, {
+    processClickedThisSession: false,
+    updateUsagePanelVisibility: () => {},
+    inputFiles: { files: [] },
+    naturalSortFiles: (files: unknown[]) => files,
+    mergeMode: { value: "stf" },
+    STF_MANUAL_GATE_EDIT_PROCESS_MODE,
+    clearError: () => { throw stopBeforeMerge; },
+  });
+  vm.runInContext(handlerFor("processButton"), state.context);
+  // Stop after the real pre-processing handler, before image work begins.
+  let caught: unknown;
+  try {
+    await vm.runInContext("handler()", state.context);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBe(stopBeforeMerge);
+  expect(state.stfManualGate.value).toBe("gamma2");
+  expect(state.context.manualGatePreparingGeneration).toBe(1);
+  expect(state.visibilityUpdates).toBe(1);
+  expect(state.discarded).toBe(0);
+});
 
 test("changing Postprocess strength does not discard Edit strokes or reload the aligned image", () => {
   const state = setup();

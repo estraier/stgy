@@ -178,14 +178,14 @@ describe("STF Manual gate selection", () => {
   test("selector order is Off, Edit, Weak, Medium, Strong, Dominant", () => {
     expect([...STF_MANUAL_GATE_MODES]).toEqual(["off", "edit", "gamma", "gamma2", "gamma3", "dominant"]);
   });
-  test("Off preserves legacy plan; Edit is computed as Gamma", () => {
+  test("Off preserves legacy plan; Edit is computed as Medium", () => {
     const legacy = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "blur-medium" });
     expect(legacy.manualGate).toBe("off");
     expect(legacy.manualGateProcessMode).toBe("off");
     expect(legacy.areaExponent).toBe(0.85);
     const edit = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "restore", manualGate: "edit" });
     expect(edit.manualGate).toBe("edit");
-    expect(edit.manualGateProcessMode).toBe("gamma");
+    expect(edit.manualGateProcessMode).toBe("gamma2");
     expect(edit.areaExponent).toBe(0.85);
     expect(edit.effectiveSubjectArea).toBe(0.3);
     const dominantNoSigmoid = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,

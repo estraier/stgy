@@ -106,7 +106,7 @@ import { buildStfSourceCacheKey, buildStfAlignmentCacheKey, prepareStfSourceForF
 import { selectUniqueStfInputs } from "./stf-input-selection";
 import { chooseAlignmentReferenceIndex } from "./alignment-reference";
 import { chooseEcc16WorkerCount, isEccOutOfMemoryError } from "./ecc-memory-budget";
-import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, stfGapGuardVolumePerMP, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_POSTPROCESS_GAP_GUARD_VALUES, STF_POSTPROCESS_GAUSSIAN_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
+import { buildStfPostprocessPlan, resolveStfGateExpansionMultiplier, stfGapGuardVolumePerMP, DEFAULT_STF_POSTPROCESS_OPTIONS, STF_MANUAL_GATE_EDIT_PROCESS_MODE, STF_MANUAL_GATE_MODES, STF_POSTPROCESS_MODE_VALUES, STF_POSTPROCESS_AREA_GUARD_VALUES, STF_POSTPROCESS_GAP_GUARD_VALUES, STF_POSTPROCESS_GAUSSIAN_VALUES, STF_SUBJECT_AREA_VALUES, STF_POSTPROCESS_SIGMOID_VALUES } from "./stf-postprocess-mode";
 import { chooseStfRestoreIndex, chooseStfRestoreReferenceIndex, blendStfRestoreStripe,
   resolveStfRestoreFeatherRadius } from "./stf-restore-blend";
 import { featherStfRestoreGateOptimized } from "./stf-restore-feather-wasm";
@@ -1512,7 +1512,7 @@ listen(processButton, "click", async () => {
   }
   if (mergeMode.value === "stf" && stfPostprocessMode.value !== "none" &&
       stfManualGate.value === "edit") {
-    stfManualGate.value = "gamma";
+    stfManualGate.value = STF_MANUAL_GATE_EDIT_PROCESS_MODE;
     manualGatePreparingGeneration++;
     updateStfPostprocessOptionsVisibility();
   }

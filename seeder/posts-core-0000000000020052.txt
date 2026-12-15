@@ -96,7 +96,7 @@ STFのPostprocessで「Tune」を開き、「Manual gate」を`Edit`にすると
 
 参照画像の下には、アイコンで示されたExposure（−4〜+4 EV）とClarity（−100〜+100）のスライダーが横1行で並びます。操作すると**エディタの参照表示**に直ちに反映され、その後のSmart brushは補正後の画像を色判定に使います。合成画像そのもの、確定済みの筆跡、合成後のTone設定は直接変更しません。Postprocessの設定やRestore用のReference frameを変えても、同じ位置合わせ座標の確定済み筆跡は保持されます。入力画像やAlignmentを変えた場合は無効になることがあります。
 
-編集後はManual gateを`Weak`、`Medium`、`Strong`、または`Dominant`にしてProcessします。Weak、Medium、Strongでは、赤ペンの中心で信頼度をそれぞれ1/2乗、1/4乗、1/6乗してから+0.05、+0.10、+0.15を加え、青ペンの中心では2乗、4乗、6乗してから−0.05、−0.10、−0.15を加えます。結果は[0,1]に収め、筆跡の境界では補正量を滑らかに減らし、塗っていない部分では元の値を維持します。`Dominant`はSobel由来の自動比率ではなく、手動マスクを直接使います。Manual gateが`Edit`のままProcessを押した場合は、自動的にWeakへ切り替わります。
+編集後はManual gateを`Weak`、`Medium`、`Strong`、または`Dominant`にしてProcessします。Weak、Medium、Strongでは、赤ペンの中心で信頼度をそれぞれ1/2乗、1/4乗、1/6乗してから+0.05、+0.10、+0.15を加え、青ペンの中心では2乗、4乗、6乗してから−0.05、−0.10、−0.15を加えます。結果は[0,1]に収め、筆跡の境界では補正量を滑らかに減らし、塗っていない部分では元の値を維持します。`Dominant`はSobel由来の自動比率ではなく、手動マスクを直接使います。Manual gateが`Edit`のままProcessを押した場合は、自動的にMediumへ切り替わります。
 
 ### Focus
 

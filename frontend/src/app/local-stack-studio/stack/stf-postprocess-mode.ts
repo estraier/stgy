@@ -23,6 +23,8 @@ export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
 export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
 export const STF_MANUAL_GATE_MODES = ["off", "edit", "gamma", "gamma2", "gamma3", "dominant"] as const;
 export type StfManualGateMode = (typeof STF_MANUAL_GATE_MODES)[number];
+/** Process from Edit uses Medium, both in the selector and the resolved plan. */
+export const STF_MANUAL_GATE_EDIT_PROCESS_MODE = "gamma2" as const;
 
 export type StfPostprocessOptions = {
   manualGate?: StfManualGateMode;
@@ -81,7 +83,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
     : options.mode === "exp-raw-inverse-noise-c-coc2" ? "raw-inverse-noise-c-over-coc2"
     : null;
   const manualGate = experimentMode ? "off" : options.manualGate ?? "off";
-  const manualGateProcessMode = manualGate === "edit" ? "gamma" : manualGate;
+  const manualGateProcessMode = manualGate === "edit" ? STF_MANUAL_GATE_EDIT_PROCESS_MODE : manualGate;
   const restoreGateOnly = options.mode === "gate-restore";
   const gateOnly = options.mode === "gate-blur" || restoreGateOnly || experimentMode !== null;
   const restoreEnabled = options.mode === "restore" || options.mode.startsWith("restore-blur-");
