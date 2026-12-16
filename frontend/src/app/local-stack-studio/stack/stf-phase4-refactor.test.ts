@@ -1,4 +1,4 @@
-/** Phase-4 route regression: the 11 EXPs retain their independent meaning,
+/** Phase-4 route regression: the 7 EXPs retain their independent meaning,
  * while Blur/Restore never run the removed Sobel-only Gate fallback. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,18 +26,17 @@ test("Phase 4 removes the unreachable Sobel-only production path without removin
   const production = controllerFunction("mergeStfWithPostprocess");
   expect(production).toContain("getOrBuildStfBaseConfidence");
   expect(production).toContain("expandStfManualMaskInWorker");
-  expect(production).toContain("renderStfRawRatioOrDenoiseDiagnostic");
+  expect(production).toContain("renderStfRawRatioDiagnostic");
   expect(production).not.toContain("runAnalysisJobs");
   expect(production).not.toContain("buildStfPreVolumeClosingRatioInto");
   expect(production).not.toContain("sampleBrightnessStripes");
-  expect(controllerFunction("renderStfRawRatioOrDenoiseDiagnostic")).toContain("buildStfPreVolumeClosingRatioInto");
+  expect(controllerFunction("renderStfRawRatioDiagnostic")).toContain("buildStfPreVolumeClosingRatioInto");
 });
 
-function expHarness(variant: "raw-ratio" | "raw-denoise") {
+function expHarness() {
   const fine = Float32Array.of(0.7, 0.8, 0.9, 0.6, 0.3, 0.4);
   const coarse = Float32Array.of(0.12, 0.18, 0.25, 0.36, 0.48, 0.56);
   const expectedRaw = Float32Array.of(0.1, 0.25, 0.5, 0.7, 0.85, 1);
-  const noiseFactor = Float32Array.of(1, 0.8, 0.6, 0.4, 0.3, 0.2);
   const events: string[] = [];
   const jobs = [{ index: 0, y: 0, height: 2 }];
   const pool = {
@@ -47,15 +46,11 @@ function expHarness(variant: "raw-ratio" | "raw-denoise") {
       complete(jobs[0], Float32Array.of(1, 2, 3), 1, 1);
     },
     configureRelativeChannelFloors: async () => { events.push("configure-floors"); },
-    runAnalysisJobs: async (_jobs: typeof jobs, includeSource: boolean,
-      complete: (_job: typeof jobs[number], values: unknown, done: number, total: number) => void,
-      mode: string, includeLuminance: boolean) => {
-      expect(includeSource).toBe(false);
-      expect(mode).toBe("normal");
-      events.push(includeLuminance ? "analyze-with-luminance" : "analyze-without-luminance");
+    runAnalysisJobs: async (_jobs: typeof jobs,
+      complete: (_job: typeof jobs[number], values: unknown, done: number, total: number) => void) => {
+      events.push("analyze-sharpness-only");
       complete(jobs[0], {
         fine: fine.slice(), coarse: coarse.slice(), coarseSamples: Float64Array.of(0.1, 0.5),
-        ...(includeLuminance ? { luminance: Float32Array.of(0.2, 0.4, 0.3, 0.6, 0.5, 0.7) } : {}),
       }, 1, 1);
     },
     terminate: () => { events.push("terminate"); },
@@ -97,62 +92,38 @@ function expHarness(variant: "raw-ratio" | "raw-denoise") {
       if (name === "./stf-additional-blur") return algorithm;
       if (name === "./stf-additional-blur-pool") return {
         StfAdditionalBlurWorkerPool: { create: async (config: { config: {
-          fNumbers: number[]; weights: Float32Array; gains: Float32Array;
+          fNumbers: number[]; gains: Float32Array;
         } }) => {
           events.push("worker-create");
           expect(config.config.fNumbers).toEqual([2, 4]);
-          expect(Array.from(config.config.weights)).toEqual(Array.from(Float32Array.of(0.4, 0.6)));
+          expect(config.config).not.toHaveProperty("weights");
           expect(Array.from(config.config.gains)).toEqual([1, 1]);
           return pool;
         } },
-      };
-      // The WASM-preparation module is dynamically imported by the Controller.
-      // Keep it isolated in this EXP harness; the mocked noise path needs no filter.
-      if (name === "./stf-noise-c-gaussian-wasm") return {
-        prepareStfNoiseCGaussian: async () => undefined,
-      };
-      if (name === "./stf-noise-mask") return {
-        buildStfInverseNoiseCFromLuminanceAt4MP: (_luminance: Float32Array,
-          originalCoarse: Float32Array) => {
-          events.push("4mp-denoise");
-          expect(Array.from(originalCoarse)).toEqual(Array.from(coarse));
-          return noiseFactor;
-        },
       };
       throw new Error(`Unexpected import: ${name}`);
     },
   });
   for (const name of ["createStfDiagnosticWorkerPool", "configureStfDiagnosticBrightnessFloors",
-    "renderStfRawRatioOrDenoiseDiagnostic"]) {
+    "renderStfRawRatioDiagnostic"]) {
     vm.runInContext(controllerFunction(name), context);
   }
   const run = () => vm.runInContext(
-    `renderStfRawRatioOrDenoiseDiagnostic("session", 123, {normalizationMode:"center-fit",targetWidth:3,targetHeight:2}, [], [{fNumber:2},{fNumber:4}], mergePlan, 3, 2, "srgb", "${variant}", null)`,
+    `renderStfRawRatioDiagnostic("session", 123, {normalizationMode:"center-fit",targetWidth:3,targetHeight:2}, [], [{fNumber:2},{fNumber:4}], mergePlan, 3, 2, "srgb", null)`,
     Object.assign(context, { mergePlan: { gains: Float32Array.of(1, 1),
       scaledLogs: Float32Array.of(0, 0), weights: Float32Array.of(0.4, 0.6),
       stfPostprocessPlan: { subjectArea: 0.3 } } }),
   ) as Promise<number[]>;
-  return { run, events, expectedRaw, noiseFactor };
+  return { run, events, expectedRaw };
 }
 
 test("EXP raw ratio performs one Sobel pass without computing noise C or second normalization", async () => {
-  const harness = expHarness("raw-ratio");
+  const harness = expHarness();
   const output = await harness.run();
   expect(output).toEqual(Array.from(harness.expectedRaw));
   expect(harness.events).toEqual([
     "worker-create", "sample-brightness", "append-brightness", "configure-floors",
-    "analyze-without-luminance", "raw-ratio", "terminate",
+    "analyze-sharpness-only", "terminate", "raw-ratio",
   ]);
 });
 
-test("EXP raw * denoise computes 4MP denoise from unmodified coarse then normalizes once", async () => {
-  const harness = expHarness("raw-denoise");
-  const output = await harness.run();
-  const expected = Array.from(harness.expectedRaw, (value, i) =>
-    Math.fround(Math.fround(value * harness.noiseFactor[i]) * 0.9));
-  expect(output).toEqual(expected);
-  expect(harness.events).toEqual([
-    "worker-create", "sample-brightness", "append-brightness", "configure-floors",
-    "analyze-with-luminance", "4mp-denoise", "raw-ratio", "final-p3p97", "terminate",
-  ]);
-});

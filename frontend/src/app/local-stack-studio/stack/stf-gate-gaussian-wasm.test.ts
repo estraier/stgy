@@ -2,8 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { StfGateGaussianWasm } from "./stf-gate-gaussian-wasm";
-import { buildStfRawNoiseCFromReducedLuminance, buildStfInverseNoiseCFromLuminanceAt4MP } from "./stf-noise-mask";
-import { applyStfGateGaussianUnsharpInPlace, applyStfFixedAutoGaussianInPlace, STF_NOISE_C_GAUSSIAN_SIZE } from "./stf-gate-gaussian";
+import { applyStfGateGaussianUnsharpInPlace } from "./stf-gate-gaussian";
 
 const binary = readFileSync(join(__dirname, "../wasm/stf-gate-gaussian.wasm"));
 const compiledModule = new WebAssembly.Module(binary);
@@ -65,37 +64,3 @@ test("WASM memory is reused, grows only as needed, and rejects invalid Gate with
   expect(Number.isNaN(corrupt[1])).toBe(true);
 });
 
-test("Noise C Gaussian 15 is bit-exact with JS, without Unsharp, at the 4MP scale", () => {
-  const engine = new StfGateGaussianWasm(compiledModule);
-  for (const [width, height] of [[1, 1], [2, 7], [31, 37], [191, 120], [512, 361], [2449, 1632]]) {
-    let seed = 381;
-    const source = Float32Array.from({ length: width * height }, () => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
-      return Math.fround((seed >>> 0) / 4294967296);
-    });
-    const js = source.slice(), wasm = source.slice();
-    applyStfFixedAutoGaussianInPlace(js, width, height, STF_NOISE_C_GAUSSIAN_SIZE);
-    const metrics = engine.runNoiseC(wasm, width, height);
-    expectFloat32BytesEqual(wasm, js);
-    expect(metrics.unsharpMs).toBe(0);
-    expect(metrics.wasmBytes).toBeGreaterThanOrEqual(source.byteLength);
-  }
-});
-
-test("Noise C production raw and denoise paths preserve Float32 when using real WASM", () => {
-  const width = 113, height = 79;
-  const luminance = Float32Array.from({ length: width * height }, (_, i) =>
-    Math.fround(((i * 13 + Math.floor(i / width) * 7) % 1021) / 1021));
-  const coarse = Float32Array.from({ length: width * height }, (_, i) =>
-    Math.fround(((i * 17 + 11) % 997) / 997));
-  const engine = new StfGateGaussianWasm(compiledModule);
-  const gaussian15 = (map: Float32Array, w: number, h: number) => { engine.runNoiseC(map, w, h); };
-  const rawJs = buildStfRawNoiseCFromReducedLuminance(luminance, coarse, width, height, 0.35);
-  const rawWasm = buildStfRawNoiseCFromReducedLuminance(luminance, coarse, width, height, 0.35,
-    undefined, gaussian15);
-  expectFloat32BytesEqual(rawWasm, rawJs);
-  const inverseJs = buildStfInverseNoiseCFromLuminanceAt4MP(luminance, coarse, width, height, 0.35, 0.3);
-  const inverseWasm = buildStfInverseNoiseCFromLuminanceAt4MP(luminance, coarse, width, height,
-    0.35, 0.3, undefined, undefined, undefined, gaussian15);
-  expectFloat32BytesEqual(inverseWasm, inverseJs);
-});

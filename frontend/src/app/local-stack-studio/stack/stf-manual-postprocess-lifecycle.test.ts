@@ -141,7 +141,7 @@ test("Reference frame selection preserves baked Smart masks", () => {
   expect(state.preparations).toBe(1);
 });
 
-for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-noise", "exp-denoise", "exp-raw-coc2", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2"]) {
+for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2"]) {
   test(`EXP mode ${mode} skips Manual Edit background preparation`, () => {
     const state = setup();
     // Even if no aligned editor background exists, EXP does not use it.
@@ -161,7 +161,7 @@ for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "
   });
 }
 
-test("noise C shows Subject area without production Tune, while noise B/D stay hidden", () => {
+test("all retained EXP modes hide Subject area and production Tune", () => {
   const hiddenClasses = () => {
     const values = new Set<string>();
     return {
@@ -173,7 +173,7 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     };
   };
   const element = () => ({ classList: hiddenClasses(), disabled: false, title: "", setAttribute() {} });
-  const stfPostprocessMode = { value: "exp-raw-noise" };
+  const stfPostprocessMode = { value: "exp-coc2" };
   const stfSubjectArea = { ...element(), value: "0.3" };
   const stfPostprocessPrimaryOptions = element();
   const stfPostprocessTune = element();
@@ -202,27 +202,19 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
     inputFiles: { files: [] },
     stfSubjectArea,
   });
-  for (const name of ["isStfExperimentModeSelected", "isStfNoiseCExperimentSelected",
+  for (const name of ["isStfExperimentModeSelected",
     "isStfRestoreModeSelected", "isStfManualGateActive", "updateProcessButtonAvailability",
     "updateStfPostprocessOptionsVisibility"]) {
     vm.runInContext(helperFor(name), context);
   }
   const update = () => vm.runInContext("updateStfPostprocessOptionsVisibility()", context);
-  for (const mode of ["exp-raw-noise", "exp-naive-fine"]) {
+  for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2"]) {
     stfPostprocessMode.value = mode;
     update();
     expect(stfPostprocessPrimaryOptions.classList.values.has("flex")).toBe(false);
     expect(stfPostprocessPrimaryOptions.classList.values.has("hidden")).toBe(true);
     expect(stfSubjectArea.disabled).toBe(true);
     expect(stfSubjectArea.title.includes("Blur ratio")).toBe(false);
-    expect(stfPostprocessTune.classList.values.has("hidden")).toBe(true);
-  }
-  for (const mode of ["exp-denoise", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2"]) {
-    stfPostprocessMode.value = mode;
-    update();
-    expect(stfPostprocessPrimaryOptions.classList.values.has("flex")).toBe(true);
-    expect(stfPostprocessPrimaryOptions.classList.values.has("hidden")).toBe(false);
-    expect(stfSubjectArea.disabled).toBe(false);
     expect(stfPostprocessTune.classList.values.has("hidden")).toBe(true);
   }
   stfPostprocessMode.value = "exp-raw-coc2";

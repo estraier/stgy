@@ -2,7 +2,7 @@
 export const STF_POSTPROCESS_MODE_VALUES = [
   "none", "blur-weak", "blur-medium", "blur-strong", "restore",
   "restore-blur-weak", "restore-blur-medium", "restore-blur-strong",
-  "gate-blur", "gate-restore", "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-noise", "exp-denoise", "exp-raw-coc2", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2",
+  "gate-blur", "gate-restore", "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2",
 ] as const;
 export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
 export const STF_POSTPROCESS_GAP_GUARD_VALUES = ["off", "weak", "medium", "strong"] as const;
@@ -42,7 +42,7 @@ export type StfPostprocessPlan = StfPostprocessOptions & {
   gapGuard: StfPostprocessGapGuard;
   gaussian: StfPostprocessGaussian;
   manualGate: StfManualGateMode;
-  experimentMode: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse" | "raw-ratio" | "coc2" | "raw-noise" | "denoise" | "raw-over-coc2" | "raw-denoise" | "raw-inverse-noise-c-over-coc2" | null;
+  experimentMode: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse" | "raw-ratio" | "coc2" | "raw-over-coc2" | null;
   manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2" | "gamma3";
   enabled: boolean;
   blurEnabled: boolean;
@@ -76,11 +76,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
     : options.mode === "exp-adjusted-coarse" ? "adjusted-coarse"
     : options.mode === "exp-raw-ratio" ? "raw-ratio"
     : options.mode === "exp-coc2" ? "coc2"
-    : options.mode === "exp-raw-noise" ? "raw-noise"
-    : options.mode === "exp-denoise" ? "denoise"
     : options.mode === "exp-raw-coc2" ? "raw-over-coc2"
-    : options.mode === "exp-raw-denoise" ? "raw-denoise"
-    : options.mode === "exp-raw-inverse-noise-c-coc2" ? "raw-inverse-noise-c-over-coc2"
     : null;
   const manualGate = options.mode === "none" || experimentMode ? "off" : options.manualGate ?? "off";
   const manualGateProcessMode = manualGate === "edit" ? STF_MANUAL_GATE_EDIT_PROCESS_MODE : manualGate;

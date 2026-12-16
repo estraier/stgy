@@ -364,11 +364,7 @@ export default function PageBody() {
                     <option value="exp-adjusted-coarse">EXP (adjusted 1MP sharpness)</option>
                     <option value="exp-raw-ratio">EXP (raw ratio)</option>
                     <option value="exp-coc2">EXP (CoC)</option>
-                    <option value="exp-raw-noise">EXP (raw noise)</option>
-                    <option value="exp-denoise">EXP (denoise)</option>
                     <option value="exp-raw-coc2">EXP (raw / CoC)</option>
-                    <option value="exp-raw-denoise">EXP (raw * denoise)</option>
-                    <option value="exp-raw-inverse-noise-c-coc2">EXP (raw / CoC * denoise)</option>
                   </select>
                 </label>
                 <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">

@@ -107,3 +107,13 @@ describe("CoC volume adoption regression", () => {
     expect(accum.finish()).toEqual(expected);
   });
 });
+
+test("corrected CoC above one is not clipped before volume normalization", () => {
+  const input = Float32Array.of(0.2, 0.6, 1, 1.1, 1.3, Math.SQRT2);
+  const accumulator = new StfCocVolumeAccumulator(3,2);
+  accumulator.addStripe(0,input);
+  const weights = accumulator.finish();
+  expect(weights).toEqual(buildStfCocVolumeContributionMap(input.slice()));
+  expect(weights[4]).toBeGreaterThan(weights[3]);
+  expect(() => buildStfCocVolumeContributionMap(Float32Array.of(1.5))).toThrow();
+});

@@ -2,6 +2,7 @@ import { buildStfApertureGroups, buildStfFineGeometricMeanFromDerived, normalize
 import {
   buildStfCoCRmsScoreInto, buildStfFineAndCoC2FromGroupsInto, buildStfRawOverCoC2Into,
   deriveStfCoCRmsNoiseFloor, sampleStfCoCRmsBaselineCore,
+  applyStfCoCLowTexturePenaltyInPlace, StfCoCStripeMap,
 } from "./stf-coc-rms";
 
 function score(maps: number[][], f: number[], tau: number): number[] {
@@ -127,5 +128,83 @@ test("combined Fine geometric mean and CoC2 is bit-identical to independent pass
     buildStfFineAndCoC2FromGroupsInto(maps, f, weights, 0.01, actualFine, actualCoC2);
     expect(Array.from(actualFine)).toEqual(Array.from(expectedFine));
     expect(Array.from(actualCoC2)).toEqual(Array.from(expectedCoC2));
+  }
+});
+
+
+describe("adopted 100% low-texture correction", () => {
+  function quantile(values: Float32Array, p: number) {
+    const sorted = Array.from(values).sort((a,b)=>a-b);
+    const index = p * (sorted.length - 1), lo = Math.floor(index), hi = Math.ceil(index);
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (index - lo);
+  }
+  test("global P50 Sobel and CoC P75 produce the exact quadrature penalty, including zeros", () => {
+    const score = Float32Array.of(0.1, 0.1, 0.1, 0.1, 0.3, 0.8, 1, 1);
+    const sobel = Float32Array.of(0, 1, 4, 100, 0.2, 0.9, 3, 4);
+    const orig = score.slice(), baseline = sobel.slice();
+    const threshold = Math.max(1e-12, quantile(sobel, 0.5));
+    const scale = quantile(score, 0.75);
+    const expected = Float32Array.from(score, (v,i) => {
+      const ratio = sobel[i] / threshold;
+      const penalty = scale / (1 + ratio * ratio);
+      return Math.sqrt(v*v + penalty*penalty);
+    });
+    applyStfCoCLowTexturePenaltyInPlace(score, sobel);
+    expect(score).toEqual(expected);
+    expect(sobel).toEqual(baseline);
+    expect(score[0]).toBeGreaterThan(score[1]);
+    expect(score[1]).toBeGreaterThan(score[3]);
+    expect(score[6]).toBeGreaterThan(1);
+    expect(score.every((v,i) => v >= orig[i])).toBe(true);
+  });
+  test("zero P75 falls back to P90; zero P90 skips correction", () => {
+    const score = Float32Array.of(0,0,0,0,0,0,0,0,0,1);
+    const baseline = new Float32Array(score.length);
+    const p90 = quantile(score, 0.9);
+    applyStfCoCLowTexturePenaltyInPlace(score, baseline);
+    expect(score[0]).toBeCloseTo(p90, 7);
+    const zero = baseline.slice();
+    applyStfCoCLowTexturePenaltyInPlace(zero, baseline);
+    expect(zero).toEqual(baseline);
+  });
+  test("invalid raw CoC and Sobel cannot be silently ignored", () => {
+    expect(() => applyStfCoCLowTexturePenaltyInPlace(Float32Array.of(1.1), Float32Array.of(0))).toThrow();
+    expect(() => applyStfCoCLowTexturePenaltyInPlace(Float32Array.of(0), Float32Array.of(NaN))).toThrow();
+    expect(() => applyStfCoCLowTexturePenaltyInPlace(Float32Array.of(0), Float32Array.of(-1))).toThrow();
+  });
+  test("dense stripes reconstruct the sparse tau grid and reject coverage faults", () => {
+    const width = 4, height = 5, grid = {stride:2,offsetX:1,offsetY:1};
+    const dense = Float32Array.from({length:width*height},(_,i)=>i);
+    const full = new StfCoCStripeMap(width,height);
+    const bottom = dense.slice(width*2), top = dense.slice(0,width*2);
+    full.addStripe(2,3,bottom);
+    expect(() => full.finish()).toThrow();
+    full.addStripe(0,2,top);
+    expect(full.finish()).toEqual(dense);
+    expect(() => full.addStripe(0,2,top)).toThrow();
+    expect(sampleStfCoCRmsBaselineCore(top,width,0,2,{stride:1,offsetX:0,offsetY:0})).toEqual(top);
+    const a = sampleStfCoCRmsBaselineCore(dense,width,0,height,grid);
+    const b = [
+      ...sampleStfCoCRmsBaselineCore(top,width,0,2,grid),
+      ...sampleStfCoCRmsBaselineCore(bottom,width,2,3,grid),
+    ];
+    expect(Array.from(a)).toEqual(b);
+    expect(deriveStfCoCRmsNoiseFloor(a)).toBe(deriveStfCoCRmsNoiseFloor(b));
+  });
+});
+
+test("CoC correction reuses independent dead workspace with bitwise-equal output", () => {
+  const original = Float32Array.from({length:10003},(_,i)=>i%19===0?0:((i*13)%311)/310);
+  const baseline = Float32Array.from(original,(_,i)=>i%11===0?0:((i*73)%541)/400);
+  const saved = baseline.slice();
+  const reference = original.slice(), result = original.slice();
+  const scratch = new Float32Array(original.length).fill(NaN);
+  applyStfCoCLowTexturePenaltyInPlace(reference,baseline);
+  applyStfCoCLowTexturePenaltyInPlace(result,baseline,scratch);
+  expect(new Uint32Array(result.buffer)).toEqual(new Uint32Array(reference.buffer));
+  expect(baseline).toEqual(saved);
+  expect(scratch.some(Number.isFinite)).toBe(true);
+  for (const invalid of [result,baseline.subarray(0),new Float32Array(2)]) {
+    expect(()=>applyStfCoCLowTexturePenaltyInPlace(original,baseline,invalid===result?original:invalid)).toThrow();
   }
 });

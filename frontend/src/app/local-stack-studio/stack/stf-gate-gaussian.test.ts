@@ -2,7 +2,6 @@ import {
   STF_GAUSSIAN_AUTO_SIGMA_MULTIPLIER,
   STF_GAUSSIAN_UNSHARP_AMOUNT,
   STF_GAUSSIAN_UNSHARP_SIGMA_RATIO,
-  STF_NOISE_C_GAUSSIAN_SIZE,
   STF_GATE_GAUSSIAN_STRENGTHS,
   STF_GATE_GAUSSIAN_DEFAULT_STRENGTH,
   buildStfFixedAutoGaussianKernel,
@@ -53,7 +52,6 @@ function fixture(width: number, height: number): Float32Array {
 
 describe("STF fixed-size Auto x1.5 Gaussian (Phase 1)", () => {
   test("exact fixed taps, sigma values, symmetry, normalization and measured variance", () => {
-    expect(STF_NOISE_C_GAUSSIAN_SIZE).toBe(15);
     expect(STF_GAUSSIAN_AUTO_SIGMA_MULTIPLIER).toBe(1.5);
     expect(STF_GAUSSIAN_UNSHARP_SIGMA_RATIO).toBe(0.65);
     expect(STF_GAUSSIAN_UNSHARP_AMOUNT).toBe(0.75);
@@ -95,7 +93,7 @@ describe("STF fixed-size Auto x1.5 Gaussian (Phase 1)", () => {
     expect(() => stfFixedAutoGaussianKernel(13 as never)).toThrow();
   });
 
-  test("Noise-C Gaussian 15 matches the independent convolution including boundaries", () => {
+  test("Fixed Gaussian 15 matches the independent convolution including boundaries", () => {
     const width = 13, height = 9, source = fixture(width, height);
     const expected = referenceBlur(source, width, height, stfFixedAutoGaussianKernel(15));
     const data = source.slice(), work = new Float32Array(data.length);

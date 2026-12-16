@@ -29,8 +29,6 @@ import {
 } from "./postprocess";
 import { cleanupLssTemporaryCacheOnNewSession, deleteLssSession } from "./cache-cleanup";
 import { persistStfAnalysisMap, restoreStfAnalysisMap } from "./stf-analysis-cache";
-import { StfGateEvidenceCache, STF_GATE_EVIDENCE_MAX_BYTES } from "./stf-gate-evidence-cache";
-import { StfWeightedLuminanceCache, buildStfRawNoiseCCacheKey } from "./stf-weighted-luminance-cache";
 import { StfGraphCutMaskCache } from "./stf-graph-cut-mask-cache";
 import { persistStfVolumeDelta, restoreStfVolumeDelta } from "./stf-volume-delta-cache";
 import {
@@ -552,15 +550,11 @@ async function finishPendingOldSessionDeletion() {
 }
 // Keep only one complete STF Source, separate from the real-only Sobel/Gate.
 const stfSourceCache = new StfSourceCache();
-const stfGateEvidenceCache = new StfGateEvidenceCache();
 // Only one compact, real-frame-analysis-specific <=2MP CoC map at a time.
-// Unlike the base confidence, these weights do not depend on Source weights,
+// Like base confidence, these weights do not depend on Source weights,
 // Subject area, manual edits, Sigmoid, or the chosen postprocess mode.
 let stfCocVolumeCache: { key: string; weights: Float32Array } | null = null;
 let stfCocVolumePending: { key: string; value: Promise<Float32Array> } | null = null;
-// Weight-dependent but Subject-area-independent 4MP luminance. A/B/A
-// adjustments can reuse it without another real-frame Worker read.
-const stfWeightedLuminanceCache = new StfWeightedLuminanceCache();
 const stfGraphCutMaskCache = new StfGraphCutMaskCache();
 // Tone-matched, aligned reference-frame RGB samples. Keys include the selected
 // frame, image/alignment/tone, but not STF weights or frame-generation mode.
@@ -578,10 +572,8 @@ function cacheStfRestoreReferenceSample(key: string, pixels: Float32Array): void
 }
 function resetStfProcessCaches() {
   stfSourceCache.clear();
-  stfGateEvidenceCache.clear();
   stfCocVolumeCache = null;
   stfCocVolumePending = null;
-  stfWeightedLuminanceCache.clear();
   stfGraphCutMaskCache.clear();
   stfRestoreReferenceSamples.clear();
 }
@@ -644,9 +636,7 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
     settings.push({ label: "Radial attenuation", value: stfRadialAttenuation.selectedOptions[0]?.textContent || stfRadialAttenuation.value });
     settings.push({ label: "Frame generation", value: stfFrameGeneration.selectedOptions[0]?.textContent || stfFrameGeneration.value });
     settings.push({ label: "Postprocess", value: stfPostprocessMode.selectedOptions[0]?.textContent || stfPostprocessMode.value });
-    if (stfPostprocessMode.value === "exp-denoise" || stfPostprocessMode.value === "exp-raw-denoise" || stfPostprocessMode.value === "exp-raw-inverse-noise-c-coc2") {
-      settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
-    } else if (stfPostprocessMode.value !== "none" && !stfPostprocessMode.value.startsWith("exp-")) {
+    if (stfPostprocessMode.value !== "none" && !stfPostprocessMode.value.startsWith("exp-")) {
       settings.push({ label: "Subject area", value: `${Math.round(Number(stfSubjectArea.value) * 100)}%` });
       settings.push({ label: "Gaussian", value: stfPostprocessGaussian.selectedOptions[0]?.textContent || stfPostprocessGaussian.value });
       settings.push({ label: "Gap guard", value: stfPostprocessGapGuard.selectedOptions[0]?.textContent || stfPostprocessGapGuard.value });
@@ -1164,10 +1154,6 @@ function isStfExperimentModeSelected() {
   return stfPostprocessMode.value.startsWith("exp-");
 }
 
-function isStfNoiseCExperimentSelected() {
-  return stfPostprocessMode.value === "exp-denoise" || stfPostprocessMode.value === "exp-raw-denoise" || stfPostprocessMode.value === "exp-raw-inverse-noise-c-coc2";
-}
-
 function isStfRestoreModeSelected() {
   return stfPostprocessMode.value === "restore" || stfPostprocessMode.value.startsWith("restore-blur-");
 }
@@ -1193,9 +1179,8 @@ function selectedStfReferenceRank(): number | null {
 function updateStfPostprocessOptionsVisibility() {
   const isStf = mergeMode.value === "stf";
   const postprocessActive = isStf && stfPostprocessMode.value !== "none";
-  const noiseCActive = postprocessActive && isStfNoiseCExperimentSelected();
   const shapingActive = postprocessActive && !isStfExperimentModeSelected();
-  const primaryVisible = shapingActive || noiseCActive;
+  const primaryVisible = shapingActive;
   const tuningVisible = shapingActive && stfPostprocessTuneExpanded;
   stfPostprocessPrimaryOptions.classList.toggle("hidden", !primaryVisible);
   stfPostprocessPrimaryOptions.classList.toggle("flex", primaryVisible);
@@ -4290,7 +4275,7 @@ async function mergeLinearFromWorkerPool(
 }
 
 
-// Only the current canonical/alignment/merge combination may reuse a derived gate.
+// Only the current canonical/aligned real-frame analysis may reuse a derived gate.
 // Full-resolution float images are kept only under a strict cache memory budget.
 // Three 17.9MP Float32 maps need ~205 MiB. The former 192 MiB limit
 // prevented keeping expensive base evidence, closed confidence AND a Restore
@@ -4393,7 +4378,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-sobel-fused-aggregates-v1-20261214";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-sobel-evidence-only-v50-20261217";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4414,7 +4399,6 @@ async function createStfDiagnosticWorkerPool(
       matrices,
       gains: new Float32Array(mergePlan.gains),
       scaledLogs: new Float32Array(mergePlan.scaledLogs),
-      weights: new Float32Array(mergePlan.weights),
       fNumbers,
     },
     workerUrl, hardwareConcurrency,
@@ -4505,82 +4489,20 @@ async function renderStfSharpnessDiagnostic(
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
 }
 
-/** Spatial noise C at the adopted 4MP scale. The raw-noise diagnostic omits
- * Subject area remapping; denoise uses the inverse of P((1+s)/2)..P100 noise C. */
-async function renderStfNoiseDiagnostic(
-  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
-  width, height, outputColorSpace,
-  variant: "raw-noise" | "denoise",
-  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
-) {
-  const modeName = variant === "raw-noise" ? "EXP (raw noise)" : "EXP (denoise)";
-  const startedAt = performance.now();
-  const [algorithm, poolModule, noise] = await Promise.all([
-    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-noise-mask"),
-  ]);
-  const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
-  const normalKey = algorithm.buildStfRealGateCacheKey({
-    sessionId, width, height, alignmentPlan, matrices,
-    gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
-  });
-  const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
-  const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = `${normalKey}:exp-${variant}-fixed4mp:${noise.STF_NOISE_C_ALGORITHM_VERSION}:${variant === "denoise" ? `p-subject-midpoint-v3:${subjectArea}` : "raw"}:${sourceWeightsKey}`;
-  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
-    resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
-      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
-      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
-      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
-  }
-  const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.analysisMap;
-  if (!score) {
-    score = await restoreStfAnalysisMap(identity);
-    if (score) retainStfAnalysisMap(stfGateCache, score);
-  }
-  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
-
-  const jobs = buildLinearMergeStripeJobs(width, height);
-  const pool = await createStfDiagnosticWorkerPool(
-    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
-  try {
-    const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    await configureStfDiagnosticBrightnessFloors(
-      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
-    const coarseMap = new Float32Array(width * height);
-    const source = new Float32Array(width * height * 3);
-    const sharpnessSamples: number[] = [];
-    setProgress(`${modeName} analyzing noise evidence 0/${jobs.length}...`);
-    await pool.runAnalysisJobs(jobs, true, (job, result, completed, total) => {
-      const pixels = width * job.height;
-      if (result.linear.length !== pixels * 3 || result.coarse.length !== pixels) {
-        throw new Error(`${modeName} analysis geometry is invalid.`);
-      }
-      source.set(result.linear, job.y * width * 3);
-      coarseMap.set(result.coarse, job.y * width);
-      for (let index = 0; index < result.coarseSamples.length; index++) {
-        sharpnessSamples.push(result.coarseSamples[index]);
-      }
-      setProgress(`${modeName} analyzing noise evidence ${completed}/${total}...`);
-    }, "normal");
-    const coarseP50 = algorithm.deriveStfMedianSharpnessC(sharpnessSamples);
-    const gaussian15 = await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian();
-    score = noise.buildStfNoiseCFromLinearAt4MP(source, coarseMap, width, height,
-      coarseP50, subjectArea, variant === "denoise",
-      infoTrace ? (stage, ms) => infoTrace.add(`STF P5A Noise C ${stage} [EXP]`, ms, "Merge") : undefined, gaussian15);
-    if (variant === "denoise") {
-      noise.invertStfNoiseMaskInPlace(score); // P((1+subjectArea)/2)..P100 inverse noise C
-    } else {
-      algorithm.normalizeStfLogRatioBufferInPlace(score); // Raw, previously unmapped C
-    }
-    retainStfAnalysisMap(stfGateCache, score);
-    void persistStfAnalysisMap(identity, score);
-  } finally {
-    pool.terminate();
-  }
-  infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
-  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+/** Dense maximum-F Sobel is needed by the adopted global penalty; retain
+ * the original sparse sample grid for tau, preserving its old arithmetic. */
+async function collectStfCoCLowTextureBaseline(pool, coc, jobs, sampleGrid, width, height, modeName) {
+  const baseline = new coc.StfCoCStripeMap(width, height);
+  const samples: number[] = [];
+  setProgress(`${modeName} sampling maximum-F Sobel 0/${jobs.length}...`);
+  await pool.sampleCoCRmsBaselineStripes(jobs,
+    (job, values, completed, total) => {
+      baseline.addStripe(job.y, job.height, values);
+      const sparse = coc.sampleStfCoCRmsBaselineCore(values, width, job.y, job.height, sampleGrid);
+      for (let i = 0; i < sparse.length; i++) samples.push(sparse[i]);
+      setProgress(`${modeName} sampling maximum-F Sobel ${completed}/${total}...`);
+    });
+  return { baseline: baseline.finish(), tau: coc.deriveStfCoCRmsNoiseFloor(samples) };
 }
 
 async function renderStfCoCRmsDiagnostic(
@@ -4599,7 +4521,7 @@ async function renderStfCoCRmsDiagnostic(
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  const diagnosticKey = `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v2`;
+  const diagnosticKey = `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v3:${coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4618,6 +4540,7 @@ async function renderStfCoCRmsDiagnostic(
   const jobs = buildLinearMergeStripeJobs(width, height);
   const pool = await createStfDiagnosticWorkerPool(
     poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
+  let poolActive = true;
   try {
     if (pool.ready.groupCount !== groups.groupFNumbers.length) {
       throw new Error(`${modeName} F-number groups changed in the Worker.`);
@@ -4625,27 +4548,23 @@ async function renderStfCoCRmsDiagnostic(
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
     await configureStfDiagnosticBrightnessFloors(
       pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
-    const baselineSamples: number[] = [];
-    setProgress(`${modeName} sampling maximum-F Sobel 0/${jobs.length}...`);
-    await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
-      setProgress(`${modeName} sampling maximum-F Sobel ${completed}/${total}...`);
-    });
-    const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
-    score = new Float32Array(width * height);
+    const { baseline, tau } = await collectStfCoCLowTextureBaseline(
+      pool, coc, jobs, sampleGrid, width, height, modeName);
+    const assembled = new coc.StfCoCStripeMap(width, height);
     setProgress(`${modeName} analyzing RMS 0/${jobs.length}...`);
     await pool.runCoCRmsJobs(jobs, tau, (job, values, completed, total) => {
-      if (values.length !== width * job.height) throw new Error(`${modeName} stripe geometry mismatch.`);
-      score!.set(values, job.y * width);
+      assembled.addStripe(job.y, job.height, values);
       setProgress(`${modeName} analyzing RMS ${completed}/${total}...`);
     });
-    // EXP CoC/CoC2 use one P3-P97 mapping on the complete RMS map,
-    // immediately before caching and visualizing it.
-    algorithm.normalizeStfLogRatioBufferInPlace(score);
+    pool.terminate();
+    poolActive = false;
+    score = assembled.finish();
+    coc.applyStfCoCLowTexturePenaltyInPlace(score, baseline);
+    algorithm.normalizeStfLogRatioBufferInPlace(score, undefined, baseline);
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
   } finally {
-    pool.terminate();
+    if (poolActive) pool.terminate();
   }
   infoTrace?.add(`STF ${modeName} RMS`, performance.now() - startedAt, "Merge");
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
@@ -4656,109 +4575,30 @@ async function renderStfRawOverCoC2Diagnostic(
   width, height, outputColorSpace,
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
-  const modeName = "EXP (raw / CoC)";
   const startedAt = performance.now();
-  const [algorithm, poolModule, coc] = await Promise.all([
-    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
-  ]);
-  const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
-  const groups = algorithm.buildStfApertureGroups(fNumbers);
-  const normalKey = algorithm.buildStfRealGateCacheKey({
-    sessionId, width, height, alignmentPlan, matrices,
-    gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
-  });
-  const diagnosticKey = `${normalKey}:exp-raw-over-coc2-one-p3p97-v2`;
-  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
-    resetStfGateCache();
-    stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
-      manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
-      graphCutMask: null, graphCutSubjectArea: null, graphCutMaskKey: null, graphCutMaskInfo: null,
-      shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
-  }
-  const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.analysisMap;
-  if (!score) {
-    score = await restoreStfAnalysisMap(identity);
-    if (score) retainStfAnalysisMap(stfGateCache, score);
-  }
-  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
-
-  const jobs = buildLinearMergeStripeJobs(width, height);
-  const pool = await createStfDiagnosticWorkerPool(
-    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
-  try {
-    if (pool.ready.groupCount !== groups.groupFNumbers.length) {
-      throw new Error(`${modeName} F-number groups changed in the Worker.`);
-    }
-    const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-    await configureStfDiagnosticBrightnessFloors(
-      pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
-
-    const baselineSamples: number[] = [];
-    setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
-    await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
-      setProgress(`${modeName} sampling CoC2 baseline ${completed}/${total}...`);
-    });
-    const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
-    const coc2Map = new Float32Array(width * height);
-    const fineMap = new Float32Array(width * height);
-    const coarseMap = new Float32Array(width * height);
-    const sharpnessSamples: number[] = [];
-    setProgress(`${modeName} analyzing raw ratio and CoC2 0/${jobs.length}...`);
-    await pool.runRawCoC2AnalysisJobs(jobs, false, tau, (job, result, completed, total) => {
-      const pixels = width * job.height;
-      if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
-        throw new Error(`${modeName} analysis geometry is invalid.`);
-      }
-      fineMap.set(result.fine, job.y * width);
-      coarseMap.set(result.coarse, job.y * width);
-      coc2Map.set(result.coc2, job.y * width);
-      for (let index = 0; index < result.coarseSamples.length; index += 1) {
-        sharpnessSamples.push(result.coarseSamples[index]);
-      }
-      setProgress(`${modeName} analyzing raw ratio and CoC2 ${completed}/${total}...`);
-    }, "normal");
-    const rawLogRatio = algorithm.buildStfPreVolumeClosingLogRatioInto(
-      fineMap, coarseMap, sharpnessSamples, width, height);
-    const epsilon = Math.max(1e-12, algorithm.deriveStfFiniteMedian(coc2Map) / 32);
-    score = new Float32Array(width * height);
-    coc.buildStfRawOverCoC2Into(rawLogRatio, coc2Map, epsilon, score);
-    // The only P3-P97 mapping is applied to the fully composed ratio.
-    algorithm.normalizeStfLogRatioBufferInPlace(score);
-    retainStfAnalysisMap(stfGateCache, score);
-    void persistStfAnalysisMap(identity, score);
-  } finally {
-    pool.terminate();
-  }
-  infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
-  return finalizeStfBasicGate(score, width, height, outputColorSpace);
+  const baseConfidence = await getOrBuildStfBaseConfidence(
+    sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height, infoTrace);
+  infoTrace?.add("STF EXP (raw / CoC)", performance.now() - startedAt, "Merge");
+  return finalizeStfBasicGate(baseConfidence, width, height, outputColorSpace);
 }
 
-/** Product of the production pre-Volume-Closing raw ratio and the adopted
- * 4MP denoise factor. Unlike raw/CoC, this has no CoC baseline pass. */
-async function renderStfRawRatioOrDenoiseDiagnostic(
+/** Unmodified pre-Volume-Closing raw ratio, without a CoC baseline pass. */
+async function renderStfRawRatioDiagnostic(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height, outputColorSpace,
-  variant: "raw-ratio" | "raw-denoise",
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
-  const needsDenoise = variant === "raw-denoise";
-  const modeName = needsDenoise ? "EXP (raw * denoise)" : "EXP (raw ratio)";
+  const modeName = "EXP (raw ratio)";
   const startedAt = performance.now();
-  const [algorithm, poolModule, noise] = await Promise.all([
-    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-noise-mask"),
+  const [algorithm, poolModule] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"),
   ]);
   const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
   const normalKey = algorithm.buildStfRealGateCacheKey({
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
-  const sourceWeightsKey = Array.from(new Float32Array(mergePlan.weights)).join(",");
-  const diagnosticKey = needsDenoise
-    ? `${normalKey}:exp-raw-times-denoise-fixed4mp-p3p97-p-subject-midpoint-v3:${noise.STF_NOISE_C_ALGORITHM_VERSION}:${subjectArea}:${sourceWeightsKey}`
-    : `${normalKey}:exp-raw-ratio-preclose-v4`;
+  const diagnosticKey = `${normalKey}:exp-raw-ratio-preclose-v4`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4777,57 +4617,41 @@ async function renderStfRawRatioOrDenoiseDiagnostic(
   const jobs = buildLinearMergeStripeJobs(width, height);
   const pool = await createStfDiagnosticWorkerPool(
     poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
+  let poolActive = true;
   try {
     const sampleGrid = algorithm.buildStfSampleGrid(width, height);
     await configureStfDiagnosticBrightnessFloors(
       pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
     const fineMap = new Float32Array(width * height);
     const coarseMap = new Float32Array(width * height);
-    const luminance = needsDenoise ? new Float32Array(width * height) : null;
     const sharpnessSamples: number[] = [];
     setProgress(`${modeName} analyzing sharpness 0/${jobs.length}...`);
-    await pool.runAnalysisJobs(jobs, false, (job, result, completed, total) => {
+    await pool.runAnalysisJobs(jobs, (job, result, completed, total) => {
       const pixels = width * job.height;
-      if (result.fine.length !== pixels || result.coarse.length !== pixels ||
-          (needsDenoise && (!result.luminance || result.luminance.length !== pixels))) {
+      if (result.fine.length !== pixels || result.coarse.length !== pixels) {
         throw new Error(`${modeName} analysis geometry is invalid.`);
       }
       fineMap.set(result.fine, job.y * width);
       coarseMap.set(result.coarse, job.y * width);
-      if (luminance) luminance.set(result.luminance, job.y * width);
       for (let index = 0; index < result.coarseSamples.length; index++) {
         sharpnessSamples.push(result.coarseSamples[index]);
       }
       setProgress(`${modeName} analyzing sharpness ${completed}/${total}...`);
-    }, "normal", needsDenoise);
-    // The raw ratio mutates the 1MP coarse buffer. Build noise C from its
-    // original values BEFORE raw-ratio generation, and only for the composite.
-    const gaussian15 = needsDenoise
-      ? await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian() : undefined;
-    const inverseNoiseC = needsDenoise
-      ? noise.buildStfInverseNoiseCFromLuminanceAt4MP(
-          luminance!, coarseMap, width, height,
-          algorithm.deriveStfMedianSharpnessC(sharpnessSamples), subjectArea,
-          undefined, undefined,
-          infoTrace ? (stage, ms) => infoTrace.add(`STF P5A Noise C ${stage} [EXP]`, ms, "Merge") : undefined, gaussian15)
-      : null;
+    });
+    pool.terminate();
+    poolActive = false;
     score = algorithm.buildStfPreVolumeClosingRatioInto(fineMap, coarseMap, sharpnessSamples, width, height);
-    if (inverseNoiseC) {
-      for (let i = 0; i < score.length; i++) score[i] = Math.fround(score[i] * inverseNoiseC[i]);
-      // raw * denoise has its own final P3-P97 mapping; raw ratio is already mapped.
-      algorithm.normalizeStfLogRatioBufferInPlace(score);
-    }
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
   } finally {
-    pool.terminate();
+    if (poolActive) pool.terminate();
   }
   infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
 }
 
-/** Disk identity uses the REAL analysis key (not weight/Subject-area dependent
- * Gate key), so the small CoC work-grid survives reuse of cached base maps.
+/** Disk identity uses the real analysis key so the small corrected CoC
+ * work-grid survives reuse of cached base maps.
  */
 async function stfCocVolumeIdentity(sessionId: string, sessionCreatedAt: number,
   normalKey: string, width: number, height: number) {
@@ -4848,7 +4672,7 @@ function retainStfCocVolumeWeights(key: string, weights: Float32Array): void {
 
 /** Only when a delta is missing, load weights from RAM/IDB. A rare cache
  * migration/miss regenerates CoC directly with the CoC-only stripe Worker,
- * without full-resolution fine/coarse/luminance allocations or base recompute.
+ * without full-resolution fine/coarse allocations or base recompute.
  */
 async function getOrBuildStfCocVolumeWeights(
   sessionId, sessionCreatedAt, normalKey, alignmentPlan, matrices,
@@ -4873,24 +4697,28 @@ async function getOrBuildStfCocVolumeWeights(
     const accumulator = new StfCocVolumeAccumulator(width, height);
     const pool = await createStfDiagnosticWorkerPool(
       poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
+    let poolActive = true;
     try {
       const sampleGrid = algorithm.buildStfSampleGrid(width, height);
       await configureStfDiagnosticBrightnessFloors(
         pool, algorithm, jobs, sampleGrid, inputInfos.length, "STF CoC volume weights");
-      const baselineSamples: number[] = [];
-      await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values) => {
-        for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
-      });
-      const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+      const { baseline, tau } = await collectStfCoCLowTextureBaseline(
+        pool, coc, jobs, sampleGrid, width, height, "STF CoC volume weights");
+      const assembled = new coc.StfCoCStripeMap(width, height);
       await pool.runCoCRmsJobs(jobs, tau, (job, values) => {
-        accumulator.addStripe(job.y, values);
+        assembled.addStripe(job.y, job.height, values);
       });
+      pool.terminate();
+      poolActive = false;
+      const corrected = assembled.finish();
+      coc.applyStfCoCLowTexturePenaltyInPlace(corrected, baseline);
+      accumulator.addStripe(0, corrected);
       const weights = accumulator.finish();
       retainStfCocVolumeWeights(key, weights);
       void persistStfAnalysisMap(identity, weights);
       return weights;
     } finally {
-      pool.terminate();
+      if (poolActive) pool.terminate();
     }
   })();
   stfCocVolumePending = { key, value: promise };
@@ -4900,8 +4728,8 @@ async function getOrBuildStfCocVolumeWeights(
 
 /** Obtain the authoritative, unclosed STF base-confidence map. EXP displays
  * it directly; the production Gate passes the same map to Manual/Closing/Graph Cut.
- * Cached identity includes source weights and Subject area, and is deliberately
- * independent of the selected EXP/production consumer.
+ * Cached identity depends only on real-frame analysis, not the source weights,
+ * Subject area, or the selected EXP/production consumer.
  */
 async function getOrBuildStfBaseConfidence(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
@@ -4916,8 +4744,8 @@ async function getOrBuildStfBaseConfidence(
   const mark = (label: string, start: number) => {
     infoTrace?.add(`STF P5 ${label}`, performance.now() - start, "Merge");
   };
-  const [algorithm, poolModule, coc, base, noise] = await Promise.all([
-    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-base-confidence"), import("./stf-noise-mask"),
+  const [algorithm, poolModule, coc, base] = await Promise.all([
+    import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"), import("./stf-base-confidence"),
   ]);
   const fNumbers = inputInfos.map((info) => Number(info?.fNumber));
   const groups = algorithm.buildStfApertureGroups(fNumbers);
@@ -4925,19 +4753,7 @@ async function getOrBuildStfBaseConfidence(
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  const subjectArea = mergePlan.stfPostprocessPlan.subjectArea;
-  const diagnosticKey = base.buildStfBaseConfidenceCacheKey(normalKey, subjectArea, mergePlan.weights);
-  const evidenceKey = base.buildStfGateEvidenceCacheKey(normalKey);
-  const rawNoiseKey = buildStfRawNoiseCCacheKey(normalKey, mergePlan.weights);
-  const reusableEvidence = stfGateEvidenceCache.get(evidenceKey, width, height);
-  // Never pin a different alignment/session's large evidence while a new
-  // full Sobel/CoC analysis may allocate its working buffers.
-  if (!reusableEvidence) {
-    stfGateEvidenceCache.clear();
-    // These small maps belong to the same real-frame analysis, and must not
-    // outlive its alignment/tone identity.
-    stfWeightedLuminanceCache.clear();
-  }
+  const diagnosticKey = base.buildStfBaseConfidenceCacheKey(normalKey);
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4961,92 +4777,12 @@ async function getOrBuildStfBaseConfidence(
   }
 
   const jobs = buildLinearMergeStripeJobs(width, height);
-  const reusable = reusableEvidence;
-  // Defer creating Workers until their input is really needed. A reduced
-  // luminance RAM hit completes a Subject-area edit without any image reads.
-  let pool: Awaited<ReturnType<typeof createStfDiagnosticWorkerPool>> | null = null;
-  const getPool = async () => {
-    if (!pool) {
-      const workerStartedAt = performance.now();
-      pool = await createStfDiagnosticWorkerPool(
-        poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
-      mark("base Worker setup", workerStartedAt);
-    }
-    return pool;
-  };
+  const workerStartedAt = performance.now();
+  const pool = await createStfDiagnosticWorkerPool(
+    poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
+  mark("base Worker setup", workerStartedAt);
+  let poolActive = true;
   try {
-    if (reusable) {
-      // The raw Noise C identity excludes Subject area. Once cached, changing
-      // Subject area only remaps/upsamples/inverts a reduced 4MP map, without
-      // another coherence tensor, Gaussian15 or edge-support computation.
-      const rawStartedAt = performance.now();
-      let reduced = stfWeightedLuminanceCache.get(rawNoiseKey, width, height);
-      let output: Float32Array | undefined;
-      if (reduced?.rawNoiseC) {
-        mark("raw Noise C [4MP RAM hit]", rawStartedAt);
-        infoTrace?.performanceDetails?.push(
-          `STF P5A raw Noise C RAM hit: ${(reduced.rawNoiseC.byteLength / 1048576).toFixed(2)} MiB, ` +
-          `spatial coherence/Gaussian15/edge support skipped.`);
-      } else {
-        const luminance = new Float32Array(width * height);
-        const readerPool = await getPool();
-        setProgress(`${modeName} sampling newly weighted luminance 0/${jobs.length}...`);
-        await readerPool.sampleWeightedLuminanceStripes(jobs, (job, stripe, completed, total) => {
-          if (stripe.length !== width * job.height) {
-            throw new Error("STF cached evidence luminance stripe geometry is invalid.");
-          }
-          luminance.set(stripe, job.y * width);
-          setProgress(`${modeName} sampling newly weighted luminance ${completed}/${total}...`);
-        });
-        mark("weighted luminance [evidence hit]", rawStartedAt);
-        const smaller = width * height > noise.STF_NOISE_C_FIXED_TARGET_PIXELS
-          ? noise.downsampleStfNoiseCLuminanceOnly(
-              luminance, width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS)
-          : { luminance, width, height };
-        const gaussian15 = await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian();
-        const rawNoiseC = noise.buildStfRawNoiseCFromReducedLuminance(
-          smaller.luminance, reusable.coarseForNoiseC,
-          smaller.width, smaller.height, reusable.coarseP50,
-          infoTrace ? (stage, ms) => infoTrace.add(`STF P5A Noise C ${stage}`, ms, "Merge") : undefined, gaussian15);
-        reduced = { width, height, reducedWidth: smaller.width,
-          reducedHeight: smaller.height, rawNoiseC };
-        stfWeightedLuminanceCache.retain(rawNoiseKey, reduced);
-        infoTrace?.performanceDetails?.push(
-          `STF P5A raw Noise C generated on ${smaller.width}x${smaller.height} grid: ` +
-          `${(rawNoiseC.byteLength / 1048576).toFixed(2)} MiB retained (32 MiB shared LRU limit).`);
-        // The full-size luminance may be overwritten by the result. It is no
-        // longer held by the subject-independent cache.
-        output = luminance;
-        mark("raw Noise C [4MP generated]", rawStartedAt);
-      }
-      const denoiseStartedAt = performance.now();
-      const denoise = noise.buildStfInverseNoiseCFromRawAt4MP(
-        reduced.rawNoiseC!, reduced.reducedWidth, reduced.reducedHeight,
-        width, height, subjectArea, output);
-      mark("4MP denoise [raw Noise C cache]", denoiseStartedAt);
-      infoTrace?.performanceDetails?.push(
-        `STF P5A raw Noise C remapping: ${reduced.reducedWidth}x${reduced.reducedHeight}, ` +
-        `retained ${(reduced.rawNoiseC!.byteLength / 1048576).toFixed(2)} MiB; ` +
-        `full-resolution denoise ${(denoise.byteLength / 1048576).toFixed(2)} MiB. ` +
-        `Bytes describe resident arrays, not observed peak.`);
-      const modulationStartedAt = performance.now();
-      for (let i = 0; i < denoise.length; i++) {
-        denoise[i] = Math.fround(reusable.rawOverCoC[i] * denoise[i]);
-      }
-      mark("base denoise modulation [evidence hit]", modulationStartedAt);
-      // Percentiles depend on the denoise mask: recompute them when Subject
-      // area or source weights change, even when Sobel/CoC evidence is reused.
-      const normalizationStartedAt = performance.now();
-      algorithm.normalizeStfLogRatioBufferInPlace(denoise);
-      score = denoise;
-      mark("base P3-P97 normalization [evidence hit]", normalizationStartedAt);
-      retainStfAnalysisMap(stfGateCache, score);
-      void persistStfAnalysisMap(identity, score);
-      mark("base confidence total [evidence hit]", phaseStartedAt);
-      return score;
-    }
-
-    const pool = await getPool();
     if (pool.ready.groupCount !== groups.groupFNumbers.length) {
       throw new Error(`${modeName} F-number groups changed in the Worker.`);
     }
@@ -5057,141 +4793,72 @@ async function getOrBuildStfBaseConfidence(
     mark("RGB brightness floors [fresh]", floorsStartedAt);
 
     const baselineStartedAt = performance.now();
-    const baselineSamples: number[] = [];
-    setProgress(`${modeName} sampling CoC2 baseline 0/${jobs.length}...`);
-    await pool.sampleCoCRmsBaselineStripes(jobs, sampleGrid, (_job, values, completed, total) => {
-      for (let i = 0; i < values.length; i++) baselineSamples.push(values[i]);
-      setProgress(`${modeName} sampling CoC2 baseline ${completed}/${total}...`);
-    });
-    const tau = coc.deriveStfCoCRmsNoiseFloor(baselineSamples);
+    const { baseline, tau } = await collectStfCoCLowTextureBaseline(
+      pool, coc, jobs, sampleGrid, width, height, modeName);
     mark("CoC baseline + tau [fresh]", baselineStartedAt);
     const analysisStartedAt = performance.now();
-    const coc2Map = new Float32Array(width * height);
-    const { StfCocVolumeAccumulator } = await import("./stf-coc-volume-contribution");
-    const volumeCoc = new StfCocVolumeAccumulator(width, height);
+    const cocStripes = new coc.StfCoCStripeMap(width, height);
     const fineMap = new Float32Array(width * height);
     const coarseMap = new Float32Array(width * height);
-    const luminance = new Float32Array(width * height);
     const sharpnessSamples: number[] = [];
     const sobelWorkerTimings = infoTrace ? new StfFineTimingSummary() : null;
-    setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 0/${jobs.length}...`);
-    await pool.runRawCoC2AnalysisJobs(jobs, false, tau, (job, result, completed, total) => {
+    setProgress(`${modeName} analyzing raw ratio and CoC2 0/${jobs.length}...`);
+    await pool.runRawCoC2AnalysisJobs(jobs, tau, (job, result, completed, total) => {
       sobelWorkerTimings?.record(result.timings);
       const pixels = width * job.height;
-      if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.luminance || result.luminance.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
+      if (result.fine.length !== pixels || result.coarse.length !== pixels || !result.coc2 || result.coc2.length !== pixels) {
         throw new Error(`${modeName} analysis geometry is invalid.`);
       }
       const copyStartedAt = sobelWorkerTimings ? performance.now() : 0;
       fineMap.set(result.fine, job.y * width);
       coarseMap.set(result.coarse, job.y * width);
-      coc2Map.set(result.coc2, job.y * width);
-      luminance.set(result.luminance, job.y * width);
-      const volumeStartedAt = sobelWorkerTimings ? performance.now() : 0;
-      volumeCoc.addStripe(job.y, result.coc2);
+      cocStripes.addStripe(job.y, job.height, result.coc2);
       const sampleStartedAt = sobelWorkerTimings ? performance.now() : 0;
       for (let index = 0; index < result.coarseSamples.length; index += 1) {
         sharpnessSamples.push(result.coarseSamples[index]);
       }
       const progressStartedAt = sobelWorkerTimings ? performance.now() : 0;
-      setProgress(`${modeName} analyzing raw ratio, noise C and CoC2 ${completed}/${total}...`);
+      setProgress(`${modeName} analyzing raw ratio and CoC2 ${completed}/${total}...`);
       if (sobelWorkerTimings) {
         const endedAt = performance.now();
         sobelWorkerTimings.recordAssembly({
-          mapCopyMs: volumeStartedAt - copyStartedAt,
-          volumeMs: sampleStartedAt - volumeStartedAt,
+          mapCopyMs: sampleStartedAt - copyStartedAt,
           sampleMs: progressStartedAt - sampleStartedAt,
           progressMs: endedAt - progressStartedAt,
         });
       }
-    }, "normal", true, sobelWorkerTimings
+    }, sobelWorkerTimings
       ? (_job, timing) => sobelWorkerTimings.recordHost(timing) : undefined);
     const analysisWallMs = performance.now() - analysisStartedAt;
-    mark("16MP/1MP Sobel + CoC + luminance [fresh]", analysisStartedAt);
+    mark("16MP/1MP Sobel + CoC [fresh]", analysisStartedAt);
     sobelWorkerTimings?.report(infoTrace!.add, infoTrace?.performanceDetails, analysisWallMs);
-    if (infoTrace) infoTrace.performanceDetails?.push(
-      `Sobel/CoC analysis peak owned full-resolution evidence: 4 Float32 maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB (excluding Worker scratch, samples and caches).`);
+    const coc2Map = cocStripes.finish();
+    // Terminate the analysis Workers before CPU-only composition. Their
+    // stripe/cache/WASM memory is no longer needed at this point.
+    pool.terminate();
+    poolActive = false;
+
     const composeStartedAt = performance.now();
-    // Finish before base-confidence destructively overwrites the full CoC.
-    // No extra full-size CoC copy and no second Sobel pass.
+    const composed = base.buildStfBaseConfidenceFromEvidence({
+      fine: fineMap, coarse: coarseMap, coc: coc2Map, maxFBaseline: baseline,
+      coarseSamples: sharpnessSamples, width, height,
+      onTiming: infoTrace ? (stage, ms) => infoTrace.add(`STF P5 ${stage}`, ms, "Merge") : undefined,
+    });
+    score = composed.confidence;
+    if (infoTrace) infoTrace.performanceDetails?.push(
+      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch; dead Fine/Coarse can serve as fallback workspaces. Raw P80 uses radix + horizontal row ring for normal multi-MP radii 1–4; otherwise uses the prior full-plane workspace. Excludes caches, Worker scratch and compact volume grid.`);
     const cocVolumeIdentity = await stfCocVolumeIdentity(
       sessionId, sessionCreatedAt, normalKey, width, height);
-    const cocVolumeWeights = volumeCoc.finish();
-    retainStfCocVolumeWeights(cocVolumeIdentity.key, cocVolumeWeights);
-    void persistStfAnalysisMap(cocVolumeIdentity.identity, cocVolumeWeights);
-
-    // Record the ORIGINAL 1MP coarse input before the destructive raw-ratio
-    // computation. Coarse for noise C is only used at its fixed 4MP grid.
-    const evidenceRetentionStartedAt = performance.now();
-    const canRetainEvidence = coc2Map.byteLength +
-      Math.min(width * height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS) * Float32Array.BYTES_PER_ELEMENT <=
-      STF_GATE_EVIDENCE_MAX_BYTES;
-    const coarseP50 = canRetainEvidence
-      ? algorithm.deriveStfMedianSharpnessC(sharpnessSamples) : 0;
-    const reducedInputs = !canRetainEvidence ? null
-      : width * height <= noise.STF_NOISE_C_FIXED_TARGET_PIXELS
-        ? { coarse: coarseMap.slice(), width, height }
-        : noise.downsampleStfNoiseCCoarseOnly(coarseMap,
-            width, height, noise.STF_NOISE_C_FIXED_TARGET_PIXELS);
-    const reducedCoarse = reducedInputs?.coarse ?? null;
-    if (canRetainEvidence) {
-      mark("4MP Coarse evidence preparation [fresh]", evidenceRetentionStartedAt);
-    }
-    let rawOverCoC: Float32Array | null = null;
-    let rawNoiseC: Float32Array | null = null;
-    // The helper generates denoise FIRST from original coarse sharpness,
-    // before the raw log-ratio calculation overwrites coarseMap in place.
-    const gaussian15 = await (await import("./stf-noise-c-gaussian-wasm")).prepareStfNoiseCGaussian();
-    score = base.buildStfBaseConfidenceFromEvidence({
-      fine: fineMap, coarse: coarseMap, coc: coc2Map, luminance,
-      coarseSamples: sharpnessSamples, width, height, subjectArea, gaussian15,
-      ...(infoTrace ? { onTiming: (stage: string, durationMs: number) =>
-        infoTrace.add(`STF P5 ${stage}`, durationMs, "Merge") } : {}),
-      ...(canRetainEvidence ? {
-        onRawNoiseC: (values: Float32Array, rw: number, rh: number) => {
-          if (!reducedInputs || rw !== reducedInputs.width || rh !== reducedInputs.height) {
-            throw new Error("STF raw Noise C retention grid does not match coarse evidence.");
-          }
-          rawNoiseC = values.slice();
-        },
-        onRawOverCoC: (values: Float32Array) => { rawOverCoC = values.slice(); },
-      } : {}),
-    });
-    if (rawOverCoC && rawNoiseC && reducedCoarse && reducedInputs &&
-        stfGateEvidenceCache.retain(evidenceKey, {
-          rawOverCoC, coarseForNoiseC: reducedCoarse, coarseP50, width, height,
-        })) {
-      stfWeightedLuminanceCache.retain(rawNoiseKey, {
-        width, height, reducedWidth: reducedInputs.width,
-        reducedHeight: reducedInputs.height, rawNoiseC,
-      });
-      infoTrace?.performanceDetails?.push(
-        `STF P5A raw Noise C generated [fresh]: ${reducedInputs.width}x${reducedInputs.height}, ` +
-        `${(rawNoiseC.byteLength / 1048576).toFixed(2)} MiB retained in shared 32 MiB LRU.`);
-      infoTrace?.performanceDetails?.push(
-        `Retained STF gate evidence: ${((rawOverCoC.byteLength + reducedCoarse.byteLength) / 1048576).toFixed(1)} MiB (unnormalized raw/CoC + reduced coarse; subject to cache limit).`);
-    }
+    retainStfCocVolumeWeights(cocVolumeIdentity.key, composed.cocVolumeWeights);
+    void persistStfAnalysisMap(cocVolumeIdentity.identity, composed.cocVolumeWeights);
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
-    mark("4MP denoise + raw/CoC + post-denoise P3-P97 [fresh]", composeStartedAt);
+    mark("raw/CoC + corrected volume grid + P3-P97 [fresh]", composeStartedAt);
     mark("base confidence total [fresh]", phaseStartedAt);
   } finally {
-    pool?.terminate();
+    if (poolActive) pool.terminate();
   }
   return score;
-}
-
-/** Diagnostic view of the exact base-confidence buffer that will feed the
- * production Gate. Do not add output normalization or shaping here. */
-async function renderStfRawInverseNoiseCOverCoC2Diagnostic(
-  sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
-  width, height, outputColorSpace,
-  infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
-) {
-  const startedAt = performance.now();
-  const baseConfidence = await getOrBuildStfBaseConfidence(
-    sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height, infoTrace);
-  infoTrace?.add("STF EXP (raw / CoC * denoise)", performance.now() - startedAt, "Merge");
-  return finalizeStfBasicGate(baseConfidence, width, height, outputColorSpace);
 }
 
 async function mergeStfWithPostprocess(
@@ -5208,17 +4875,9 @@ async function mergeStfWithPostprocess(
     return renderStfRawOverCoC2Diagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
   }
-  if (plan.experimentMode === "raw-inverse-noise-c-over-coc2") {
-    return renderStfRawInverseNoiseCOverCoC2Diagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
+  if (plan.experimentMode === "raw-ratio") {
+    return renderStfRawRatioDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
-  }
-  if (plan.experimentMode === "raw-noise" || plan.experimentMode === "denoise") {
-    return renderStfNoiseDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
-      inputInfos, mergePlan, width, height, outputColorSpace, plan.experimentMode, infoTrace);
-  }
-  if (plan.experimentMode === "raw-ratio" || plan.experimentMode === "raw-denoise") {
-    return renderStfRawRatioOrDenoiseDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
-      inputInfos, mergePlan, width, height, outputColorSpace, plan.experimentMode, infoTrace);
   }
   if (plan.experimentMode === "naive-fine" || plan.experimentMode === "adjusted-fine" ||
       plan.experimentMode === "naive-coarse" || plan.experimentMode === "adjusted-coarse") {
@@ -5243,7 +4902,7 @@ async function mergeStfWithPostprocess(
   ]);
   // Only real-image pixels and their tone matching determine the underlying
   // analysis. Every production mode except Manual Dominant uses exactly the
-  // same base-confidence identity as EXP (raw / CoC * denoise).
+  // same base-confidence identity as EXP (raw / CoC).
   const standardGateKey = algorithm.buildStfRealGateCacheKey({
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
@@ -5251,7 +4910,7 @@ async function mergeStfWithPostprocess(
   const gateKey = manualMode === "dominant"
     ? `${standardGateKey}:manual-dominant-v1`
     : (await import("./stf-base-confidence")).buildStfBaseConfidenceCacheKey(
-        standardGateKey, plan.subjectArea, mergePlan.weights);
+        standardGateKey);
   if (!stfGateCache || stfGateCache.key !== gateKey) {
     resetStfGateCache();
     stfGateCache = { key: gateKey, analysisMap: null, closedConfidence: null,
@@ -5311,9 +4970,9 @@ async function mergeStfWithPostprocess(
     infoTrace?.add(`STF P5 Manual mask [${maskWasCached ? "RAM hit" : "fresh"}]`,
       performance.now() - manualMaskStartedAt, "Merge");
   }
-  // The source depends on STF weights; the adopted base-confidence key does too.
+  // The source depends on STF weights; the adopted base-confidence key does not.
   // A generated-frame sourceOverride is complete and must always win.
-  const sourceWeightsKey = JSON.stringify(Array.from(mergePlan.weights));
+  const sourceWeightsKey = sourceCacheKey ?? JSON.stringify(Array.from(mergePlan.weights));
   if (cache.mergedSource && cache.mergedSourceWeightsKey !== sourceWeightsKey) {
     cache.mergedSource = null;
     cache.mergedSourceWeightsKey = null;
@@ -5341,11 +5000,8 @@ async function mergeStfWithPostprocess(
         matrices,
         gains: new Float32Array(mergePlan.gains),
         scaledLogs: new Float32Array(mergePlan.scaledLogs),
-        weights: new Float32Array(mergePlan.weights),
         fNumbers: manualMode === "dominant" && fNumbers.some((f) => !(f > 0))
           ? fNumbers.map((_, index) => index + 1) : fNumbers,
-        ...(restoreReferenceCapture && !stfRestoreReferenceSamples.has(restoreReferenceCapture.key)
-          ? { restoreReferenceIndex: restoreReferenceCapture.index } : {}),
       },
       workerUrl, hardwareConcurrency,
     });
@@ -5640,7 +5296,7 @@ async function mergeStfWithPostprocess(
     // All Restore variants match the tone-normalized selected real frame to the
     // COMPLETE STF merge using the approved 10% reference / 90% STF targets.
     // The reference RGB sample is normally captured in the same pass as the
-    // real-frame merge or Sobel analysis. If the STF source is cached but this
+    // real-frame merge. If the STF source is cached but this
     // reference has not been sampled, only that aligned frame is read once.
     // The STF target is sampled from the in-memory merged source.
     const restore = restoring ? await import("./stf-restore") : null;

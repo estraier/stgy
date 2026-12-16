@@ -5,11 +5,13 @@
  */
 import {
   buildStfLogRatioNormalizationPlan, normalizeStfLogRatioValue,
-  deriveStfFiniteMedian, createStfGateScaledLog, applyStfGateScaledLog,
+  deriveStfFiniteMedian, createStfGateScaledLog, applyStfGateScaledLog, STF_FLOAT32_RADIX_MIN_PIXELS,
 } from "./stf-additional-blur";
 import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
 
-export const STF_COC_VOLUME_ALGORITHM_VERSION = "coc-workgrid-p3p97-scaledlog-p50-adopt-v1";
+import { STF_COC_CORRECTED_MAX, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION } from "./stf-coc-rms";
+
+export const STF_COC_VOLUME_ALGORITHM_VERSION = `coc-workgrid-p3p97-scaledlog-p50-v2:${STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`;
 
 /** All pixel-to-cell assignments use EXACTLY the same floor-based area binning
  * as interpolateStfVolumeUnitRatioInPlace. Avoid a full-size CoC copy and a
@@ -58,8 +60,8 @@ export class StfCocVolumeAccumulator {
       const sourceOffset = localY * this.width;
       for (let x = 0; x < this.width; x++) {
         const value = stripe[sourceOffset + x];
-        if (!Number.isFinite(value) || value < 0 || value > 1) {
-          throw new Error("STF CoC volume expects finite values in [0,1].");
+        if (!Number.isFinite(value) || value < 0 || value > STF_COC_CORRECTED_MAX) {
+          throw new Error("STF CoC volume expects finite corrected CoC values in [0,sqrt(2)].");
         }
         this.sums[targetOffset + this.xBins[x]] += value;
       }
@@ -91,17 +93,17 @@ export class StfCocVolumeAccumulator {
 }
 
 /** Mutates and returns the unique <=2MP CoC work grid, avoiding another
- * 8-MiB result. Uses one quickselect workspace for both P3/P97 and P50.
+ * 8-MiB result. For small maps, one quickselect workspace serves both P3/P97 and P50; larger nonnegative maps use bounded exact radix workspaces.
  * A degenerate distribution gets neutral weight=1, not an all-zero gate.
  */
 export function buildStfCocVolumeContributionMap(workCoC: Float32Array): Float32Array {
   if (workCoC.length === 0) throw new Error("STF CoC volume needs a nonempty map.");
   for (const value of workCoC) {
-    if (!Number.isFinite(value) || value < 0 || value > 1) {
-      throw new Error("STF CoC volume input must be in [0,1].");
+    if (!Number.isFinite(value) || value < 0 || value > STF_COC_CORRECTED_MAX) {
+      throw new Error("STF CoC volume input must be in [0,sqrt(2)].");
     }
   }
-  const workspace = new Float32Array(workCoC.length);
+  const workspace = workCoC.length < STF_FLOAT32_RADIX_MIN_PIXELS ? new Float32Array(workCoC.length) : undefined;
   const quantiles = buildStfLogRatioNormalizationPlan(workCoC, 0.03, 0.97, workspace);
   if (quantiles.degenerate) return workCoC.fill(1);
   const median = deriveStfFiniteMedian(workCoC, workspace);

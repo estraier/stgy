@@ -2,10 +2,10 @@
 import type { StfFineAnalysisTimings } from "../workers/protocols/stf-additional-blur-protocol";
 
 const FINE_FIELDS = [
-  "readMs", "readWaitMs", "toneMatchMs", "restoreSampleMs", "rgbMergeMs", "fineWasmReadyMs",
+  "readMs", "readWaitMs", "toneMatchMs", "fineWasmReadyMs",
   "fineComputeMs", "fineCopyMs", "coarseMs", "coarseBinMs", "coarseComputeMs",
   "coarseUpsampleMs", "accumulateMs", "aggregateMs", "groupAverageMs",
-  "fineAggregateMs", "coarseAggregateMs", "fusedAggregateMs", "coarseSampleMs", "luminanceMs", "totalMs",
+  "fineAggregateMs", "coarseAggregateMs", "fusedAggregateMs", "coarseSampleMs", "totalMs",
 ] as const;
 type FineField = typeof FINE_FIELDS[number];
 
@@ -17,7 +17,7 @@ export type StfAnalysisJobHostTiming = {
   bytesReturned: number; // TypedArray payload sizes, not observed heap allocation
 };
 export type StfAnalysisAssemblyTiming = {
-  mapCopyMs: number; volumeMs: number; sampleMs: number; progressMs: number;
+  mapCopyMs: number; sampleMs: number; progressMs: number;
 };
 type Lane = { count: number; roundTripMs: number; completionMs: number; maxRoundTripMs: number };
 
@@ -34,7 +34,7 @@ export class StfFineTimingSummary {
   bytesReturned = 0;
   readonly lanes = new Map<number, Lane>();
   assemblyCount = 0;
-  readonly assembly = { mapCopyMs: 0, volumeMs: 0, sampleMs: 0, progressMs: 0 };
+  readonly assembly = { mapCopyMs: 0, sampleMs: 0, progressMs: 0 };
 
   record(timing: StfFineAnalysisTimings | undefined): void {
     if (!timing) return;
@@ -69,7 +69,7 @@ export class StfFineTimingSummary {
   recordAssembly(timing: StfAnalysisAssemblyTiming): void {
     if (Object.values(timing).some((v) => !Number.isFinite(v) || v < 0)) return;
     this.assemblyCount++;
-    for (const field of ["mapCopyMs", "volumeMs", "sampleMs", "progressMs"] as const) {
+    for (const field of ["mapCopyMs", "sampleMs", "progressMs"] as const) {
       this.assembly[field] += timing[field];
     }
   }
@@ -87,14 +87,13 @@ export class StfFineTimingSummary {
     sum("Fine Sobel WASM copy", "fineCopyMs");
     sum("Coarse Sobel", "coarseMs");
     sum("Fine group accumulation", "accumulateMs");
-    sum("Group aggregation + CoC + luminance", "aggregateMs");
+    sum("Group aggregation + CoC", "aggregateMs");
     sum("total execution", "totalMs");
     add("STF P5 Sobel Workers slowest stripe [single Worker elapsed]", this.maxStripeMs, "Merge");
     // Detailed child intervals. These are NOT additive to their parent times.
     child("RGB read await [child of read]", "readWaitMs");
     child("RGB tone match [child of read]", "toneMatchMs");
-    child("Restore reference sampling", "restoreSampleMs");
-    child("RGB weighted merge", "rgbMergeMs");
+
     child("Fine WASM ready wait [once per Worker]", "fineWasmReadyMs");
     child("Coarse area binning [child of coarse]", "coarseBinMs");
     child("Coarse 1MP Sobel [child of coarse]", "coarseComputeMs");
@@ -109,7 +108,7 @@ export class StfFineTimingSummary {
     if (this.totals.fineAggregateMs > 0) child("Fine geometric mean + CoC2 [child of aggregate]", "fineAggregateMs");
     if (this.totals.coarseAggregateMs > 0) child("Coarse geometric mean [child of aggregate]", "coarseAggregateMs");
     child("Coarse P50 sampling [child of aggregate]", "coarseSampleMs");
-    child("Luminance conversion [child of aggregate]", "luminanceMs");
+
     if (Number.isFinite(wallMs) && wallMs !== undefined && wallMs >= 0) {
       add("STF P0 Sobel+CoC analysis [wall time, all stripes]", wallMs, "Merge");
     }
@@ -123,7 +122,7 @@ export class StfFineTimingSummary {
     }
     if (this.assemblyCount) {
       add("STF P0 Sobel host map copies [sum of callbacks]", this.assembly.mapCopyMs, "Merge");
-      add("STF P0 Sobel host CoC volume add [sum of callbacks]", this.assembly.volumeMs, "Merge");
+
       add("STF P0 Sobel host coarse sample collection [sum of callbacks]", this.assembly.sampleMs, "Merge");
       add("STF P0 Sobel host progress update [sum of callbacks]", this.assembly.progressMs, "Merge");
     }

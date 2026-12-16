@@ -22,14 +22,11 @@ import type { LinearMergeStripeJob } from "./linear-merge-pool";
 import type { StfGateGaussianStrength } from "./stf-gate-gaussian";
 import type { StfGaussianBackendChoice } from "./stf-gate-gaussian-wasm";
 import type { StfPerImageChannelFloors, StfSampleGrid } from "./stf-additional-blur";
-import type { StfRestoreSampleStripe } from "./stf-restore-sampling";
 
 export type StfAdditionalBlurAnalyzeResult = {
-  linear: Float32Array; fine: Float32Array;
+  fine: Float32Array;
   coarse: Float32Array; coarseSamples: Float64Array; groupCount: number;
   coc2?: Float32Array;
-  luminance?: Float32Array;
-  referenceSample?: StfRestoreSampleStripe;
   timings?: StfFineAnalysisTimings;
 };
 export type StfAdditionalBlurExpandGateRequest = {
@@ -73,32 +70,18 @@ export class StfAdditionalBlurWorkerClient {
       return response;
     });
   }
-  sampleWeightedLuminanceStripe(job: LinearMergeStripeJob): Promise<Float32Array> {
-    return this.request("sample-weighted-luminance-stripe-result", {
-      type: "sample-weighted-luminance-stripe", y: job.y, height: job.height,
-    }, []).then((r) => new Float32Array(asBuffer(r.luminanceBuffer, "weighted luminance")));
-  }
-
-  analyzeRawCoC2Stripe(job: LinearMergeStripeJob, includeSource: boolean,
-    analysisMode: "normal", tau: number,
-    includeLuminance = false): Promise<StfAdditionalBlurAnalyzeResult> {
+  analyzeRawCoC2Stripe(job: LinearMergeStripeJob, tau: number): Promise<StfAdditionalBlurAnalyzeResult> {
     return this.request("analyze-raw-coc2-stripe-result", {
       type: "analyze-raw-coc2-stripe", y: job.y, height: job.height,
-      includeSource, includeLuminance, analysisMode, tau,
+      tau,
     }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeRawCoC2StripeResponse;
-      return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
-        fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
+      return { fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
         coarse: new Float32Array(asBuffer(r.coarseBuffer, "coarse sharpness")),
         coarseSamples: new Float64Array(asBuffer(r.coarseSamplesBuffer, "coarse P50 samples")),
         groupCount: Number(r.groupCount),
         coc2: new Float32Array(asBuffer(r.coc2Buffer, "CoC2 score")),
-        ...(r.luminanceBuffer ? { luminance: new Float32Array(asBuffer(r.luminanceBuffer, "linear luminance")) } : {}),
-        ...(r.timings ? { timings: r.timings } : {}),
-        ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
-          firstSampleY: Number(r.restoreSampleY),
-          sums: new Float64Array(asBuffer(r.restoreSampleBuffer, "Restore sample")),
-        } } : {}) };
+        ...(r.timings ? { timings: r.timings } : {}) };
     });
   }
 
@@ -110,22 +93,14 @@ export class StfAdditionalBlurWorkerClient {
       new Float32Array(asBuffer(value.sharpnessBuffer, "sharpness EXP")));
   }
 
-  analyzeStripe(job: LinearMergeStripeJob, includeSource: boolean,
-    analysisMode: "normal", includeLuminance = false): Promise<StfAdditionalBlurAnalyzeResult> {
-    return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height,
-      includeSource, includeLuminance, analysisMode }, []).then((value) => {
+  analyzeStripe(job: LinearMergeStripeJob): Promise<StfAdditionalBlurAnalyzeResult> {
+    return this.request("analyze-stripe-result", { type: "analyze-stripe", y: job.y, height: job.height }, []).then((value) => {
       const r = value as StfAdditionalBlurWorkerAnalyzeStripeResponse;
-      return { linear: new Float32Array(asBuffer(r.linearBuffer, "linear")),
-        fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
+      return { fine: new Float32Array(asBuffer(r.fineBuffer, "fine sharpness")),
         coarse: new Float32Array(asBuffer(r.coarseBuffer, "coarse sharpness")),
         coarseSamples: new Float64Array(asBuffer(r.coarseSamplesBuffer, "coarse P50 samples")),
         groupCount: Number(r.groupCount),
-        ...(r.luminanceBuffer ? { luminance: new Float32Array(asBuffer(r.luminanceBuffer, "linear luminance")) } : {}),
-        ...(r.timings ? { timings: r.timings } : {}),
-        ...(r.restoreSampleBuffer !== undefined ? { referenceSample: {
-          firstSampleY: Number(r.restoreSampleY),
-          sums: new Float64Array(asBuffer(r.restoreSampleBuffer, "Restore sample")),
-        } } : {}) };
+        ...(r.timings ? { timings: r.timings } : {}) };
     });
   }
   sampleBrightnessStripe(job: LinearMergeStripeJob, grid: StfSampleGrid): Promise<Float32Array> {
@@ -134,12 +109,11 @@ export class StfAdditionalBlurWorkerClient {
       stride: grid.stride, offsetX: grid.offsetX, offsetY: grid.offsetY,
     }, []).then((r) => new Float32Array(asBuffer(r.samplesBuffer, "brightness samples")));
   }
-  sampleCoCRmsBaselineStripe(job: LinearMergeStripeJob, grid: StfSampleGrid): Promise<Float32Array> {
+  sampleCoCRmsBaselineStripe(job: LinearMergeStripeJob): Promise<Float32Array> {
     return this.request("sample-coc-rms-baseline-stripe-result", {
       type: "sample-coc-rms-baseline-stripe", y: job.y, height: job.height,
-      stride: grid.stride, offsetX: grid.offsetX, offsetY: grid.offsetY,
     }, []).then((r: StfAdditionalBlurWorkerCoCRmsBaselineResponse) =>
-      new Float32Array(asBuffer(r.samplesBuffer, "CoC RMS baseline samples")));
+      new Float32Array(asBuffer(r.baselineBuffer, "maximum-F Sobel baseline")));
   }
   analyzeCoCRmsStripe(job: LinearMergeStripeJob, tau: number): Promise<Float32Array> {
     return this.request("analyze-coc-rms-stripe-result", {

@@ -1,12 +1,12 @@
-/** Exercise the actual Controller caching branch under settings A→B→A.
- * The expensive Worker and IDB are mocked, not the production function. */
+/** Execute the real controller functions with mock Worker and IDB boundaries. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
-import { StfGateEvidenceCache } from "./stf-gate-evidence-cache";
-import { StfWeightedLuminanceCache, buildStfRawNoiseCCacheKey } from "./stf-weighted-luminance-cache";
-import { StfCocVolumeAccumulator, STF_COC_VOLUME_ALGORITHM_VERSION } from "./stf-coc-volume-contribution";
+import * as algorithm from "./stf-additional-blur";
+import * as coc from "./stf-coc-rms";
+import * as base from "./stf-base-confidence";
+import * as volume from "./stf-coc-volume-contribution";
 import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
 
 const controllerFile = ts.createSourceFile("controller.ts",
@@ -25,161 +25,123 @@ function controllerFunction(name: string): string {
   }).outputText;
 }
 
-test("real Sobel/CoC evidence is reused after radial/frame weight changes, A→B→A", async () => {
+test("adopted corrected CoC is shared by EXP, production and volume fallback; settings reuse RAM/IDB", async () => {
   const events: string[] = [], disk = new Map<string, Float32Array>();
-  const jobs = [{ index: 0, y: 0, height: 2 }];
-  type MockStripeComplete<T> = (
-    job: (typeof jobs)[number], payload: T, width: number, height: number,
-  ) => void | Promise<void>;
-  type MockRawCoCAnalysis = {
-    fine: Float32Array;
-    coarse: Float32Array;
-    coc2: Float32Array;
-    coarseSamples: Float64Array;
-    luminance: Float32Array;
-  };
-  const evidence = new StfGateEvidenceCache();
-  const weightedLuminance = new StfWeightedLuminanceCache();
+  const jobs = [{ index: 0, y: 0, height: 2 }, { index: 1, y: 2, height: 2 }];
+  const width = 5, height = 4, count = width * height;
+  const grid = { stride: 2, offsetX: 1, offsetY: 1 };
+  const maxF = Float32Array.from({length:count}, (_,i) => i % 7 === 0 ? 0 : (i % 11) * 0.1);
+  const raw = Float32Array.from({length:count}, (_,i) => (i % 9) * 0.04);
+  const fine = Float32Array.from({length:count}, (_,i) => 0.1 + (i % 9) * 0.07);
+  const coarse = Float32Array.from({length:count}, (_,i) => 0.06 + (i % 8) * 0.02);
+  const samples = Array.from(coarse);
+  const tau = coc.deriveStfCoCRmsNoiseFloor(coc.sampleStfCoCRmsBaselineCore(maxF,width,0,height,grid));
+  const corrected = raw.slice();
+  coc.applyStfCoCLowTexturePenaltyInPlace(corrected,maxF);
+  const log = algorithm.buildStfPreVolumeClosingLogRatioInto(fine.slice(),coarse.slice(),samples,width,height);
+  const expected = new Float32Array(count);
+  coc.buildStfRawOverCoC2Into(log,corrected,Math.max(1e-12,algorithm.deriveStfFiniteMedian(corrected)/32),expected);
+  algorithm.normalizeStfLogRatioBufferInPlace(expected);
+  const expectedVolume = new volume.StfCocVolumeAccumulator(width,height);
+  expectedVolume.addStripe(0,corrected);
+  const expectedWeights = expectedVolume.finish();
+  const expectedPreview = corrected.slice();
+  algorithm.normalizeStfLogRatioBufferInPlace(expectedPreview);
   let weights = Float32Array.of(0.4, 0.6), alignmentKey = "aligned-A";
-  const analysisKey = (realKey: string, subject: number, source: ArrayLike<number>) =>
-    JSON.stringify([realKey, subject, Array.from(source)]);
-  const fakeAlgorithm = {
-    buildStfApertureGroups: () => ({ groupFNumbers: [2, 4] }),
-    buildStfRealGateCacheKey: () => alignmentKey,
-    buildStfSampleGrid: () => ({}),
-    appendStfPerImageChannelSamplesFromPacked: () => {},
-    deriveStfFixedScaleChannelFloorsFromSamples: () => ({ fineFloors: [], coarseFloors: [] }),
-    deriveStfMedianSharpnessC: () => 0.2,
-    normalizeStfLogRatioBufferInPlace: (values: Float32Array) => {
-      // A non-homogeneous transform makes multiply-then-normalize distinct
-      // from the obsolete normalize-then-multiply cache path.
-      for (let i = 0; i < values.length; i++) {
-        values[i] = Math.fround(Math.max(0, Math.min(1, (values[i] - 0.1) / 2)));
+  let poolActive = false, terminations = 0;
+  type Job = typeof jobs[number];
+  const stripe = (map: Float32Array,job: Job) => map.slice(job.y*width,(job.y+job.height)*width);
+  const pool = {
+    ready: { groupCount: 2 }, terminate: () => { expect(poolActive).toBe(true); poolActive=false; terminations++; },
+    sampleCoCRmsBaselineStripes: async (_jobs: Job[],
+      onComplete: (job: Job, values: Float32Array, done: number, total: number) => void) => {
+      expect(poolActive).toBe(true);
+      events.push("dense-max-F");
+      for (const [i,job] of [...jobs].reverse().entries()) onComplete(job,stripe(maxF,job),i+1,jobs.length);
+    },
+    runRawCoC2AnalysisJobs: async (_jobs: Job[], t: number,
+      onComplete: (job: Job, result: unknown, done: number, total: number) => void) => {
+      expect(poolActive).toBe(true);
+      expect(t).toBe(tau);
+      events.push("full-Sobel-CoC");
+      for (const [i,job] of [...jobs].reverse().entries()) {
+        onComplete(job,{fine:stripe(fine,job),coarse:stripe(coarse,job),
+          coc2:stripe(raw,job),coarseSamples:stripe(coarse,job)},i+1,jobs.length);
       }
     },
-  };
-  const fakeBase = {
-    buildStfGateEvidenceCacheKey: (key: string) => JSON.stringify(["evidence-v1", key]),
-    buildStfBaseConfidenceCacheKey: analysisKey,
-    buildStfBaseConfidenceFromEvidence: (arg: { luminance: Float32Array;
-      onRawOverCoC?: (v: Float32Array) => void;
-      onRawNoiseC?: (v: Float32Array, w: number, h: number) => void }) => {
-      arg.onRawNoiseC?.(arg.luminance.slice(), 3, 2);
-      const quotient = Float32Array.from(arg.luminance, () => 1.2);
-      arg.onRawOverCoC?.(quotient);
-      const result = Float32Array.from(quotient, (v, i) => Math.fround(v * (0.9 - arg.luminance[i] * 0.1)));
-      fakeAlgorithm.normalizeStfLogRatioBufferInPlace(result);
-      return result;
+    runCoCRmsJobs: async (_jobs: Job[], t: number,
+      onComplete: (job: Job, values: Float32Array, done: number, total: number) => void) => {
+      expect(t).toBe(tau);
+      events.push("CoC-only");
+      for (const [i,job] of [...jobs].reverse().entries()) onComplete(job,stripe(raw,job),i+1,jobs.length);
     },
   };
-  const fakeNoise = {
-    STF_NOISE_C_FIXED_TARGET_PIXELS: 4_000_000,
-    buildStfRawNoiseCFromReducedLuminance: (luma: Float32Array) => {
-      events.push("raw-noise-c-compute");
-      return luma.slice();
-    },
-    buildStfInverseNoiseCFromRawAt4MP: (raw: Float32Array,
-      _rw: number, _rh: number, w: number, h: number,
-      _subject: number, out?: Float32Array) => {
-      const result = out ?? new Float32Array(w * h);
-      for (let i = 0; i < result.length; i++) result[i] = Math.fround(0.9 - raw[i] * 0.1);
-      return result;
-    },
-  };
-  const pool = {
-    ready: { groupCount: 2 }, terminate: () => {},
-    sampleBrightnessStripes: async (_jobs: unknown, _grid: unknown, onComplete: MockStripeComplete<Float32Array>) =>
-      onComplete(jobs[0], Float32Array.of(0.2, 0.4, 0.6), 1, 1),
-    configureRelativeChannelFloors: async () => {},
-    sampleCoCRmsBaselineStripes: async (_jobs: unknown, _grid: unknown, onComplete: MockStripeComplete<Float32Array>) =>
-      onComplete(jobs[0], Float32Array.of(0.1), 1, 1),
-    runRawCoC2AnalysisJobs: async (_jobs: unknown, _source: boolean, _tau: number, onComplete: MockStripeComplete<MockRawCoCAnalysis>) => {
-      events.push("full-Sobel-CoC");
-      await onComplete(jobs[0], {
-        fine: Float32Array.of(1, 1, 1, 1, 1, 1),
-        coarse: Float32Array.of(.1, .1, .1, .1, .1, .1),
-        coc2: Float32Array.of(.2, .2, .2, .2, .2, .2),
-        coarseSamples: Float64Array.of(.1, .2),
-        luminance: Float32Array.from({ length: 6 }, () => weights[0]),
-      }, 1, 1);
-    },
-    sampleWeightedLuminanceStripes: async (_jobs: unknown, onComplete: MockStripeComplete<Float32Array>) => {
-      events.push("weighted-luminance-only");
-      await onComplete(jobs[0], Float32Array.from({ length: 6 }, () => weights[0]), 1, 1);
-    },
-  };
-  const modules: Record<string, unknown> = {
-    "./stf-additional-blur": fakeAlgorithm,
+  const modules: Record<string,unknown> = {
+    "./stf-additional-blur": { ...algorithm, buildStfRealGateCacheKey: () => alignmentKey,
+      buildStfSampleGrid: () => grid },
     "./stf-additional-blur-pool": {},
-    "./stf-coc-rms": { deriveStfCoCRmsNoiseFloor: () => 0.1 },
-    "./stf-base-confidence": fakeBase,
-    "./stf-noise-mask": fakeNoise,
-    // The Controller now dynamically imports WASM preparation on raw Noise C misses.
-    "./stf-noise-c-gaussian-wasm": { prepareStfNoiseCGaussian: async () => undefined },
-    "./stf-coc-volume-contribution": { StfCocVolumeAccumulator, STF_COC_VOLUME_ALGORITHM_VERSION },
+    "./stf-coc-rms": coc,
+    "./stf-base-confidence": { ...base,
+      buildStfBaseConfidenceFromEvidence: (e: Parameters<typeof base.buildStfBaseConfidenceFromEvidence>[0]) => {
+        expect(poolActive).toBe(false); // all analysis resources released first
+        return base.buildStfBaseConfidenceFromEvidence(e);
+      } },
+    "./stf-coc-volume-contribution": volume,
     "./stf-volume-closing": { resolveStfVolumeWorkingDimensions },
   };
   const context = vm.createContext({
-    stfGateCache: null,
-    stfCocVolumeCache: null,
-    stfGateEvidenceCache: evidence,
-    stfWeightedLuminanceCache: weightedLuminance,
-    buildStfRawNoiseCCacheKey,
-    STF_GATE_EVIDENCE_MAX_BYTES: 128 * 1024 * 1024,
+    stfGateCache: null, stfCocVolumeCache: null, stfCocVolumePending: null,
     resetStfGateCache: () => { context.stfGateCache = null; },
-    retainStfAnalysisMap: (cache: { analysisMap: Float32Array | null }, value: Float32Array) => {
+    retainStfAnalysisMap: (cache: {analysisMap: Float32Array | null}, value: Float32Array) => {
       cache.analysisMap = value; return true;
     },
-    restoreStfAnalysisMap: async ({analysisKey: key}: {analysisKey: string}) => disk.get(key) ?? null,
-    persistStfAnalysisMap: ({analysisKey: key}: {analysisKey: string}, value: Float32Array) => {
-      disk.set(key, value); return Promise.resolve(true);
+    restoreStfAnalysisMap: async ({analysisKey:key}: {analysisKey:string}) => disk.get(key)?.slice() ?? null,
+    persistStfAnalysisMap: ({analysisKey:key}: {analysisKey:string}, value: Float32Array) => {
+      disk.set(key,value.slice()); return Promise.resolve(true);
     },
-    createStfDiagnosticWorkerPool: async () => pool,
+    createStfDiagnosticWorkerPool: async () => { expect(poolActive).toBe(false); poolActive=true; return pool; },
     configureStfDiagnosticBrightnessFloors: async () => {},
     buildLinearMergeStripeJobs: () => jobs,
-    setProgress: () => {},
-    Float32Array,
-    Math,
-    Promise,
-    performance: { now: () => 0 },
+    finalizeStfBasicGate: (values: Float32Array) => values,
+    setProgress: () => {}, Float32Array, Math, Promise, performance: {now:()=>0},
     require: (name: string) => {
       if (!(name in modules)) throw new Error(`Unexpected import: ${name}`);
       return modules[name];
     },
+    width,height,
   });
-  vm.runInContext(controllerFunction("stfCocVolumeIdentity"), context);
-  vm.runInContext(controllerFunction("retainStfCocVolumeWeights"), context);
-  vm.runInContext(controllerFunction("getOrBuildStfBaseConfidence"), context);
-  const run = (subject = 0.3) => {
-    const mergePlan = { weights, gains: Float32Array.of(1, 1),
-      scaledLogs: Float32Array.of(0, 0), stfPostprocessPlan: { subjectArea: subject } };
-    return vm.runInContext(
-      "getOrBuildStfBaseConfidence('session', 123, {}, [], [{fNumber:2},{fNumber:4}], mergePlan, 3, 2)",
-      Object.assign(context, { mergePlan }),
-    ) as Promise<Float32Array>;
+  for (const name of ["collectStfCoCLowTextureBaseline", "stfCocVolumeIdentity", "retainStfCocVolumeWeights",
+    "getOrBuildStfCocVolumeWeights", "getOrBuildStfBaseConfidence", "renderStfRawOverCoC2Diagnostic",
+    "renderStfCoCRmsDiagnostic"]) vm.runInContext(controllerFunction(name),context);
+  const run = (subject = 0.3, preview = false) => {
+    context.mergePlan = { weights, gains:Float32Array.of(1,1), scaledLogs:Float32Array.of(0,0),
+      stfPostprocessPlan:{subjectArea:subject} };
+    const call = preview ? "renderStfRawOverCoC2Diagnostic" : "getOrBuildStfBaseConfidence";
+    return vm.runInContext(`${call}('session',123,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height${preview ? ',"srgb",null' : ''})`,context) as Promise<Float32Array>;
   };
   const a = await run();
-  expect(events).toEqual(["full-Sobel-CoC"]);
-  // The real CoC accumulator is fed from the SAME Sobel/CoC stripes. A flat
-  // CoC map must produce neutral Volume Closing weights without a second pass.
-  expect(Array.from(context.stfCocVolumeCache.weights)).toEqual(Array(6).fill(1));
-  // Same weights, different Subject area: no second Worker or Canonical read.
-  const subjectOnly = await run(0.4);
-  expect(Array.from(subjectOnly)).toEqual(Array.from(a)); // Mock noise C does not use Subject area.
-  expect(events).toEqual(["full-Sobel-CoC"]);
-  weights = Float32Array.of(0.2, 0.8); // Radial/Frame change
-  const b = await run();
-  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only", "raw-noise-c-compute"]);
-  expect(Array.from(a)).not.toEqual(Array.from(b));
-  weights = Float32Array.of(0.4, 0.6); // A again
-  disk.clear(); // Simulate a failed/quota-limited IDB persist: RAM must suffice.
-  const backToA = await run();
-  expect(Array.from(backToA)).toEqual(Array.from(a));
-  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only", "raw-noise-c-compute"]);
-  weights = Float32Array.of(0.2, 0.8);
-  await run(0.4); // Subject area only: same real evidence
-  expect(events).toEqual(["full-Sobel-CoC", "weighted-luminance-only", "raw-noise-c-compute"]);
-  alignmentKey = "aligned-B"; // Actual pixel/geometry change
-  await run();
-  expect(events[events.length - 1]).toBe("full-Sobel-CoC");
+  expect(a).toEqual(expected);
+  expect(context.stfCocVolumeCache.weights).toEqual(expectedWeights);
+  expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
+  expect(await run(0.4)).toBe(a);
+  weights = Float32Array.of(0.2,0.8);
+  expect(await run(0.5,true)).toBe(a);
+  expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
+  context.stfGateCache = null;
+  expect(await run()).toEqual(a); // IDB only
+  expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
+  // Simulate eviction of the compact CoC map only; fallback must be identical.
+  context.stfCocVolumeCache = null;
+  disk.delete(`${alignmentKey}:${volume.STF_COC_VOLUME_ALGORITHM_VERSION}`);
+  expect(await vm.runInContext(
+    "getOrBuildStfCocVolumeWeights('session',123,'aligned-A',{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height)",context)).toEqual(expectedWeights);
+  const preview = await vm.runInContext(
+    "renderStfCoCRmsDiagnostic('session',123,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height,'srgb',null)",context);
+  expect(preview).toEqual(expectedPreview);
+  expect(events).toEqual(["dense-max-F","full-Sobel-CoC","dense-max-F","CoC-only","dense-max-F","CoC-only"]);
+  alignmentKey = "aligned-B";
+  expect(await run()).toEqual(expected);
+  expect(events.slice(-2)).toEqual(["dense-max-F","full-Sobel-CoC"]);
+  expect(terminations).toBe(4);
+  expect(poolActive).toBe(false);
 });

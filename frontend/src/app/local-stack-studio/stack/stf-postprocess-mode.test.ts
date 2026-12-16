@@ -10,7 +10,7 @@ describe("STF Postprocess production option specification", () => {
     expect([...STF_POSTPROCESS_MODE_VALUES]).toEqual([
       "none", "blur-weak", "blur-medium", "blur-strong", "restore",
       "restore-blur-weak", "restore-blur-medium", "restore-blur-strong", "gate-blur", "gate-restore",
-      "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-noise", "exp-denoise", "exp-raw-coc2", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2",
+      "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2",
     ]);
     expect([...STF_POSTPROCESS_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
     expect([...STF_POSTPROCESS_GAP_GUARD_VALUES]).toEqual(["off", "weak", "medium", "strong"]);
@@ -214,10 +214,8 @@ describe("STF Manual gate selection", () => {
     for (const [mode, experimentMode] of [
       ["exp-naive-fine", "naive-fine"], ["exp-adjusted-fine", "adjusted-fine"],
       ["exp-naive-coarse", "naive-coarse"], ["exp-adjusted-coarse", "adjusted-coarse"],
-      ["exp-raw-ratio", "raw-ratio"], ["exp-coc2", "coc2"], ["exp-raw-noise", "raw-noise"],
-      ["exp-denoise", "denoise"], ["exp-raw-coc2", "raw-over-coc2"],
-      ["exp-raw-denoise", "raw-denoise"],
-      ["exp-raw-inverse-noise-c-coc2", "raw-inverse-noise-c-over-coc2"],
+      ["exp-raw-ratio", "raw-ratio"], ["exp-coc2", "coc2"],
+      ["exp-raw-coc2", "raw-over-coc2"],
     ] as const) {
       const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
         mode, manualGate: "edit" });
@@ -269,23 +267,6 @@ test("EXP (raw / CoC) uses an independent ungated preview", () => {
 });
 
 
-test("EXP (raw noise/denoise) use independent ungated previews", () => {
-  for (const [mode, experimentMode] of [["exp-raw-noise", "raw-noise"], ["exp-denoise", "denoise"], ["exp-raw-denoise", "raw-denoise"]] as const) {
-    const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode, manualGate: "edit" });
-    expect(plan.experimentMode).toBe(experimentMode);
-    expect(plan.enabled).toBe(true);
-    expect(plan.gateOnly).toBe(true);
-    expect(plan.manualGate).toBe("off");
-    expect(plan.blurEnabled).toBe(false);
-    expect(plan.restoreEnabled).toBe(false);
-    expect(plan.areaExponent).toBeNull();
-    expect(plan.effectiveSubjectArea).toBeNull();
-    expect(plan.blurStrengthMultiplier).toBeNull();
-    expect(() => resolveStfGateExpansionMultiplier(plan)).toThrow();
-  }
-});
-
-
 test("None disables every manual gate mode without changing the selected UI value", () => {
   for (const manualGate of STF_MANUAL_GATE_MODES) {
     const options = { ...DEFAULT_STF_POSTPROCESS_OPTIONS, manualGate };
@@ -294,5 +275,12 @@ test("None disables every manual gate mode without changing the selected UI valu
     expect(plan.manualGate).toBe("off");
     expect(plan.manualGateProcessMode).toBe("off");
     expect(options.manualGate).toBe(manualGate);
+  }
+});
+
+test("retired Noise C experiments are rejected", () => {
+  for (const mode of ["exp-raw-noise", "exp-denoise", "exp-raw-denoise", "exp-raw-inverse-noise-c-coc2"]) {
+    expect(STF_POSTPROCESS_MODE_VALUES).not.toContain(mode);
+    expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: mode as never })).toThrow();
   }
 });

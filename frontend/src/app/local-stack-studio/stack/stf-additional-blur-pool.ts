@@ -50,27 +50,20 @@ export class StfAdditionalBlurWorkerPool {
     return this.runJobs(jobs, (client, job) => client.analyzeSharpnessExpStripe(job, variant), onComplete);
   }
 
-  runAnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean,
-    onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>,
-    analysisMode: "normal", includeLuminance = false) {
-    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job, includeSource, analysisMode, includeLuminance), onComplete);
+  runAnalysisJobs(jobs: readonly LinearMergeStripeJob[],
+    onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>) {
+    return this.runJobs(jobs, (client, job) => client.analyzeStripe(job), onComplete);
   }
-  runRawCoC2AnalysisJobs(jobs: readonly LinearMergeStripeJob[], includeSource: boolean, tau: number,
+  runRawCoC2AnalysisJobs(jobs: readonly LinearMergeStripeJob[], tau: number,
     onComplete: (job: LinearMergeStripeJob, result: StfAdditionalBlurAnalyzeResult, completed: number, total: number) => void | Promise<void>,
-    analysisMode: "normal", includeLuminance = false,
     onHostTiming?: (job: LinearMergeStripeJob, timing: StfAnalysisJobHostTiming) => void) {
-    return this.runJobs(jobs, (client, job) => client.analyzeRawCoC2Stripe(job, includeSource, analysisMode, tau, includeLuminance),
-      onComplete, onHostTiming, (r) => r.linear.byteLength + r.fine.byteLength + r.coarse.byteLength +
-        r.coarseSamples.byteLength + (r.coc2?.byteLength ?? 0) + (r.luminance?.byteLength ?? 0) +
-        (r.referenceSample?.sums.byteLength ?? 0));
+    return this.runJobs(jobs, (client, job) => client.analyzeRawCoC2Stripe(job, tau),
+      onComplete, onHostTiming, (r) => r.fine.byteLength + r.coarse.byteLength +
+        r.coarseSamples.byteLength + (r.coc2?.byteLength ?? 0));
   }
-  sampleWeightedLuminanceStripes(jobs: readonly LinearMergeStripeJob[],
-    onComplete: (job: LinearMergeStripeJob, luminance: Float32Array, completed: number, total: number) => void | Promise<void>) {
-    return this.runJobs(jobs, (client, job) => client.sampleWeightedLuminanceStripe(job), onComplete);
-  }
-  sampleCoCRmsBaselineStripes(jobs: readonly LinearMergeStripeJob[], grid: StfSampleGrid,
+  sampleCoCRmsBaselineStripes(jobs: readonly LinearMergeStripeJob[],
     onComplete: (job: LinearMergeStripeJob, values: Float32Array, completed: number, total: number) => void | Promise<void>) {
-    return this.runJobs(jobs, (client, job) => client.sampleCoCRmsBaselineStripe(job, grid), onComplete);
+    return this.runJobs(jobs, (client, job) => client.sampleCoCRmsBaselineStripe(job), onComplete);
   }
   runCoCRmsJobs(jobs: readonly LinearMergeStripeJob[], tau: number,
     onComplete: (job: LinearMergeStripeJob, values: Float32Array, completed: number, total: number) => void | Promise<void>) {

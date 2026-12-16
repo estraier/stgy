@@ -1,6 +1,6 @@
 /** Adopted CoC: signed RMS of 16MP real-frame Sobel magnitudes, weighted
  * by the squared F-number contrast (1 - (F/Fmax)^2). */
-import { buildStfLogRatioNormalizationPlan } from "./stf-additional-blur";
+import { buildStfLogRatioNormalizationPlan, deriveStfFiniteMedian, STF_FLOAT32_RADIX_MIN_PIXELS } from "./stf-additional-blur";
 
 /** One global tau (including zero Sobel samples), never stripe-local. */
 export function deriveStfCoCRmsNoiseFloor(baselineSamples: ArrayLike<number>): number {
@@ -423,7 +423,7 @@ function buildStfFineCoarseAndCoC2SevenGroupsInto(
  * calculation; exponentiate here to recover the positive raw ratio without
  * doing an intermediate P3-P97 normalization. A NaN represents zero fine
  * sharpness, so the corresponding numerator is exactly zero.
- * The production caller multiplies by denoise before the only P3-P97 normalization.
+ * The production caller uses the corrected CoC and one P3-P97 normalization.
  */
 export function buildStfRawOverCoC2Into(
   rawLogRatio: Float32Array, coc2: Float32Array, epsilon: number, output: Float32Array,
@@ -460,6 +460,12 @@ export function sampleStfCoCRmsBaselineCore(
       Number.isInteger(grid.offsetY) && grid.offsetY >= 0)) {
     throw new Error("CoC RMS baseline sampling grid is invalid.");
   }
+  // The Worker already owns the maximum-F core: no boxed array or copy is
+  // needed for a dense request. The stripe is transferred back to the caller.
+  if (grid.stride === 1 && grid.offsetX === 0 && grid.offsetY === 0) {
+    return baseline.byteOffset === 0 && baseline.byteLength === baseline.buffer.byteLength
+      ? baseline : baseline.slice();
+  }
   const firstY = grid.offsetY + Math.max(0, Math.ceil((stripeY - grid.offsetY) / grid.stride)) * grid.stride;
   const samples: number[] = [];
   for (let y = firstY; y < stripeY + height; y += grid.stride) {
@@ -467,4 +473,82 @@ export function sampleStfCoCRmsBaselineCore(
     for (let x = grid.offsetX; x < width; x += grid.stride) samples.push(baseline[row + x]);
   }
   return Float32Array.from(samples);
+}
+
+
+/** Version the adopted full-strength low-texture correction independently
+ * of the unmodified Sobel and signed RMS algorithms. */
+export const STF_COC_LOW_TEXTURE_ALGORITHM_VERSION = "coc2-low-texture-100-p50-p75-p90-v1";
+export const STF_COC_CORRECTED_MAX = Math.fround(Math.SQRT2);
+
+/** Apply the adopted 100% experiment to the full, unnormalized RMS map.
+ * S is the original adjusted fine Sobel averaged over the largest F group.
+ * All percentiles include zero pixels and are global, never stripe-local.
+ * K falls back to P90 only when P75 is effectively zero.
+ */
+export function applyStfCoCLowTexturePenaltyInPlace(
+  score: Float32Array, baseline: Float32Array, workspace?: Float32Array,
+): void {
+  if (score.length === 0 || score.length !== baseline.length || score.buffer === baseline.buffer ||
+      (workspace !== undefined && (!(workspace instanceof Float32Array) ||
+        workspace.length !== score.length || workspace.buffer === score.buffer ||
+        workspace.buffer === baseline.buffer))) {
+    throw new Error("STF CoC low-texture geometry is invalid.");
+  }
+  for (let i = 0; i < score.length; i++) {
+    if (!Number.isFinite(score[i]) || score[i] < 0 || score[i] > 1 ||
+        !Number.isFinite(baseline[i]) || baseline[i] < 0) {
+      throw new Error("STF CoC low-texture inputs are invalid.");
+    }
+  }
+  // Large nonnegative Float32 maps use bounded exact radix selection, so
+  // diagnostics need not allocate a full scratch plane eagerly. For small
+  // maps share the old workspace; a provided workspace remains valid for
+  // fallback and must not alias either live spatial input.
+  const scratch = workspace ?? (score.length < STF_FLOAT32_RADIX_MIN_PIXELS
+    ? new Float32Array(score.length) : undefined);
+  const threshold = Math.max(1e-12, deriveStfFiniteMedian(baseline, scratch));
+  const quantiles = buildStfLogRatioNormalizationPlan(score, 0.75, 0.9, scratch);
+  const scale = quantiles.lowerValue > 1e-12 ? quantiles.lowerValue : quantiles.upperValue;
+  if (scale <= 1e-12) return;
+  for (let i = 0; i < score.length; i++) {
+    const ratio = baseline[i] / threshold;
+    const penalty = scale / (1 + ratio * ratio);
+    score[i] = Math.sqrt(score[i] * score[i] + penalty * penalty);
+  }
+}
+
+/** Assemble complete, non-overlapping stripes in image order even when
+ * Workers complete out of order. Reject incomplete or duplicate coverage. */
+export class StfCoCStripeMap {
+  private readonly values: Float32Array;
+  private readonly seen: Uint8Array;
+  private rows = 0;
+
+  constructor(private readonly width: number, private readonly height: number) {
+    if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) ||
+        height <= 0 || !Number.isSafeInteger(width * height)) {
+      throw new Error("STF CoC stripe map geometry is invalid.");
+    }
+    this.values = new Float32Array(width * height);
+    this.seen = new Uint8Array(height);
+  }
+
+  addStripe(y: number, height: number, values: Float32Array): void {
+    if (!Number.isInteger(y) || y < 0 || !Number.isInteger(height) || height <= 0 ||
+        y + height > this.height || values.length !== height * this.width) {
+      throw new Error("STF CoC stripe geometry is invalid.");
+    }
+    for (let row = y; row < y + height; row++) {
+      if (this.seen[row]) throw new Error("STF CoC stripe row was submitted twice.");
+      this.seen[row] = 1;
+      this.rows++;
+    }
+    this.values.set(values, y * this.width);
+  }
+
+  finish(): Float32Array {
+    if (this.rows !== this.height) throw new Error("STF CoC stripe coverage is incomplete.");
+    return this.values;
+  }
 }

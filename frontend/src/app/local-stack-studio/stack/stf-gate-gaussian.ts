@@ -1,9 +1,9 @@
 /**
  * Fixed-width, accurate STF Gaussian reference core.
  *
- * This module intentionally has no dependency on the STF UI, Worker, Noise C,
+ * This module intentionally has no dependency on the STF UI, Worker,
  * Volume Closing, or analysis caches. Phase 2/3/4 can use exactly the same
- * coefficients at 4MP and full resolution.
+ * coefficients at any working resolution.
  *
  * For an odd kernel width n, historical Auto has sigma sqrt((n - 1)/4).
  * Adopted Auto multiplies that NOMINAL sigma by 1.5 but DOES NOT enlarge n.
@@ -19,7 +19,6 @@
 export const STF_GAUSSIAN_AUTO_SIGMA_MULTIPLIER = 1.5;
 export const STF_GAUSSIAN_UNSHARP_SIGMA_RATIO = 0.65;
 export const STF_GAUSSIAN_UNSHARP_AMOUNT = 0.75;
-export const STF_NOISE_C_GAUSSIAN_SIZE = 15;
 export const STF_GATE_GAUSSIAN_STRENGTHS = ["off", "weak", "medium", "strong"] as const;
 export const STF_GATE_GAUSSIAN_DEFAULT_STRENGTH = "medium" as const;
 export type StfGateGaussianStrength = (typeof STF_GATE_GAUSSIAN_STRENGTHS)[number];
@@ -202,7 +201,7 @@ function convolveInPlace(
   }
 }
 
-/** Exact Gaussian for Noise B (15) or Gate (11/21/31). Changes map in place. */
+/** Exact fixed-width Gaussian reference. Changes map in place. */
 export function applyStfFixedAutoGaussianInPlace(
   map: Float32Array, width: number, height: number, size: StfAutoGaussianSize,
   scratch?: Float32Array,
@@ -210,7 +209,7 @@ export function applyStfFixedAutoGaussianInPlace(
   requireUnitMap(map, width, height, scratch);
   const kernel = stfFixedAutoGaussianKernel(size);
   const required = ringElements(width, height, kernel);
-  if (scratch && scratch.length < required) throw new Error("STF Noise C Gaussian workspace is too small.");
+  if (scratch && scratch.length < required) throw new Error("STF Gaussian workspace is too small.");
   convolveInPlace(map, width, height, kernel,
     scratch ?? new Float32Array(required), 0);
   return map;

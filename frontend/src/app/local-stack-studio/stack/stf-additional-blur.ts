@@ -5,9 +5,9 @@ import {
 } from "./stf-fine-brightness-lut";
 export { STF_FINE_BRIGHTNESS_GAMMA } from "./stf-fine-brightness-lut";
 
-// 16MP/1MP Sobel evidence for EXP diagnostics and the adopted CoC/denoise
+// 16MP/1MP Sobel evidence for EXP diagnostics and the adopted corrected CoC
 // production base-confidence Gate. Raw ratio alone is an EXP diagnostic; it
-// is not the production Gate without the CoC and denoise terms.
+// is not the production Gate without the corrected CoC term.
 export const STF_ADDITIONAL_BLUR_FINE_REFERENCE_PIXELS = 16_000_000;
 export const STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS = 1_000_000;
 export const STF_ADDITIONAL_BLUR_MAX_WORKERS = 4;
@@ -396,6 +396,70 @@ export function appendPersistentCoarseSamplesFromStripe(
   }
 }
 
+/** Only use the bounded radix scratch for sufficiently large nonnegative
+ * Float32 maps. The generic signed/Float64 selector remains the fallback. */
+export const STF_FLOAT32_RADIX_MIN_PIXELS = 1048576;
+
+/** Return the exact interpolated quantiles (one or two), not histogram-bin
+ * approximations. Float32 values >= +0 sort by their unsigned bit patterns.
+ * NaNs are ignored; negatives including -0 and infinities trigger the old
+ * generic selector, preserving its signed-zero and validation semantics.
+ * Each needed pair of adjacent ranks resolves through at most four buckets. */
+function trySelectStfNonnegativeFloat32Quantiles(
+  source: ArrayLike<number>, quantiles: readonly number[],
+): { finiteCount: number; values: number[] } | undefined {
+  if (!(source instanceof Float32Array) || source.length < STF_FLOAT32_RADIX_MIN_PIXELS ||
+      source.length > 0xffffffff) return undefined;
+  const words = new Uint32Array(source.buffer, source.byteOffset, source.length);
+  const high = new Uint32Array(0x8000);
+  let finiteCount = 0;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word < 0x7f800000) {
+      high[word >>> 16]++;
+      finiteCount++;
+    } else if ((word & 0x7fffffff) <= 0x7f800000) {
+      return undefined; // Signed value or either infinity; preserve old handling.
+    }
+    // Other bit patterns represent NaN, which the previous selector skipped.
+  }
+  if (finiteCount === 0) return { finiteCount, values: quantiles.map(() => 0) };
+  const slots = new Uint8Array(0x8000); // 0 means bucket not needed.
+  let bucketCount = 0;
+  const locate = (rank: number) => {
+    let bucket = 0, offset = 0;
+    while (offset + high[bucket] <= rank) offset += high[bucket++];
+    if (!slots[bucket]) slots[bucket] = ++bucketCount;
+    return { bucket, slot: slots[bucket] - 1, within: rank - offset };
+  };
+  const positions = quantiles.map(q => {
+    const position = q * (finiteCount - 1);
+    const rank = Math.floor(position);
+    return { lower: locate(rank), upper: locate(Math.min(finiteCount - 1, rank + 1)),
+      fraction: position - rank };
+  });
+  const low = new Uint32Array(bucketCount * 0x10000);
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const slot = slots[word >>> 16];
+    if (slot) low[((slot - 1) << 16) | (word & 0xffff)]++;
+  }
+  const key = new Uint32Array(1);
+  const value = new Float32Array(key.buffer);
+  const readRank = (rank: ReturnType<typeof locate>): number => {
+    const offset = rank.slot * 0x10000;
+    let lowWord = 0, remaining = rank.within;
+    while (remaining >= low[offset + lowWord]) remaining -= low[offset + lowWord++];
+    key[0] = (rank.bucket << 16) | lowWord;
+    return value[0];
+  };
+  const values = positions.map(({ lower, upper, fraction }) => {
+    const a = readRank(lower), b = readRank(upper);
+    return a + (b - a) * fraction;
+  });
+  return { finiteCount, values };
+}
+
 export function buildStfLogRatioNormalizationPlan(
   rawSamples: ArrayLike<number>,
   lowerPercentile = STF_LOG_RATIO_NORMALIZATION_LOWER_PERCENTILE,
@@ -406,15 +470,28 @@ export function buildStfLogRatioNormalizationPlan(
     && lowerPercentile >= 0 && upperPercentile <= 1 && lowerPercentile < upperPercentile)) {
     throw new Error("STF log-ratio normalization percentiles are invalid.");
   }
-  // The input is a full-resolution spatial map.  Keep the original untouched:
-  // quickselect permutes its workspace, while the next stage still needs every
-  // log-ratio at its original pixel position.
+  // Preserve the original spatial map. The radix path is non-destructive;
+  // the generic quickselect fallback permutes only its own workspace.
   // A typed workspace avoids materializing tens of millions of boxed numbers.
   // Float32 input stays Float32 so that percentile interpolation is identical
   // to sorting the original numbers; other inputs retain Float64 precision.
   if (workspace && (!(rawSamples instanceof Float32Array) || workspace.length !== rawSamples.length ||
       workspace.buffer === rawSamples.buffer)) {
     throw new Error("STF percentile workspace must be an independent Float32 buffer of matching length.");
+  }
+  const radix = trySelectStfNonnegativeFloat32Quantiles(rawSamples, [lowerPercentile, upperPercentile]);
+  if (radix) {
+    if (radix.finiteCount === 0) {
+      return {
+        lowerPercentile, upperPercentile,
+        lowerValue: 0, upperValue: 1, range: 1, finiteCount: 0, degenerate: true,
+      };
+    }
+    const [lowerValue, upperValue] = radix.values;
+    const range = upperValue - lowerValue;
+    const degenerate = !(range > 1e-12);
+    return { lowerPercentile, upperPercentile, lowerValue, upperValue,
+      range: degenerate ? 1 : range, finiteCount: radix.finiteCount, degenerate };
   }
   const finite: Float32Array | Float64Array = workspace ?? (rawSamples instanceof Float32Array
     ? new Float32Array(rawSamples.length)
@@ -493,6 +570,8 @@ export function deriveStfFiniteMedian(rawSamples: ArrayLike<number>, workspace?:
   // All values of a Float32 input are exactly representable in Float32.
   // Avoid the old Float64 full-resolution allocation, and reuse an already
   // consumed full-resolution map when the caller owns one.
+  const radix = trySelectStfNonnegativeFloat32Quantiles(rawSamples, [0.5]);
+  if (radix) return radix.finiteCount ? radix.values[0] : 0;
   const finite: Float32Array | Float64Array = workspace ?? (rawSamples instanceof Float32Array
     ? new Float32Array(rawSamples.length) : new Float64Array(rawSamples.length));
   let finiteCount = 0;
@@ -633,14 +712,39 @@ export function dilateStfSharpnessAbovePercentile(
     throw new Error("STF Additional blur dilated sharpness source has invalid size.");
   }
   // The normal API still returns a separate array. Callers that own the input
-  // may pass the same array as output: horizontal dilation finishes reading
-  // the entire source before vertical dilation starts overwriting pixels.
+  // may pass the same array as output: the streamed path completes the source
+  // row's horizontal maximum before overwriting that row.
   const copyOrReuse = () => {
     if (!output) return source.slice();
     output.set(source);
     return output;
   };
   if (!(Number.isFinite(radius) && radius >= 1)) return copyOrReuse();
+  const integerRadius = Math.floor(radius);
+  // A bounded histogram and a few horizontal rows replace the full-resolution
+  // P80/max workspace on the normal multi-megapixel Sobel path. Preserve the
+  // existing quickselect/deque implementation for small maps, large radii,
+  // and unusual partially overlapping source/output views.
+  if (pixels >= STF_STREAMED_DILATION_MIN_PIXELS && pixels <= 0xffffffff &&
+      integerRadius <= STF_STREAMED_DILATION_MAX_RADIUS &&
+      // Also avoid a ring whose total allocation would approach the legacy
+      // full plane on an unusually wide, very short input.
+      Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+      STF_STREAMED_DILATION_HISTOGRAM_MAX_BYTES + (Math.min(height, 2 * integerRadius + 1) + 1) * width * 4 +
+        (2 * integerRadius + 1) * 4 + 4 < pixels * 4 &&
+      (!output || output.buffer !== source.buffer || output.byteOffset === source.byteOffset)) {
+    const thresholdStartedAt = onTiming ? performance.now() : 0;
+    const percentile = Math.max(0, Math.min(1,
+      Number.isFinite(thresholdPercentile) ? thresholdPercentile : 0));
+    const threshold = selectStfPositiveFloat32Percentile(source, percentile);
+    if (threshold === undefined) return copyOrReuse();
+    onTiming?.("raw P80 threshold", performance.now() - thresholdStartedAt);
+    const dilationStartedAt = onTiming ? performance.now() : 0;
+    const dilated = dilateMaxRowRing(source, width, height, integerRadius, threshold,
+      output ?? new Float32Array(pixels));
+    onTiming?.("raw dilation maximum", performance.now() - dilationStartedAt);
+    return dilated;
+  }
   // Keep just the finite positive samples in a Float32 workspace.  Selecting
   // the percentile avoids an array of boxed numbers and a full O(N log N) sort.
   // The input map must keep its original pixel order for the final max merge.
@@ -683,35 +787,137 @@ export function dilateStfSharpnessAbovePercentile(
   return dilated;
 }
 
+// The 16+16-bit histogram has a fixed <=640 KiB scratch cost. For a smaller
+// image, the old one-plane implementation can be cheaper. Radius 1–4 matches
+// the row-major vertical kernel (e.g. 17.9MP -> radius 3).
+const STF_STREAMED_DILATION_MIN_PIXELS = 262144;
+const STF_STREAMED_DILATION_MAX_RADIUS = 4;
+const STF_STREAMED_DILATION_HISTOGRAM_MAX_BYTES = (0x8000 + 2 * 0x10000) * 4;
+
+/** Exact order statistics of finite positive binary32 values. Positive
+ * IEEE-754 words have the same ordering as their numerical values. First
+ * locate the high 16-bit buckets containing adjacent ranks, then histogram
+ * only those buckets' low 16 bits in a second pass. No image copy, sort,
+ * quantization or approximation. Zero, negative, NaN and infinities do not
+ * enter the histogram, just as in the previous P80 selection. */
+function selectStfPositiveFloat32Percentile(source: Float32Array, q: number): number | undefined {
+  const words = new Uint32Array(source.buffer, source.byteOffset, source.length);
+  const high = new Uint32Array(0x8000);
+  let count = 0;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (word > 0 && word < 0x7f800000) {
+      high[word >>> 16]++;
+      count++;
+    }
+  }
+  if (count === 0) return undefined;
+  const position = q * (count - 1);
+  const rank = Math.floor(position);
+  const nextRank = Math.min(count - 1, rank + 1);
+  let lowerBucket = 0, lowerOffset = 0;
+  while (lowerOffset + high[lowerBucket] <= rank) {
+    lowerOffset += high[lowerBucket++];
+  }
+  let upperBucket = lowerBucket, upperOffset = lowerOffset;
+  while (upperOffset + high[upperBucket] <= nextRank) {
+    upperOffset += high[upperBucket++];
+  }
+  const low = new Uint32Array(0x10000);
+  const upperLow = upperBucket === lowerBucket ? low : new Uint32Array(0x10000);
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    const bucket = word >>> 16;
+    // Word zero is not a positive sample even if bucket zero was selected.
+    if (word !== 0) {
+      if (bucket === lowerBucket) low[word & 0xffff]++;
+      else if (bucket === upperBucket) upperLow[word & 0xffff]++;
+    }
+  }
+  const withinBucket = (bins: Uint32Array, index: number): number => {
+    let lowWord = 0;
+    while (index >= bins[lowWord]) index -= bins[lowWord++];
+    return lowWord;
+  };
+  const key = new Uint32Array(1);
+  const value = new Float32Array(key.buffer);
+  key[0] = (lowerBucket << 16) | withinBucket(low, rank - lowerOffset);
+  const lowerValue = value[0];
+  key[0] = (upperBucket << 16) | withinBucket(upperLow, nextRank - upperOffset);
+  const upperValue = value[0];
+  return lowerValue + (upperValue - lowerValue) * (position - rank);
+}
+
+/** One thresholded horizontal sliding-maximum row. Indices rather than
+ * values remain in the deque, and all arithmetic is unchanged. */
+function fillStfHorizontalMaximumRow(source: Float32Array, row: number, width: number,
+  radius: number, threshold: number, output: Float32Array, outputOffset: number,
+  queue: Int32Array): void {
+  let head = 0, tail = 0, next = 0;
+  for (let x = 0; x < width; x++) {
+    const right = Math.min(width - 1, x + radius);
+    while (next <= right) {
+      const value = source[row + next];
+      if (value >= threshold) {
+        while (head < tail && source[row + queue[tail - 1]] <= value) tail--;
+        queue[tail++] = next;
+      }
+      next++;
+    }
+    const left = x - radius;
+    while (head < tail && queue[head] < left) head++;
+    output[outputOffset + x] = head < tail ? source[row + queue[head]] : 0;
+    if (head === tail) head = tail = 0;
+    else if (tail === queue.length && head > 0) {
+      queue.copyWithin(0, head, tail);
+      tail -= head; head = 0;
+    }
+  }
+}
+
+/** Exact separable small-radius max with only 2r+1 horizontal rows. At the
+ * moment output y is written, every input row through y+r has already been
+ * consumed horizontally, so even source === output is safe. */
+function dilateMaxRowRing(source: Float32Array, width: number, height: number, radius: number,
+  threshold: number, output: Float32Array): Float32Array {
+  const ringRows = Math.min(height, 2 * radius + 1);
+  const ring = new Float32Array(width * ringRows);
+  const queue = new Int32Array(width);
+  const offsets = new Int32Array(ringRows);
+  let nextRow = 0;
+  for (let y = 0; y < height; y++) {
+    const first = Math.max(0, y - radius);
+    const last = Math.min(height - 1, y + radius);
+    while (nextRow <= last) {
+      fillStfHorizontalMaximumRow(source, nextRow * width, width, radius, threshold,
+        ring, (nextRow % ringRows) * width, queue);
+      nextRow++;
+    }
+    const rows = last - first + 1;
+    for (let k = 0; k < rows; k++) offsets[k] = ((first + k) % ringRows) * width;
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      let maximum = 0;
+      for (let k = 0; k < rows; k++) {
+        const candidate = ring[offsets[k] + x];
+        if (candidate > maximum) maximum = candidate;
+      }
+      const pixel = row + x;
+      output[pixel] = Math.max(source[pixel] ?? 0, maximum);
+    }
+  }
+  return output;
+}
+
 /** O(N) separable sliding maximum. Preserve the >= threshold seeds,
  * replicated image borders, and the original source when no seed covers it.
- * Indices, rather than values, are stored to avoid extra per-row buffers. */
+ * This fallback reuses the full-length percentile workspace. */
 function dilateMaxSeparable(source: Float32Array, width: number, height: number, radius: number,
   threshold: number, output: Float32Array, horizontal: Float32Array): Float32Array {
   const queue = new Int32Array(Math.max(width, height));
   for (let y = 0; y < height; y++) {
     const row = y * width;
-    let head = 0, tail = 0, next = 0;
-    for (let x = 0; x < width; x++) {
-      const right = Math.min(width - 1, x + radius);
-      while (next <= right) {
-        const value = source[row + next];
-        if (value >= threshold) {
-          while (head < tail && source[row + queue[tail - 1]] <= value) tail--;
-          queue[tail++] = next;
-        }
-        next++;
-      }
-      const left = x - radius;
-      while (head < tail && queue[head] < left) head++;
-      horizontal[row + x] = head < tail ? source[row + queue[head]] : 0;
-      // Compact occasionally to keep the queue capacity at width.
-      if (head === tail) head = tail = 0;
-      else if (tail === queue.length && head > 0) {
-        queue.copyWithin(0, head, tail);
-        tail -= head; head = 0;
-      }
-    }
+    fillStfHorizontalMaximumRow(source, row, width, radius, threshold, horizontal, row, queue);
   }
   // For small Sobel radii, a row-major scan keeps consecutive cache lines
   // hot across columns; the old column-major deque strides by an entire row.
@@ -781,14 +987,16 @@ export function buildStfPreVolumeClosingLogRatioInto(
 
 /** The independent EXP (raw ratio) map before Volume Closing.
  * The production Gate instead uses buildStfBaseConfidenceFromEvidence(),
- * whose CoC/denoise-modulated output is supplied to Volume Closing.
+ * whose corrected CoC-divided output is supplied to Volume Closing.
  * The fine and coarse buffers are overwritten in-place to avoid copies. */
 export function buildStfPreVolumeClosingRatioInto(
   fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,
   width: number, height: number,
 ): Float32Array {
   buildStfPreVolumeClosingLogRatioInto(fine, coarse, coarseSamples, width, height);
-  normalizeStfLogRatioBufferInPlace(coarse);
+  // The Fine evidence has been consumed by the log ratio. Reuse its storage
+  // instead of allocating another full-resolution percentile workspace.
+  normalizeStfLogRatioBufferInPlace(coarse, undefined, fine.buffer !== coarse.buffer ? fine : undefined);
   return coarse;
 }
 

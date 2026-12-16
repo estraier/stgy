@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { deriveStfFiniteMedian, buildStfLogRatioNormalizationPlan,
   buildStfApertureGroups, buildStfApertureGroupWeights, deriveStfSharpnessFBiasExponent, sameStfFNumber,
   STF_FINE_BRIGHTNESS_P50_DIVISOR, STF_COARSE_BRIGHTNESS_P50_DIVISOR,
@@ -21,15 +22,38 @@ import { deriveStfFiniteMedian, buildStfLogRatioNormalizationPlan,
   dilateStfSharpnessAbovePercentile, resolveStfDilatedFineRadius,
 } from "./stf-additional-blur";
 
-/** Same value semantics as Array.from(..., NaN => "NaN") in the exhaustive
- * reference tests, without creating two number[] and a Jest matcher per pixel. */
+/** Compare all Float32 values, keeping Object.is semantics (signed zero
+ * matters, all NaN payloads are equivalent). The common bit-identical path
+ * uses a native byte comparison over views, with no copies or per-pixel
+ * Jest/VM calls. Only on a byte mismatch do we need value-level diagnostics. */
 function expectFloat32ValuesEqual(actual: Float32Array, expected: Float32Array): void {
-  expect(actual.length).toBe(expected.length);
+  if (actual.length !== expected.length) {
+    throw new Error(`Float32 length mismatch: ${actual.length} !== ${expected.length}`);
+  }
+  const a = new Uint8Array(actual.buffer, actual.byteOffset, actual.byteLength);
+  const b = new Uint8Array(expected.buffer, expected.byteOffset, expected.byteLength);
+  if (Buffer.compare(a, b) === 0) return;
+  const aw = new Uint32Array(actual.buffer, actual.byteOffset, actual.length);
+  const bw = new Uint32Array(expected.buffer, expected.byteOffset, expected.length);
   for (let i = 0; i < actual.length; i++) {
-    if (!Object.is(actual[i], expected[i])) {
+    if (aw[i] !== bw[i] && !Object.is(actual[i], expected[i])) {
       throw new Error(`Float32 mismatch at pixel ${i}: ${actual[i]} !== ${expected[i]}`);
     }
   }
+}
+
+/** Independent full numeric sort for reference tests. Keep finite binary32
+ * values in a typed buffer; avoid boxing a million values and invoking a
+ * JS sort comparator for every pair. This is not the production radix/quickselect. */
+function sortedFloat32Reference(source: Float32Array, positiveOnly = false): Float32Array {
+  const finite = new Float32Array(source.length);
+  let count = 0;
+  const isFiniteNumber = Number.isFinite;
+  for (let i = 0; i < source.length; i++) {
+    const value = source[i];
+    if (isFiniteNumber(value) && (!positiveOnly || value > 0)) finite[count++] = value;
+  }
+  return finite.subarray(0, count).sort();
 }
 
 // Jest matchers allocate bookkeeping even on success. Keep exhaustive pixel
@@ -381,12 +405,14 @@ describe("STF production sharpness and protection gate", () => {
     expect(normalizeStfLogRatioValue(10, p)).toBeCloseTo(1 / 3);
   });
   test("P3/P97 selection agrees with full sorting for arbitrary percentiles and finite subsets", () => {
-    const reference = (source: ArrayLike<number>, low: number, high: number) => {
+    const sortedReference = (source: ArrayLike<number>): number[] => {
       const sorted: number[] = [];
       for (let i = 0; i < source.length; i++) {
         if (Number.isFinite(source[i])) sorted.push(source[i]);
       }
-      sorted.sort((a, b) => a - b);
+      return sorted.sort((a, b) => a - b);
+    };
+    const reference = (sorted: number[], low: number, high: number) => {
       const percentile = (q: number): number => {
         const position = q * (sorted.length - 1);
         const lo = Math.floor(position);
@@ -420,9 +446,10 @@ describe("STF production sharpness and protection gate", () => {
           data[5] = NaN;
         }
         const unchanged = data.slice();
+        const sorted = sortedReference(unchanged);
         for (const [low, high] of percentiles) {
           const plan = buildStfLogRatioNormalizationPlan(data, low, high);
-          const [expectedLow, expectedHigh] = reference(data, low, high);
+          const [expectedLow, expectedHigh] = reference(sorted, low, high);
           expect(plan.lowerValue).toBe(expectedLow);
           expect(plan.upperValue).toBe(expectedHigh);
           expect(plan.finiteCount).toBe(length >= 8 && shape !== "flat" ? length - 2 : length);
@@ -432,7 +459,7 @@ describe("STF production sharpness and protection gate", () => {
       }
     }
     const precision = [0, 0.1 + Number.EPSILON, 5, 9.123456789012345, 12, 50];
-    const [expectedLow, expectedHigh] = reference(precision, 0.03, 0.97);
+    const [expectedLow, expectedHigh] = reference(sortedReference(precision), 0.03, 0.97);
     const precisePlan = buildStfLogRatioNormalizationPlan(precision);
     expect(precisePlan.lowerValue).toBe(expectedLow);
     expect(precisePlan.upperValue).toBe(expectedHigh);
@@ -747,39 +774,59 @@ describe("STF worker-parallel gate expansion stripe boundaries", () => {
 });
 
 describe("STF Additional Blur memory optimizations", () => {
-  // The previous implementation sorted a number[] and allocated a complete
-  // binary-threshold seed image. Keep the reference independent of quickselect
-  // and fused horizontal dilation to catch any changed threshold or pixel.
-  const legacyDilate = (source: Float32Array, width: number, height: number, q: number, radius: number) => {
-    const finite = Array.from(source).filter((v) => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
-    if (!(Number.isFinite(radius) && radius >= 1) || finite.length === 0) return source.slice();
+  // Reference remains a full numeric sort, a complete thresholded seed
+  // image, and brute-force separable max. Share the sorted ranks between
+  // radius/quantile cases and clip the bounds once outside inner loops.
+  const sortedThreshold = (finite: Float32Array, q: number): number | undefined => {
+    if (finite.length === 0) return undefined;
     const p = Math.max(0, Math.min(1, Number.isFinite(q) ? q : 0)) * (finite.length - 1);
     const lo = Math.floor(p), hi = Math.ceil(p);
-    const threshold = finite[lo] + (finite[hi] - finite[lo]) * (p - lo);
+    return finite[lo] + (finite[hi] - finite[lo]) * (p - lo);
+  };
+  const legacyDilate = (source: Float32Array, width: number, height: number,
+    threshold: number | undefined, radius: number) => {
+    if (!(Number.isFinite(radius) && radius >= 1) || threshold === undefined) return source.slice();
+    const r = Math.floor(radius);
     const seed = new Float32Array(source.length);
     for (let i = 0; i < seed.length; i++) {
-      const value = source[i] ?? 0;
+      const value = source[i];
       seed[i] = value >= threshold ? value : 0;
     }
     const horizontal = new Float32Array(source.length);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-      let max = 0;
-      for (let dx = -Math.floor(radius); dx <= Math.floor(radius); dx++) {
-        const xx = x + dx;
-        if (xx >= 0 && xx < width) max = Math.max(max, seed[y * width + xx]);
+    // The seed is nonnegative and not NaN. A comparison is exactly Math.max
+    // on this domain (including positive infinity). No sliding deque or ring.
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const first = x < r ? 0 : x - r;
+        const last = x + r >= width ? width - 1 : x + r;
+        let maximum = 0;
+        for (let xx = first; xx <= last; xx++) {
+          const candidate = seed[row + xx];
+          if (candidate > maximum) maximum = candidate;
+        }
+        horizontal[row + x] = maximum;
       }
-      horizontal[y * width + x] = max;
     }
     const output = new Float32Array(source.length);
-    for (let x = 0; x < width; x++) for (let y = 0; y < height; y++) {
-      let max = 0;
-      for (let dy = -Math.floor(radius); dy <= Math.floor(radius); dy++) {
-        const yy = y + dy;
-        if (yy >= 0 && yy < height) max = Math.max(max, horizontal[yy * width + x]);
+    // Visit every contributing row and every pixel, with contiguous accesses.
+    // The explicit two full-resolution maps keep the oracle independent of
+    // the production row ring/deque and detect any stripe boundary error.
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      const first = y < r ? 0 : y - r;
+      const last = y + r >= height ? height - 1 : y + r;
+      for (let yy = first; yy <= last; yy++) {
+        const adjacent = yy * width;
+        for (let x = 0; x < width; x++) {
+          const candidate = horizontal[adjacent + x];
+          if (candidate > output[row + x]) output[row + x] = candidate;
+        }
       }
-      const i = y * width + x;
-      output[i] = Math.max(source[i] ?? 0, max);
     }
+    // Preserve Math.max's exact special-value semantics in the final merge.
+    const maximum = Math.max;
+    for (let i = 0; i < output.length; i++) output[i] = maximum(source[i], output[i]);
     return output;
   };
 
@@ -801,10 +848,12 @@ describe("STF Additional Blur memory optimizations", () => {
           else if (shape === "special") values[i] = i % 31 === 0 ? NaN : i % 37 === 0 ? Infinity : i % 41 === 0 ? -Infinity : random() * 5;
           else values[i] = i / 100;
         }
+        const copy = values.slice();
+        const finite = sortedFloat32Reference(copy, true);
         for (const q of [0, 0.03, 0.5, 0.8, 0.97, 1, NaN]) {
+          const threshold = sortedThreshold(finite, q);
           for (const radius of [0, 1, 2, 4, 16]) {
-            const copy = values.slice();
-            const expected = legacyDilate(values, width, height, q, radius);
+            const expected = legacyDilate(copy, width, height, threshold, radius);
             const actual = dilateStfSharpnessAbovePercentile(values, width, height, q, radius);
             expectFloat32ValuesEqual(actual, expected);
             const reused = values.slice();
@@ -816,6 +865,32 @@ describe("STF Additional Blur memory optimizations", () => {
       }
     }
   });
+
+  test("large-map streamed dilation matches full-sort reference with exact adjacent Float32 ranks", () => {
+    const width = 601, height = 457, size = width * height;
+    // All cases exceed the streaming threshold and have a bounded row ring.
+    const fixtures = [
+      { radius: 1, q: 0, value: (i: number) => i % 19 === 0 ? 0 : (i % 135) / 33 },
+      { radius: 2, q: 0.8, value: (i: number) => Math.abs(Math.sin(i * 0.173)) * (i % 11) },
+      { radius: 3, q: 0.5, value: (i: number) => i === 603 ? 1 : i === size - 2 ? 128 : 0 },
+      { radius: 4, q: 0.8, value: (i: number) => i % 83 === 0 ? NaN : i % 71 === 0 ? Infinity :
+        i % 61 === 0 ? -Infinity : i % 49 === 0 ? -0 : (i % 9) * 2 ** -149 },
+      { radius: 4, q: 1, value: (i: number) => i % 37 === 0 ? 3.4028234663852886e38 : (i % 33) / 12 },
+      { radius: 3, q: 0.8, value: (_i: number) => 0 },
+    ];
+    for (const { radius, q, value } of fixtures) {
+      // Nonzero byteOffset exercises the Uint32 view and independent output.
+      const source = new Float32Array(new ArrayBuffer((size + 3) * 4), 12, size);
+      for (let i = 0; i < size; i++) source[i] = value(i);
+      const reference = legacyDilate(source, width, height, sortedThreshold(sortedFloat32Reference(source, true), q), radius);
+      const saved = source.slice();
+      const separate = dilateStfSharpnessAbovePercentile(source, width, height, q, radius);
+      expectFloat32ValuesEqual(separate, reference);
+      expectFloat32ValuesEqual(source, saved);
+      expect(dilateStfSharpnessAbovePercentile(source, width, height, q, radius, source)).toBe(source);
+      expectFloat32ValuesEqual(source, reference);
+    }
+  }, 30000);
 
   test("reusing the coarse Float32 map for the ratio leaves normalized gate identical", () => {
     const length = 4096;
@@ -863,6 +938,53 @@ describe("STF full-image percentile scratch reuse", () => {
     expect(px).toEqual(py);
     expectFloat32ValuesEqual(x, y);
   });
+  test("large nonnegative Float32 radix ranks match a sorted reference without using the full-map scratch", () => {
+    const size = 1048583;
+    const values = new Float32Array(new ArrayBuffer((size + 2) * 4), 8, size);
+    for (let i = 0; i < size; i++) {
+      values[i] = i % 103 === 0 ? NaN : i % 17 === 0 ? 0 : i % 37 === 0 ? 2 ** -149 :
+        i % 41 === 0 ? 3.4028234663852886e38 : Math.abs(Math.sin(i * 0.1743)) * (i % 271) / 17;
+    }
+    const reference = sortedFloat32Reference(values);
+    const quantile = (q: number) => {
+      const pos = q * (reference.length - 1);
+      const k = Math.floor(pos);
+      return reference[k] + (reference[Math.min(reference.length - 1, k + 1)] - reference[k]) * (pos - k);
+    };
+    const scratch = new Float32Array(size).fill(-123);
+    expect(deriveStfFiniteMedian(values, scratch)).toBe(quantile(0.5));
+    for (const [lo, hi] of [[0, 1], [0.03, 0.97], [0.75, 0.9], [0.5, 0.8]]) {
+      const plan = buildStfLogRatioNormalizationPlan(values, lo, hi, scratch);
+      expect(plan.finiteCount).toBe(reference.length);
+      expect(plan.lowerValue).toBe(quantile(lo));
+      expect(plan.upperValue).toBe(quantile(hi));
+    }
+    expect(scratch.every(v => v === -123)).toBe(true);
+    // The same selector also retains the zero-only and all-NaN semantics.
+    values.fill(0);
+    expect(deriveStfFiniteMedian(values)).toBe(0);
+    expect(buildStfLogRatioNormalizationPlan(values).degenerate).toBe(true);
+    values.fill(NaN);
+    expect(deriveStfFiniteMedian(values)).toBe(0);
+    expect(buildStfLogRatioNormalizationPlan(values)).toMatchObject({ finiteCount: 0, lowerValue: 0, upperValue: 1, degenerate: true });
+  }, 30000);
+
+  test("large signed, negative-zero and infinite maps retain generic selection and errors", () => {
+    const values = new Float32Array(1048576).fill(1);
+    const scratch = new Float32Array(values.length).fill(-123);
+    values[0] = -1;
+    expect(deriveStfFiniteMedian(values, scratch)).toBe(1);
+    expect(scratch[0]).toBe(-1);
+    values[0] = -0;
+    scratch.fill(-123);
+    const plan = buildStfLogRatioNormalizationPlan(values, 0, 1, scratch);
+    expect(Object.is(plan.lowerValue, 0) || Object.is(plan.lowerValue, -0)).toBe(true);
+    expect(scratch[0]).not.toBe(-123);
+    values[0] = Infinity;
+    expect(() => deriveStfFiniteMedian(values)).toThrow("unexpected infinity");
+    expect(() => buildStfLogRatioNormalizationPlan(values)).toThrow("unexpected infinity");
+  }, 30000);
+
   test("rejects scratch aliasing and unsupported input precision", () => {
 
     const values = Float32Array.of(0.3, 0.1, 0.7);
