@@ -651,7 +651,7 @@ function captureProcessingSettings(selectedMode: string): StackInfoSetting[] {
       settings.push({ label: "Gaussian", value: stfPostprocessGaussian.selectedOptions[0]?.textContent || stfPostprocessGaussian.value });
       settings.push({ label: "Gap guard", value: stfPostprocessGapGuard.selectedOptions[0]?.textContent || stfPostprocessGapGuard.value });
       settings.push({ label: "Area guard", value: stfPostprocessAreaGuard.selectedOptions[0]?.textContent || stfPostprocessAreaGuard.value });
-      settings.push({ label: "Sigmoid", value: `${stfPostprocessSigmoid.value}%` });
+      settings.push({ label: "Sigmoid", value: stfPostprocessSigmoid.value === "0" ? "Off" : `${stfPostprocessSigmoid.value}%` });
       settings.push({ label: "Manual gate", value: stfManualGate.selectedOptions[0]?.textContent || stfManualGate.value });
       if (isStfRestoreModeSelected() && inputFiles.files?.length > 1) {
         settings.push({ label: "Reference frame", value: stfReferenceFrame.selectedOptions[0]?.textContent || stfReferenceFrame.value });
@@ -1235,7 +1235,7 @@ function updateStfPostprocessOptionsVisibility() {
   stfSubjectArea.disabled = processingActive || !primaryVisible || (shapingActive && subjectAreaUnusedInProduction);
   stfSubjectArea.title = stfSubjectArea.disabled && postprocessActive && !processingActive
     ? shapingActive && subjectAreaUnusedInProduction
-      ? "This setting is not used when area guard is none and sigmoid is 0%."
+      ? "This setting is not used when area guard is none and sigmoid is Off."
       : ""
     : "";
   updateProcessButtonAvailability();

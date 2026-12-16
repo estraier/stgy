@@ -859,12 +859,11 @@ function resolveStfGateScaledLogAnchor(unitSamples: ArrayLike<number>): number {
 
 /** Center the sampled P50 toward brightness 0.5, independently of Subject area.
  * Subject area controls only the subsequent sigmoid's threshold percentile.
- * Sigmoid 100% centers P50 at 0.5; intermediate strengths use p^2 weighting. */
+ * Sigmoid 100% or higher centers P50 at 0.5; intermediate strengths use linear weighting. */
 function resolveStfGateScaledLogTarget(anchor: number, strengthPercent: number): number {
   if (!(anchor >= 0 && anchor <= 1)) return anchor;
   const normalizedStrength = Math.max(0, Math.min(1, strengthPercent / 100));
-  const scaledWeight = normalizedStrength * normalizedStrength;
-  return anchor + (0.5 - anchor) * scaledWeight;
+  return anchor + (0.5 - anchor) * normalizedStrength;
 }
 
 /** Scaled Log anchored at the sampled median: f(0)=0, f(m)=u, f(1)=1.
@@ -941,8 +940,8 @@ export function applyStfGateScaledLog(value: number, factor: number, logDenomina
 export function applyStfSigmoidGateInPlace(
   unitGate: Float32Array, width: number, height: number, subjectArea: number, strengthPercent: number,
 ): StfSigmoidPlan {
-  if (!(Number.isFinite(strengthPercent) && strengthPercent > 0 && strengthPercent <= 100)) {
-    throw new Error("STF Blur sigmoid must be in (0,100].");
+  if (!(Number.isFinite(strengthPercent) && strengthPercent > 0 && strengthPercent <= 300)) {
+    throw new Error("STF Blur sigmoid must be in (0,300].");
   }
   if (unitGate.length !== width * height) throw new Error("STF Additional blur gate has an invalid size.");
   const grid = buildStfSampleGrid(width, height);

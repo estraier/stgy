@@ -18,7 +18,7 @@ export function stfGapGuardVolumePerMP(gapGuard: StfPostprocessGapGuard): number
   return gapGuard === "off" ? 0 : gapGuard === "weak" ? 128 : gapGuard === "medium" ? 256 : 512;
 }
 export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
-export const STF_POSTPROCESS_SIGMOID_VALUES = Array.from({ length: 21 }, (_, index) => index * 5);
+export const STF_POSTPROCESS_SIGMOID_VALUES = [0, 25, 50, 75, 100, 150, 200, 250, 300];
 export type StfPostprocessMode = (typeof STF_POSTPROCESS_MODE_VALUES)[number];
 export type StfPostprocessAreaGuard = (typeof STF_POSTPROCESS_AREA_GUARD_VALUES)[number];
 export const STF_MANUAL_GATE_MODES = ["off", "edit", "gamma", "gamma2", "gamma3", "dominant"] as const;

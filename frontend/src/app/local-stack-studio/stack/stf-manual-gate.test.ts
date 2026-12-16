@@ -127,7 +127,7 @@ describe("STF Manual gate", () => {
   test("Weak/Medium/Strong apply gamma, +/- offset at painted centers, and clip to [0,1]", () => {
     const manual = new Float32Array([1, 0.5, 0, 1, 0, 0, 1]);
     for (const strength of [1, 2, 3] as const) {
-      const offset = strength * 0.05;
+      const offset = [0.02, 0.05, 0.10][strength - 1];
       const redExponent = strength === 3 ? 1 / 6 : 1 / 2 ** strength;
       const blueExponent = strength === 3 ? 6 : 2 ** strength;
       const ratio = new Float32Array([0.25, 0.25, 0.25, 0, 1, 0, 1]);
@@ -153,7 +153,7 @@ describe("STF Manual gate", () => {
       const expected = Float32Array.from(raw, (value, i) => {
         const m = masks[i];
         const exponent = strength === 3 ? 6 ** (1 - 2 * m) : 2 ** (strength * (1 - 2 * m));
-        const offset = 0.05 * strength * (2 * m - 1);
+        const offset = [0.02, 0.05, 0.10][strength - 1] * (2 * m - 1);
         return Math.max(0, Math.min(1, value ** exponent + offset));
       });
       expect(actual).toEqual(expected);

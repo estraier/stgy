@@ -113,9 +113,14 @@ function createHarness(options: {
   const algorithm = {
     buildStfRealGateCacheKey: () => "real-analysis-key",
     resolveStfAdditionalBlurRadius: () => 2,
-    applyStfSigmoidGateInPlace: (values: Float32Array) => {
+    applyStfSigmoidGateInPlace: (...args: [Float32Array, number, number, number, number]) => {
+      expect(args).toHaveLength(5); // Preprocess is fixed, not a separate setting.
+      const [values, width, height, area, strength] = args;
+      expect([width, height]).toEqual([2, 2]);
+      expect(area).toBe(inputPlan.effectiveSubjectArea);
+      expect(strength).toBe(inputPlan.sigmoid);
       events.push("sigmoid");
-      for (let i = 0; i < values.length; i++) values[i] = Math.fround(values[i] + 0.03);
+      for (let i = 0; i < values.length; i++) values[i] = Math.fround(values[i] + 0.03 * strength / 75);
     },
   };
   const context = vm.createContext({
@@ -374,8 +379,10 @@ test("Restore feather cache reuses the exact gate and invalidates on shaping cha
   const repeated = await harness.run();
   expect(repeated).toEqual(original);
   expect(harness.events.filter((event) => event === "restore-feather")).toHaveLength(1);
-  harness.inputPlan.sigmoid = 100;
-  await harness.run();
+  harness.inputPlan.sigmoid = 300;
+  const stronger = await harness.run();
+  expect(stronger).not.toEqual(original);
+  expect(await harness.run()).toEqual(stronger);
   expect(harness.events.filter((event) => event === "restore-feather")).toHaveLength(2);
   harness.inputPlan.subjectArea = 0.35;
   harness.inputPlan.effectiveSubjectArea = 0.35;
@@ -418,7 +425,7 @@ test("Actual Restore uses the same adopted base, feather and source replacement 
 test("Phase 3 reuses Graph Cut on Area guard / Sigmoid changes but reshapes the output", async () => {
   const harness = createHarness({ graphCut: true, sigmoid: 75 });
   const first = await harness.run();
-  harness.inputPlan.sigmoid = 100;
+  harness.inputPlan.sigmoid = 300;
   const nextSigmoid = await harness.run();
   harness.inputPlan.areaExponent = 0.75;
   const nextGuard = await harness.run();
@@ -428,7 +435,7 @@ test("Phase 3 reuses Graph Cut on Area guard / Sigmoid changes but reshapes the 
   expect(count("sigmoid")).toBe(3);
   expect(count("volume-close-unedited")).toBe(1);
   expect(count("blur-gate-expansion")).toBe(3);
-  expect(first).toEqual(nextSigmoid); // harness sigmoid mock applies the same fixed shift
+  expect(first).not.toEqual(nextSigmoid); // harness sigmoid mock responds to strength
   expect(nextSigmoid).toEqual(nextGuard); // harness graph mock applies the same shift
   harness.inputPlan.subjectArea = 0.35;
   harness.inputPlan.effectiveSubjectArea = 0.35;

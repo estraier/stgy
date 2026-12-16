@@ -10,7 +10,7 @@ import { deriveStfFiniteMedian, buildStfLogRatioNormalizationPlan,
   normalizeStfLogRatioBufferInPlace, buildStfDilatedLogRatioInto,
   buildStfPreVolumeClosingRatioInto, buildStfPreVolumeClosingLogRatioInto,
   normalizeStfLogRatioValue,
-  buildStfSigmoidPlan, applyStfSigmoidGateInPlace,
+  buildStfSigmoidPlan, applyStfSigmoidGateInPlace, createStfGateScaledLog, applyStfGateScaledLog,
   resolveStfAdditionalBlurRadius, applyStfGateExpansion, applyGuardedGaussianBlurRegion,
   createStfGuardedGaussianBlurWorkspace,
   buildStfRelativeCoarseSharpnessMapInto, buildStfRelativeFineSharpnessMapAtScaleInto,
@@ -29,6 +29,29 @@ function expectFloat32ValuesEqual(actual: Float32Array, expected: Float32Array):
     if (!Object.is(actual[i], expected[i])) {
       throw new Error(`Float32 mismatch at pixel ${i}: ${actual[i]} !== ${expected[i]}`);
     }
+  }
+}
+
+// Jest matchers allocate bookkeeping even on success. Keep exhaustive pixel
+// checks in tight loops, with useful case/index diagnostics on failure.
+function expectUnitMonotoneGate(values: Float32Array, context: string): void {
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (!Number.isFinite(value) || value < 0 || value > 1) {
+      throw new Error(`${context}: invalid gate at pixel ${i}: ${value}`);
+    }
+    if (i > 0 && value < values[i - 1]) {
+      throw new Error(`${context}: non-monotone gate at pixel ${i}: ${values[i - 1]} > ${value}`);
+    }
+  }
+}
+
+// Same absolute error tolerance as Jest toBeCloseTo(expected, digits),
+// including exact equality and rejection of NaN.
+function expectPixelClose(actual: number, expected: number, digits: number,
+  index: number, context: string): void {
+  if (actual !== expected && !(Math.abs(actual - expected) < 0.5 * 10 ** -digits)) {
+    throw new Error(`${context}: pixel ${index}: ${actual} != ${expected} (precision ${digits})`);
   }
 }
 
@@ -405,8 +428,7 @@ describe("STF production sharpness and protection gate", () => {
           expect(plan.finiteCount).toBe(length >= 8 && shape !== "flat" ? length - 2 : length);
           expect(plan.degenerate).toBe(!(expectedHigh - expectedLow > 1e-12));
         }
-        expect(Array.from(data, (value) => Number.isNaN(value) ? "NaN" : value))
-          .toEqual(Array.from(unchanged, (value) => Number.isNaN(value) ? "NaN" : value));
+        expectFloat32ValuesEqual(data, unchanged);
       }
     }
     const precision = [0, 0.1 + Number.EPSILON, 5, 9.123456789012345, 12, 50];
@@ -435,7 +457,9 @@ describe("STF production sharpness and protection gate", () => {
     normalizeStfLogRatioBufferInPlace(values);
     for (let i = 0; i < source.length; i++) {
       const expected = Number.isNaN(source[i]) ? 0 : Math.max(0, Math.min(1, (source[i] - low) / (high - low)));
-      expect(values[i]).toBe(Math.fround(expected));
+      if (!Object.is(values[i], Math.fround(expected))) {
+        throw new Error(`P3/P97 normalization mismatch at pixel ${i}: ${values[i]} !== ${Math.fround(expected)}`);
+      }
     }
   });
   test("sigmoid keeps both endpoints fixed; threshold percentile complements subject area", () => {
@@ -446,9 +470,9 @@ describe("STF production sharpness and protection gate", () => {
     applyStfSigmoidGateInPlace(values, 101, 1, 0.3, 75);
     expect(values[0]).toBe(0);
     expect(values[100]).toBe(1);
-    for (let i = 1; i < values.length; i++) expect(values[i]).toBeGreaterThanOrEqual(values[i - 1]);
+    expectUnitMonotoneGate(values, "Sigmoid 75% endpoints");
   });
-  test("Scaled Log moves sampled P50 toward brightness 0.5 independently of Subject area, with p-squared weighting", () => {
+  test("Scaled Log moves sampled P50 toward brightness 0.5 independently of Subject area, with linear weighting", () => {
     const size = 1001;
     const maps = [
       Array.from({ length: size }, (_, i) => i < 200
@@ -477,23 +501,19 @@ describe("STF production sharpness and protection gate", () => {
       const median = buildStfSigmoidPlan(input, 0.5).threshold;
       for (const subjectArea of [0.3, 0.5, 0.7]) {
         const originalThreshold = buildStfSigmoidPlan(input, subjectArea).threshold;
-        for (const strengthPercent of [5, 50, 100]) {
+        for (const strengthPercent of [25, 50, 75, 100, 150, 200, 250, 300]) {
           const gate = Float32Array.from(input);
           const result = applyStfSigmoidGateInPlace(gate, size, 1, subjectArea, strengthPercent);
-          const p = strengthPercent / 100;
-          const medianTarget = median + (0.5 - median) * p * p;
+          const p = Math.min(1, strengthPercent / 100);
+          const medianTarget = median + (0.5 - median) * p;
           const expectedThreshold = transformedPercentile(median, medianTarget, originalThreshold);
           expect(result.threshold).toBeCloseTo(expectedThreshold, 4);
           if (strengthPercent === 100 && subjectArea === 0.5) {
             // Both stages preserve P50=0.5 only when the sigmoid pivot is P50.
             expect(gate[(size - 1) / 2]).toBeCloseTo(0.5, 5);
           }
-          for (let i = 0; i < gate.length; i += 1) {
-            expect(Number.isFinite(gate[i])).toBe(true);
-            expect(gate[i]).toBeGreaterThanOrEqual(0);
-            expect(gate[i]).toBeLessThanOrEqual(1);
-            if (i > 0) expect(gate[i]).toBeGreaterThanOrEqual(gate[i - 1]);
-          }
+          expectUnitMonotoneGate(gate,
+            `Scaled Log (median=${median}, Subject area=${subjectArea}, Sigmoid=${strengthPercent}%)`);
         }
       }
     }
@@ -506,14 +526,14 @@ describe("STF production sharpness and protection gate", () => {
       i === 0 ? 0 : i === size - 1 ? 1 : 0.01 + 0.21 * (i / (size - 1)) ** 3));
     const inputMedian = buildStfSigmoidPlan(source, 0.5).threshold;
     expect(inputMedian).toBeLessThan(0.1);
-    for (const strengthPercent of [5, 50, 75, 100]) {
+    for (const strengthPercent of [25, 50, 75, 100, 150, 200, 250, 300]) {
       // For Subject area 50%, the returned transformed sigmoid threshold is
       // the pre-sigmoid P50 itself, even though the output gate has passed
       // through both stages.
       const gate = Float32Array.from(source);
       const result = applyStfSigmoidGateInPlace(gate, size, 1, 0.5, strengthPercent);
-      const p = strengthPercent / 100;
-      const expectedPreprocessedMedian = inputMedian + (0.5 - inputMedian) * p * p;
+      const p = Math.min(1, strengthPercent / 100);
+      const expectedPreprocessedMedian = inputMedian + (0.5 - inputMedian) * p;
       expect(result.threshold).toBeCloseTo(expectedPreprocessedMedian, 5);
       if (strengthPercent === 100) expect(gate[500]).toBeCloseTo(0.5, 5);
       expect(gate[0]).toBe(0);
@@ -555,6 +575,35 @@ describe("STF production sharpness and protection gate", () => {
     }
   });
 
+  test("Sigmoid above 100% keeps preprocessing and the adaptive plan fixed, increasing only slope", () => {
+    const source = Float32Array.from({ length: 1001 }, (_, i) => (i / 1000) ** 4);
+    const baselineGate = source.slice();
+    const baseline = applyStfSigmoidGateInPlace(baselineGate, source.length, 1, 0.3, 100);
+    const median = buildStfSigmoidPlan(source, 0.5).threshold;
+    const scaledLog = createStfGateScaledLog(median, 0.5)!;
+    for (const percent of [150, 200, 250, 300]) {
+      const gate = source.slice();
+      const plan = applyStfSigmoidGateInPlace(gate, gate.length, 1, 0.3, percent);
+      expect(plan).toEqual(baseline);
+      const slope = baseline.strength / baseline.robustScale * percent / 100;
+      const logistic = (x: number) => 1 / (1 + Math.exp(-slope * (x - baseline.threshold)));
+      const low = logistic(0), high = logistic(1);
+      const context = `Sigmoid ${percent}%`;
+      for (let i = 0; i < gate.length; i++) {
+        const x = applyStfGateScaledLog(source[i], scaledLog.factor, scaledLog.logDenominator);
+        expectPixelClose(gate[i], (logistic(x) - low) / (high - low), 6, i, context);
+      }
+      expectUnitMonotoneGate(gate, context);
+      expect(gate[0]).toBe(0);
+      expect(gate[gate.length - 1]).toBe(1);
+      expect(gate[500]).toBeLessThan(baselineGate[500]);
+      expect(gate[800]).toBeGreaterThan(baselineGate[800]);
+    }
+    for (const percent of [0, -1, 301, Infinity, NaN]) {
+      expect(() => applyStfSigmoidGateInPlace(source.slice(), source.length, 1, 0.3, percent)).toThrow("(0,300]");
+    }
+  });
+
   test("Scaled Log keeps exact endpoints and handles collapsed or tied percentiles", () => {
     for (const samples of [
       [0, 0, 0, 0, 0, 0, 0, 0],
@@ -566,14 +615,7 @@ describe("STF production sharpness and protection gate", () => {
       for (const subjectArea of [0.3, 0.5, 0.7]) {
         const gate = Float32Array.from(samples);
         applyStfSigmoidGateInPlace(gate, gate.length, 1, subjectArea, 75);
-        for (const value of gate) {
-          expect(Number.isFinite(value)).toBe(true);
-          expect(value).toBeGreaterThanOrEqual(0);
-          expect(value).toBeLessThanOrEqual(1);
-        }
-        for (let i = 1; i < gate.length; i += 1) {
-          expect(gate[i]).toBeGreaterThanOrEqual(gate[i - 1]);
-        }
+        expectUnitMonotoneGate(gate, `Collapsed/tied percentiles (${samples.join(",")}; Subject area=${subjectArea})`);
         if (samples[0] === 0) expect(gate[0]).toBe(0);
         if (samples[samples.length - 1] === 1) expect(gate[gate.length - 1]).toBe(1);
       }
@@ -650,7 +692,7 @@ describe("STF production sharpness and protection gate", () => {
       const reused = applyGuardedGaussianBlurRegion(
         rgb.subarray(0, rows * width * 3), width, rows,
         gate.subarray(0, rows * width), radius, 0, rows, scratch);
-      expect(reused).toEqual(direct);
+      expectFloat32ValuesEqual(reused, direct);
     }
   });
 
@@ -669,7 +711,9 @@ describe("STF production sharpness and protection gate", () => {
         w, regionEnd - regionY, gate.slice(regionY * w, regionEnd * w), radius, start - regionY, end - start);
       split.set(part, start * w * 3);
     }
-    for (let i = 0; i < full.length; i++) expect(split[i]).toBeCloseTo(full[i], 5);
+    for (let i = 0; i < full.length; i++) {
+      expectPixelClose(split[i], full[i], 5, i, "Gaussian stripe");
+    }
   });
 });
 
@@ -783,7 +827,7 @@ describe("STF Additional Blur memory optimizations", () => {
     const reused = coarse.slice();
     buildStfDilatedLogRatioInto(fine, reused, 0.08, reused);
     normalizeStfLogRatioBufferInPlace(reused);
-    expect(Array.from(reused)).toEqual(Array.from(expected));
+    expectFloat32ValuesEqual(reused, expected);
   });
 });
 
@@ -817,7 +861,7 @@ describe("STF full-image percentile scratch reuse", () => {
     const px = normalizeStfLogRatioBufferInPlace(x);
     const py = normalizeStfLogRatioBufferInPlace(y, undefined, new Float32Array(y.length));
     expect(px).toEqual(py);
-    expect(x).toEqual(y);
+    expectFloat32ValuesEqual(x, y);
   });
   test("rejects scratch aliasing and unsupported input precision", () => {
 

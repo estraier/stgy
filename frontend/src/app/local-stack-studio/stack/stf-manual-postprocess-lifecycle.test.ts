@@ -234,6 +234,18 @@ test("noise C shows Subject area without production Tune, while noise B/D stay h
   expect(stfPostprocessPrimaryOptions.classList.values.has("flex")).toBe(true);
   expect(stfPostprocessTune.classList.values.has("hidden")).toBe(false);
   expect(stfSubjectArea.disabled).toBe(true); // none Area guard and 0% sigmoid
+  context.stfPostprocessTuneExpanded = true;
+  update();
+  expect(context.stfPostprocessSigmoidOption.classList.values.has("hidden")).toBe(false);
+  expect(context.stfPostprocessSigmoid.disabled).toBe(false);
+  for (const strength of ["75", "100", "150", "200", "250", "300"]) {
+    context.stfPostprocessSigmoid.value = strength;
+    update();
+    expect(stfSubjectArea.disabled).toBe(false);
+  }
+  context.stfPostprocessSigmoid.value = "0";
+  update();
+  expect(stfSubjectArea.disabled).toBe(true);
 });
 
 for (const mode of ["blur-medium", "restore", "gate-blur", "exp-raw-ratio"]) {

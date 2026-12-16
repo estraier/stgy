@@ -86,7 +86,7 @@ Mergeで「HDR」を選び、「Submode」で `Debevec`（既定値）または 
 
 「Postprocess」の既定値はNoneです。`Blur (weak/medium/strong)`は主要被写体を保護しながら背景のぼかしを加えます。`Restore`は選択した実画像を使い、保護領域のピント面を復元します。**Restore単体では追加ぼかしを行いません。** `Restore+B(w)`、`Restore+B(m)`、`Restore+B(s)`は復元に弱・中・強のぼかしを組み合わせます。`Gate (blur)`と`Gate (restore)`は、境界を確認するためにそれぞれの保護マスクを表示するモードです。
 
-Blur、Restore、Gateなど通常のPostprocessを選ぶと「Subject area」が表示されます。主要被写体が占める割合の目安で、既定値は30%です。「Tune」を展開すると「Gaussian」「Gap guard」「Area guard」「Sigmoid」「Manual gate」を調整できます。Gaussianは信頼度マップの平滑化、Gap guardは小さな穴の補完、Area guardは面積に基づく保護の強さをそれぞれOff、Weak、Medium、Strongから選び、既定値はいずれもMediumです。Sigmoidはマスクの形状を0〜100%で調整し、既定値は75%です。Restore系のモードで複数枚入力している場合は「Reference frame」も表示されます。Autoのほか、`1 (widest)`から末尾の`(narrowest)`まで絞り順に選択でき、目をつぶっているなど自動選択した画像が適切でない場合に切り替えられます。
+Blur、Restore、Gateなど通常のPostprocessを選ぶと「Subject area」が表示されます。主要被写体が占める割合の目安で、既定値は30%です。「Tune」を展開すると「Gaussian」「Gap guard」「Area guard」「Sigmoid」「Manual gate」を調整できます。Gaussianは信頼度マップの平滑化、Gap guardは小さな穴の補完、Area guardは面積に基づく保護の強さをそれぞれOff、Weak、Medium、Strongから選び、既定値はいずれもMediumです。Sigmoidはマスクの形状をOff、25%、50%、75%、100%、150%、200%、250%、300%から選んで調整し、既定値は75%です。まず信頼度の中央値を設定強度に比例して0.5へ近づけ、100%を超えた場合は中央値の移動量を固定してシグモイドの傾きだけを強めます。Restore系のモードで複数枚入力している場合は「Reference frame」も表示されます。Autoのほか、`1 (widest)`から末尾の`(narrowest)`まで絞り順に選択でき、目をつぶっているなど自動選択した画像が適切でない場合に切り替えられます。
 
 #### Manual gateとSmart brush
 
@@ -96,7 +96,7 @@ STFのPostprocessで「Tune」を開き、「Manual gate」を`Edit`にすると
 
 参照画像の下には、アイコンで示されたExposure（−4〜+4 EV）とClarity（−100〜+100）のスライダーが横1行で並びます。操作すると**エディタの参照表示**に直ちに反映され、その後のSmart brushは補正後の画像を色判定に使います。合成画像そのもの、確定済みの筆跡、合成後のTone設定は直接変更しません。Postprocessの設定やRestore用のReference frameを変えても、同じ位置合わせ座標の確定済み筆跡は保持されます。入力画像やAlignmentを変えた場合は無効になることがあります。
 
-編集後はManual gateを`Weak`、`Medium`、`Strong`、または`Dominant`にしてProcessします。Weak、Medium、Strongでは、赤ペンの中心で信頼度をそれぞれ1/2乗、1/4乗、1/6乗してから+0.05、+0.10、+0.15を加え、青ペンの中心では2乗、4乗、6乗してから−0.05、−0.10、−0.15を加えます。結果は[0,1]に収め、筆跡の境界では補正量を滑らかに減らし、塗っていない部分では元の値を維持します。`Dominant`はSobel由来の自動比率ではなく、手動マスクを直接使います。Manual gateが`Edit`のままProcessを押した場合は、自動的にMediumへ切り替わります。
+編集後はManual gateを`Weak`、`Medium`、`Strong`、または`Dominant`にしてProcessします。Weak、Medium、Strongでは、赤ペンの中心で信頼度をそれぞれ1/2乗、1/4乗、1/6乗してから+0.02、+0.05、+0.10を加え、青ペンの中心では2乗、4乗、6乗してから−0.02、−0.05、−0.10を加えます。結果は[0,1]に収め、筆跡の境界では補正量を滑らかに減らし、塗っていない部分では元の値を維持します。`Dominant`はSobel由来の自動比率ではなく、手動マスクを直接使います。Manual gateが`Edit`のままProcessを押した場合は、自動的にMediumへ切り替わります。
 
 ### Focus
 
