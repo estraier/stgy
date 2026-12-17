@@ -284,3 +284,11 @@ test("retired Noise C experiments are rejected", () => {
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: mode as never })).toThrow();
   }
 });
+
+test("CoC Gaussian is no longer a configurable Postprocess option", () => {
+  for (const mode of ["exp-coc2", "exp-raw-coc2", "restore", "gate-blur"] as const) {
+    const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode });
+    expect(plan).not.toHaveProperty("cocGaussian");
+    expect(plan.gaussian).toBe("medium");
+  }
+});

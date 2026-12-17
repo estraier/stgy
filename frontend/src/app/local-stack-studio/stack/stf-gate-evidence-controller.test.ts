@@ -7,6 +7,8 @@ import * as algorithm from "./stf-additional-blur";
 import * as coc from "./stf-coc-rms";
 import * as base from "./stf-base-confidence";
 import * as volume from "./stf-coc-volume-contribution";
+import { StfGateGaussianWasm } from "./stf-gate-gaussian-wasm";
+import { applyStfNonnegativeAutoGaussianInPlace } from "./stf-gate-gaussian";
 import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
 
 const controllerFile = ts.createSourceFile("controller.ts",
@@ -25,7 +27,7 @@ function controllerFunction(name: string): string {
   }).outputText;
 }
 
-test("adopted corrected CoC is shared by EXP, production and volume fallback; settings reuse RAM/IDB", async () => {
+test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production and volume fallback share cache-correct CoC", async (backendName) => {
   const events: string[] = [], disk = new Map<string, Float32Array>();
   const jobs = [{ index: 0, y: 0, height: 2 }, { index: 1, y: 2, height: 2 }];
   const width = 5, height = 4, count = width * height;
@@ -38,6 +40,7 @@ test("adopted corrected CoC is shared by EXP, production and volume fallback; se
   const tau = coc.deriveStfCoCRmsNoiseFloor(coc.sampleStfCoCRmsBaselineCore(maxF,width,0,height,grid));
   const corrected = raw.slice();
   coc.applyStfCoCLowTexturePenaltyInPlace(corrected,maxF);
+  applyStfNonnegativeAutoGaussianInPlace(corrected,width,height,21);
   const log = algorithm.buildStfPreVolumeClosingLogRatioInto(fine.slice(),coarse.slice(),samples,width,height);
   const expected = new Float32Array(count);
   coc.buildStfRawOverCoC2Into(log,corrected,Math.max(1e-12,algorithm.deriveStfFiniteMedian(corrected)/32),expected);
@@ -76,11 +79,22 @@ test("adopted corrected CoC is shared by EXP, production and volume fallback; se
       for (const [i,job] of [...jobs].reverse().entries()) onComplete(job,stripe(raw,job),i+1,jobs.length);
     },
   };
+  let preparations = 0, wasmRuns = 0;
+  const wasm = backendName === "WASM" ? new WebAssembly.Module(readFileSync(join(__dirname, "../wasm/stf-gate-gaussian.wasm"))) : null;
   const modules: Record<string,unknown> = {
     "./stf-additional-blur": { ...algorithm, buildStfRealGateCacheKey: () => alignmentKey,
       buildStfSampleGrid: () => grid },
     "./stf-additional-blur-pool": {},
-    "./stf-coc-rms": coc,
+    "./stf-coc-rms": { ...coc, prepareStfCoCGaussianBackend: async () => {
+      preparations++;
+      if (!wasm) return null;
+      const engine = new StfGateGaussianWasm(wasm);
+      return { runCoC: (...args: Parameters<typeof engine.runCoC>) => {
+        expect(poolActive).toBe(false);
+        wasmRuns++;
+        return engine.runCoC(...args);
+      } };
+    } },
     "./stf-base-confidence": { ...base,
       buildStfBaseConfidenceFromEvidence: (e: Parameters<typeof base.buildStfBaseConfidenceFromEvidence>[0]) => {
         expect(poolActive).toBe(false); // all analysis resources released first
@@ -119,6 +133,11 @@ test("adopted corrected CoC is shared by EXP, production and volume fallback; se
     const call = preview ? "renderStfRawOverCoC2Diagnostic" : "getOrBuildStfBaseConfidence";
     return vm.runInContext(`${call}('session',123,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height${preview ? ',"srgb",null' : ''})`,context) as Promise<Float32Array>;
   };
+  // Old Off and 15 experiment caches must not satisfy the fixed-21 lookup.
+  for (const suffix of ["", ":coc-gaussian-auto1p5-v1:15"]) {
+    disk.set(JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v6",
+      coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, alignmentKey + suffix]), new Float32Array(count));
+  }
   const a = await run();
   expect(a).toEqual(expected);
   expect(context.stfCocVolumeCache.weights).toEqual(expectedWeights);
@@ -132,7 +151,7 @@ test("adopted corrected CoC is shared by EXP, production and volume fallback; se
   expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
   // Simulate eviction of the compact CoC map only; fallback must be identical.
   context.stfCocVolumeCache = null;
-  disk.delete(`${alignmentKey}:${volume.STF_COC_VOLUME_ALGORITHM_VERSION}`);
+  disk.delete(coc.buildStfCoCGaussianCacheKey(`${alignmentKey}:${volume.STF_COC_VOLUME_ALGORITHM_VERSION}`));
   expect(await vm.runInContext(
     "getOrBuildStfCocVolumeWeights('session',123,'aligned-A',{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height)",context)).toEqual(expectedWeights);
   const preview = await vm.runInContext(
@@ -144,4 +163,7 @@ test("adopted corrected CoC is shared by EXP, production and volume fallback; se
   expect(events.slice(-2)).toEqual(["dense-max-F","full-Sobel-CoC"]);
   expect(terminations).toBe(4);
   expect(poolActive).toBe(false);
+  expect(preparations).toBe(4); // no prepare on RAM/IDB hits
+  expect(wasmRuns).toBe(backendName === "WASM" ? 4 : 0);
+  expect(disk.has(base.buildStfBaseConfidenceCacheKey("aligned-A"))).toBe(true);
 });

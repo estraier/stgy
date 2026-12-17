@@ -8,6 +8,7 @@ import {
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import { applyStfCoCLowTexturePenaltyInPlace, buildStfRawOverCoC2Into, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION } from "./stf-coc-rms";
+import { applyStfNonnegativeAutoGaussianInPlace } from "./stf-gate-gaussian";
 import { StfCocVolumeAccumulator } from "./stf-coc-volume-contribution";
 
 function makeEvidence(width = 33, height = 23) {
@@ -27,9 +28,10 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
   test("corrected CoC quotient matches independent Float32 division then one P3-P97 mapping", () => {
     const evidence = makeEvidence();
     const reference = makeEvidence();
-    // Phase 4 reference ordering: correct first with separate scratch, then
+    // Adopted ordering: correct and smooth with separate scratch, then
     // reduce CoC, then compute raw log and quotient.
     applyStfCoCLowTexturePenaltyInPlace(reference.coc, reference.maxFBaseline);
+    applyStfNonnegativeAutoGaussianInPlace(reference.coc, reference.width, reference.height, 21);
     const volume = new StfCocVolumeAccumulator(reference.width, reference.height);
     volume.addStripe(0, reference.coc);
     const expectedWeights = volume.finish();
@@ -89,8 +91,8 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
 
 
 // Cover degenerate CoC, P90 fallback, zero fine, high corrected CoC and
-// both dilation implementations using the prior Phase 4 evaluation order.
-test("Phase 5 buffer ownership preserves Phase 4 confidence and volume bits", () => {
+// both dilation implementations using the independent fixed-21 reference.
+test("Phase 5 buffer ownership preserves adopted Gaussian 21 confidence and volume bits", () => {
   for (const [width,height] of [[1,1],[7,9],[29,13],[101,53]]) {
     for (const variant of ["normal","zero","sparse","high"] as const) {
       const e = makeEvidence(width,height);
@@ -100,6 +102,7 @@ test("Phase 5 buffer ownership preserves Phase 4 confidence and volume bits", ()
       const corrected = e.coc.slice();
       const baseline = e.maxFBaseline.slice();
       applyStfCoCLowTexturePenaltyInPlace(corrected, baseline);
+      applyStfNonnegativeAutoGaussianInPlace(corrected, width, height, 21);
       const volume = new StfCocVolumeAccumulator(width,height);
       volume.addStripe(0, corrected);
       const expectedWeights = volume.finish();
@@ -113,4 +116,29 @@ test("Phase 5 buffer ownership preserves Phase 4 confidence and volume bits", ()
       expect(e.maxFBaseline).toEqual(baseline);
     }
   }
+});
+
+test("Gaussian feeds both the quotient epsilon and compact volume grid after low-texture penalty", () => {
+  const e = makeEvidence();
+  const corrected = e.coc.slice();
+  applyStfCoCLowTexturePenaltyInPlace(corrected, e.maxFBaseline);
+  applyStfNonnegativeAutoGaussianInPlace(corrected, e.width, e.height, 21);
+  const volume = new StfCocVolumeAccumulator(e.width, e.height);
+  volume.addStripe(0, corrected);
+  const log = buildStfPreVolumeClosingLogRatioInto(e.fine.slice(), e.coarse.slice(), e.coarseSamples, e.width, e.height);
+  const expected = new Float32Array(corrected.length);
+  buildStfRawOverCoC2Into(log, corrected, Math.max(1e-12, deriveStfFiniteMedian(corrected) / 32), expected);
+  normalizeStfLogRatioBufferInPlace(expected);
+  const stages: string[] = [];
+  const actual = buildStfBaseConfidenceFromEvidence({ ...e,
+    onTiming: stage => stages.push(stage) });
+  expect(actual.confidence).toEqual(expected);
+  expect(actual.cocVolumeWeights).toEqual(volume.finish());
+  expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeGreaterThan(stages.indexOf("CoC low-texture penalty [100%]"));
+  expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeLessThan(stages.indexOf("CoC P50"));
+  // Exactly the previous EXP 21 cache key; older variants cannot match.
+  expect(buildStfBaseConfidenceCacheKey("real")).toBe(JSON.stringify([
+    "stf-base-confidence-raw-coc-p3p97-v6", STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
+    "real:coc-gaussian-auto1p5-v1:21",
+  ]));
 });

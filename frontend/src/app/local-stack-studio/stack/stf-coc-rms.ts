@@ -1,6 +1,48 @@
 /** Adopted CoC: signed RMS of 16MP real-frame Sobel magnitudes, weighted
  * by the squared F-number contrast (1 - (F/Fmax)^2). */
 import { buildStfLogRatioNormalizationPlan, deriveStfFiniteMedian, STF_FLOAT32_RADIX_MIN_PIXELS } from "./stf-additional-blur";
+import { applyStfNonnegativeAutoGaussianInPlace, STF_COC_GAUSSIAN_SIZE } from "./stf-gate-gaussian";
+import type { StfGateGaussianWasm } from "./stf-gate-gaussian-wasm";
+
+/** The experiment's 21-tap identity is deliberately retained; Off/11/15/31
+ * caches cannot match the adopted algorithm. SIMD and JS are bit-exact. */
+export function buildStfCoCGaussianCacheKey(key: string): string {
+  return `${key}:coc-gaussian-auto1p5-v1:${STF_COC_GAUSSIAN_SIZE}`;
+}
+
+export type StfCoCGaussianBackend = Pick<StfGateGaussianWasm, "runCoC">;
+
+/** Compile once per page, create a bounded instance only on a cache miss.
+ * Call during analysis to hide the fetch/compile latency behind Sobel. */
+export async function prepareStfCoCGaussianBackend(): Promise<StfCoCGaussianBackend | null> {
+  try {
+    const { loadStfGateGaussianWasmModule, StfGateGaussianWasm } = await import("./stf-gate-gaussian-wasm");
+    const wasmModule = await loadStfGateGaussianWasmModule();
+    return wasmModule ? new StfGateGaussianWasm(wasmModule) : null;
+  } catch (error) {
+    console.warn("CoC Gaussian SIMD unavailable; using exact JS fallback.", error);
+    return null;
+  }
+}
+
+/** Smooth corrected CoC at fixed 21 taps, not raw ratio or normalized display.
+ * WASM needs one dead full-size plane for transactional output (all production
+ * consumers already own one). On failure the original map is still intact. */
+export function applyStfCoCGaussianInPlace(
+  score: Float32Array, width: number, height: number,
+  workspace?: Float32Array, backend?: StfCoCGaussianBackend | null,
+): "WASM" | "JS" {
+  if (backend && workspace && workspace.length === score.length && workspace.buffer !== score.buffer) {
+    try {
+      backend.runCoC(score, width, height, workspace);
+      return "WASM";
+    } catch (error) {
+      console.warn("CoC Gaussian SIMD failed; using exact JS fallback.", error);
+    }
+  }
+  applyStfNonnegativeAutoGaussianInPlace(score, width, height, STF_COC_GAUSSIAN_SIZE, workspace);
+  return "JS";
+}
 
 /** One global tau (including zero Sobel samples), never stripe-local. */
 export function deriveStfCoCRmsNoiseFloor(baselineSamples: ArrayLike<number>): number {

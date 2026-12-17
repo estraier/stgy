@@ -23,6 +23,8 @@ export const STF_GATE_GAUSSIAN_STRENGTHS = ["off", "weak", "medium", "strong"] a
 export const STF_GATE_GAUSSIAN_DEFAULT_STRENGTH = "medium" as const;
 export type StfGateGaussianStrength = (typeof STF_GATE_GAUSSIAN_STRENGTHS)[number];
 export type StfAutoGaussianSize = 11 | 15 | 21 | 31;
+/** Adopted CoC smoothing; independent of the Gate Gaussian/USM strength. */
+export const STF_COC_GAUSSIAN_SIZE = 21 as const;
 
 export type StfGaussianKernel = Readonly<{
   size: number;
@@ -135,7 +137,8 @@ export function resolveStfGateGaussianScratchLength(
     ringElements(width, height, UNSHARP_KERNELS[size]));
 }
 
-function requireUnitMap(map: Float32Array, width: number, height: number, scratch?: Float32Array): void {
+function requireUnitMap(map: Float32Array, width: number, height: number, scratch?: Float32Array,
+  nonnegativeOnly = false): void {
   if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
       Number.isSafeInteger(width * height) && map.length === width * height &&
       (!scratch || scratch.buffer !== map.buffer))) {
@@ -143,8 +146,9 @@ function requireUnitMap(map: Float32Array, width: number, height: number, scratc
   }
   // Fail before modifying the map, rather than silently clamping corrupt data.
   for (let i = 0; i < map.length; i++) {
-    if (!(Number.isFinite(map[i]) && map[i] >= 0 && map[i] <= 1)) {
-      throw new Error("STF Gaussian unit map values must be finite and within [0,1].");
+    if (!(Number.isFinite(map[i]) && map[i] >= 0 && (nonnegativeOnly || map[i] <= 1))) {
+      throw new Error(nonnegativeOnly ? "STF Gaussian map values must be finite and nonnegative."
+        : "STF Gaussian unit map values must be finite and within [0,1].");
     }
   }
 }
@@ -212,6 +216,20 @@ export function applyStfFixedAutoGaussianInPlace(
   if (scratch && scratch.length < required) throw new Error("STF Gaussian workspace is too small.");
   convolveInPlace(map, width, height, kernel,
     scratch ?? new Float32Array(required), 0);
+  return map;
+}
+
+/** Same Gaussian for nonnegative CoC after low-texture penalty, which can
+ * exceed 1. Never clamp or run Unsharp on this map. */
+export function applyStfNonnegativeAutoGaussianInPlace(
+  map: Float32Array, width: number, height: number, size: StfAutoGaussianSize,
+  scratch?: Float32Array,
+): Float32Array {
+  requireUnitMap(map, width, height, scratch, true);
+  const kernel = stfFixedAutoGaussianKernel(size);
+  const required = ringElements(width, height, kernel);
+  if (scratch && scratch.length < required) throw new Error("STF Gaussian workspace is too small.");
+  convolveInPlace(map, width, height, kernel, scratch ?? new Float32Array(required), 0);
   return map;
 }
 

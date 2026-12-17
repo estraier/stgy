@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { StfGateGaussianWasm } from "./stf-gate-gaussian-wasm";
-import { applyStfGateGaussianUnsharpInPlace } from "./stf-gate-gaussian";
+import { applyStfCoCGaussianInPlace } from "./stf-coc-rms";
+import { applyStfGateGaussianUnsharpInPlace, applyStfNonnegativeAutoGaussianInPlace } from "./stf-gate-gaussian";
 
 const binary = readFileSync(join(__dirname, "../wasm/stf-gate-gaussian.wasm"));
 const compiledModule = new WebAssembly.Module(binary);
@@ -64,3 +65,41 @@ test("WASM memory is reused, grows only as needed, and rejects invalid Gate with
   expect(Number.isNaN(corrupt[1])).toBe(true);
 });
 
+
+test("fixed-21 CoC SIMD preserves every bit across band seams and values above 1", () => {
+  const engine = new StfGateGaussianWasm(compiledModule);
+  for (const [w, h] of [[1, 1], [1, 29], [31, 3], [127, 127], [2049, 530]]) {
+    const input = Float32Array.from({ length: w * h }, (_, i) => Math.fround(((i * 71 + Math.floor(i / w) * 31) % 97) / 68));
+    const expected = input.slice(), actual = input.slice();
+    applyStfNonnegativeAutoGaussianInPlace(expected, w, h, 21);
+    const wasmBytes = engine.runCoC(actual, w, h, new Float32Array(input.length));
+    expectFloat32BytesEqual(actual, expected);
+    // ~1 MP band + two 10-row halos + horizontal ring + module overhead.
+    expect(wasmBytes).toBeLessThan(6 * 1024 * 1024);
+  }
+  const constant = new Float32Array(23 * 19).fill(1.25);
+  engine.runCoC(constant, 23, 19, new Float32Array(constant.length));
+  expect(constant.every(v => v === 1.25)).toBe(true);
+});
+
+test("CoC WASM rejects invalid inputs before modifying them; failure falls back to exact JS", () => {
+  const engine = new StfGateGaussianWasm(compiledModule);
+  const bad = Float32Array.of(0.2, 1.2, -0.1, 0.8);
+  const original = bad.slice();
+  expect(() => engine.runCoC(bad, 2, 2, new Float32Array(4))).toThrow();
+  expectFloat32BytesEqual(bad, original);
+  expect(() => engine.runCoC(bad, 2, 2, bad)).toThrow();
+  const src = Float32Array.from({length: 81}, (_, i) => (i % 7) / 4);
+  const expected = src.slice(), actual = src.slice();
+  applyStfNonnegativeAutoGaussianInPlace(expected, 9, 9, 21);
+  const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const backend = { runCoC: (_map: Float32Array, _w: number, _h: number, scratch: Float32Array): number => {
+      scratch.fill(99);
+      throw new Error("simulated WASM failure before commit");
+    } };
+    expect(applyStfCoCGaussianInPlace(actual, 9, 9, new Float32Array(81), backend)).toBe("JS");
+    expectFloat32BytesEqual(actual, expected);
+    expect(warn).toHaveBeenCalledTimes(1);
+  } finally { warn.mockRestore(); }
+});

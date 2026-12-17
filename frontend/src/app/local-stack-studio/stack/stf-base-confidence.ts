@@ -8,16 +8,17 @@ import {
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import {
-  applyStfCoCLowTexturePenaltyInPlace, buildStfRawOverCoC2Into,
+  applyStfCoCLowTexturePenaltyInPlace, applyStfCoCGaussianInPlace, buildStfCoCGaussianCacheKey, buildStfRawOverCoC2Into,
   STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
 } from "./stf-coc-rms";
+import type { StfCoCGaussianBackend } from "./stf-coc-rms";
 import { StfCocVolumeAccumulator } from "./stf-coc-volume-contribution";
 
 /** Only aligned real-frame analysis determines base confidence. */
 export function buildStfBaseConfidenceCacheKey(realAnalysisKey: string): string {
   if (!realAnalysisKey) throw new Error("STF base confidence cache identity is invalid.");
   return JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v6",
-    STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, realAnalysisKey]);
+    STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, buildStfCoCGaussianCacheKey(realAnalysisKey)]);
 }
 
 export type StfBaseConfidenceEvidence = {
@@ -33,6 +34,8 @@ export type StfBaseConfidenceEvidence = {
   coarseSamples: ArrayLike<number>;
   width: number;
   height: number;
+  /** Optional SIMD backend; missing means the exact fixed-21 JS fallback. */
+  cocGaussianBackend?: StfCoCGaussianBackend | null;
   /** Optional wall-clock timing callback. Does not change the numerical path. */
   onTiming?: (stage: string, durationMs: number) => void;
 };
@@ -66,6 +69,9 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   const penaltyStartedAt = evidence.onTiming ? performance.now() : 0;
   applyStfCoCLowTexturePenaltyInPlace(coc, maxFBaseline, fine);
   evidence.onTiming?.("CoC low-texture penalty [100%]", performance.now() - penaltyStartedAt);
+  const gaussianStartedAt = evidence.onTiming ? performance.now() : 0;
+  const backend = applyStfCoCGaussianInPlace(coc, width, height, fine, evidence.cocGaussianBackend);
+  evidence.onTiming?.(`CoC Gaussian 21 [${backend}]`, performance.now() - gaussianStartedAt);
   const volumeStartedAt = evidence.onTiming ? performance.now() : 0;
   const volume = new StfCocVolumeAccumulator(width, height);
   volume.addStripe(0, coc);

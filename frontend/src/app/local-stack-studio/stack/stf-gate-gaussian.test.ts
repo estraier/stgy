@@ -1,3 +1,4 @@
+import { applyStfCoCGaussianInPlace } from "./stf-coc-rms";
 import {
   STF_GAUSSIAN_AUTO_SIGMA_MULTIPLIER,
   STF_GAUSSIAN_UNSHARP_AMOUNT,
@@ -192,4 +193,19 @@ describe("STF fixed-size Auto x1.5 Gaussian (Phase 1)", () => {
     map[10] = 1.01;
     expect(() => applyStfFixedAutoGaussianInPlace(map, 7, 5, 15)).toThrow();
   });
+});
+
+test("Adopted fixed CoC Gaussian 21 has no Unsharp or unit clipping", () => {
+  for (const [w, h] of [[1, 1], [17, 1], [13, 8], [29, 39]]) {
+    const source = fixture(w, h).map(v => v * 1.4);
+    const actual = source.slice();
+    const scratch = new Float32Array(w * Math.min(h, 21));
+    expect(applyStfCoCGaussianInPlace(actual, w, h, scratch)).toBe("JS");
+    expect(actual).toEqual(referenceBlur(source, w, h, stfFixedAutoGaussianKernel(21)));
+    const constant = new Float32Array(w * h).fill(1.25);
+    applyStfCoCGaussianInPlace(constant, w, h, scratch);
+    expect(constant).toEqual(new Float32Array(w * h).fill(1.25));
+  }
+  expect(() => applyStfCoCGaussianInPlace(Float32Array.of(-1), 1, 1)).toThrow();
+  expect(() => applyStfCoCGaussianInPlace(Float32Array.of(NaN), 1, 1)).toThrow();
 });

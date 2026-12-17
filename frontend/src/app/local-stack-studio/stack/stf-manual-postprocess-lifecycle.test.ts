@@ -216,6 +216,8 @@ test("all retained EXP modes hide Subject area and production Tune", () => {
     expect(stfSubjectArea.disabled).toBe(true);
     expect(stfSubjectArea.title.includes("Blur ratio")).toBe(false);
     expect(stfPostprocessTune.classList.values.has("hidden")).toBe(true);
+    expect(context.stfPostprocessTuningRow.classList.values.has("hidden")).toBe(true);
+    expect(context.stfPostprocessGaussianOption.classList.values.has("hidden")).toBe(true);
   }
   stfPostprocessMode.value = "exp-raw-coc2";
   update();

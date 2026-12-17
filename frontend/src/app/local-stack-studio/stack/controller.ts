@@ -4521,7 +4521,8 @@ async function renderStfCoCRmsDiagnostic(
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  const diagnosticKey = `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v3:${coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`;
+  const diagnosticKey = coc.buildStfCoCGaussianCacheKey(
+    `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v3:${coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`);
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4537,6 +4538,7 @@ async function renderStfCoCRmsDiagnostic(
   }
   if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
 
+  const gaussianBackendPending = coc.prepareStfCoCGaussianBackend();
   const jobs = buildLinearMergeStripeJobs(width, height);
   const pool = await createStfDiagnosticWorkerPool(
     poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
@@ -4560,6 +4562,9 @@ async function renderStfCoCRmsDiagnostic(
     poolActive = false;
     score = assembled.finish();
     coc.applyStfCoCLowTexturePenaltyInPlace(score, baseline);
+    const gaussianStartedAt = performance.now();
+    const gaussianBackend = coc.applyStfCoCGaussianInPlace(score, width, height, baseline, await gaussianBackendPending);
+    infoTrace?.add(`STF CoC Gaussian 21 [${gaussianBackend}]`, performance.now() - gaussianStartedAt, "Merge");
     algorithm.normalizeStfLogRatioBufferInPlace(score, undefined, baseline);
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
@@ -4655,11 +4660,11 @@ async function renderStfRawRatioDiagnostic(
  */
 async function stfCocVolumeIdentity(sessionId: string, sessionCreatedAt: number,
   normalKey: string, width: number, height: number) {
-  const [{ resolveStfVolumeWorkingDimensions }, { STF_COC_VOLUME_ALGORITHM_VERSION }] = await Promise.all([
-    import("./stf-volume-closing"), import("./stf-coc-volume-contribution"),
+  const [{ resolveStfVolumeWorkingDimensions }, { STF_COC_VOLUME_ALGORITHM_VERSION }, coc] = await Promise.all([
+    import("./stf-volume-closing"), import("./stf-coc-volume-contribution"), import("./stf-coc-rms"),
   ]);
   const dims = resolveStfVolumeWorkingDimensions(width, height);
-  const analysisKey = `${normalKey}:${STF_COC_VOLUME_ALGORITHM_VERSION}`;
+  const analysisKey = coc.buildStfCoCGaussianCacheKey(`${normalKey}:${STF_COC_VOLUME_ALGORITHM_VERSION}`);
   return { identity: { sessionId, sessionCreatedAt, analysisKey,
       width: dims.workingWidth, height: dims.workingHeight },
     key: `${sessionCreatedAt}:${sessionId}:${analysisKey}:${width}x${height}` };
@@ -4693,6 +4698,7 @@ async function getOrBuildStfCocVolumeWeights(
       import("./stf-coc-rms"), import("./stf-coc-volume-contribution"),
     ]);
     const fNumbers = inputInfos.map(info => Number(info?.fNumber));
+    const gaussianBackendPending = coc.prepareStfCoCGaussianBackend();
     const jobs = buildLinearMergeStripeJobs(width, height);
     const accumulator = new StfCocVolumeAccumulator(width, height);
     const pool = await createStfDiagnosticWorkerPool(
@@ -4712,6 +4718,7 @@ async function getOrBuildStfCocVolumeWeights(
       poolActive = false;
       const corrected = assembled.finish();
       coc.applyStfCoCLowTexturePenaltyInPlace(corrected, baseline);
+      coc.applyStfCoCGaussianInPlace(corrected, width, height, baseline, await gaussianBackendPending);
       accumulator.addStripe(0, corrected);
       const weights = accumulator.finish();
       retainStfCocVolumeWeights(key, weights);
@@ -4776,6 +4783,7 @@ async function getOrBuildStfBaseConfidence(
     return score;
   }
 
+  const gaussianBackendPending = coc.prepareStfCoCGaussianBackend();
   const jobs = buildLinearMergeStripeJobs(width, height);
   const workerStartedAt = performance.now();
   const pool = await createStfDiagnosticWorkerPool(
@@ -4841,12 +4849,12 @@ async function getOrBuildStfBaseConfidence(
     const composeStartedAt = performance.now();
     const composed = base.buildStfBaseConfidenceFromEvidence({
       fine: fineMap, coarse: coarseMap, coc: coc2Map, maxFBaseline: baseline,
-      coarseSamples: sharpnessSamples, width, height,
+      coarseSamples: sharpnessSamples, width, height, cocGaussianBackend: await gaussianBackendPending,
       onTiming: infoTrace ? (stage, ms) => infoTrace.add(`STF P5 ${stage}`, ms, "Merge") : undefined,
     });
     score = composed.confidence;
     if (infoTrace) infoTrace.performanceDetails?.push(
-      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch; dead Fine/Coarse can serve as fallback workspaces. Raw P80 uses radix + horizontal row ring for normal multi-MP radii 1–4; otherwise uses the prior full-plane workspace. Excludes caches, Worker scratch and compact volume grid.`);
+      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch; dead Fine/Coarse can serve as fallback workspaces. Raw P80 uses radix + horizontal row ring for normal multi-MP radii 1–4; otherwise uses the prior full-plane workspace. CoC Gaussian 21 reuses dead Fine with a bounded WASM band + halo or JS row ring. Excludes caches, Worker scratch, Gaussian WASM linear memory and compact volume grid.`);
     const cocVolumeIdentity = await stfCocVolumeIdentity(
       sessionId, sessionCreatedAt, normalKey, width, height);
     retainStfCocVolumeWeights(cocVolumeIdentity.key, composed.cocVolumeWeights);
