@@ -7,8 +7,8 @@ import { deriveStfFiniteMedian, buildStfLogRatioNormalizationPlan,
   appendStfPerImageChannelSamplesFromPacked, deriveStfPerImageChannelFloorsFromSamples,
   deriveStfFixedScaleChannelFloorsFromSamples,
   validateStfPerImageChannelFloors, buildStfRealGateCacheKey,
-  deriveStfRatioEpsilon, STF_SHARPNESS_RATIO_P50_DIVISOR, STF_SHARPNESS_RATIO_FINE_EXPONENT,
-  normalizeStfLogRatioBufferInPlace, buildStfDilatedLogRatioInto,
+  deriveStfRatioEpsilon, STF_SHARPNESS_RATIO_P50_DIVISOR, STF_RAW_RATIO_ALGORITHM_VERSION,
+  normalizeStfLogRatioBufferInPlace, buildStfSecondSobelInto,
   buildStfPreVolumeClosingRatioInto, buildStfPreVolumeClosingLogRatioInto,
   normalizeStfLogRatioValue,
   buildStfSigmoidPlan, applyStfSigmoidGateInPlace, createStfGateScaledLog, applyStfGateScaledLog,
@@ -54,6 +54,65 @@ function sortedFloat32Reference(source: Float32Array, positiveOnly = false): Flo
     if (isFiniteNumber(value) && (!positiveOnly || value > 0)) finite[count++] = value;
   }
   return finite.subarray(0, count).sort();
+}
+
+/** Reference of the adopted experimental formula, not the optimized path.
+ * Read original neighbors directly and materialize both independent dilations
+ * using sorted positive samples and the literal square neighborhood. */
+function referenceSecondSobel(fine: Float32Array, width: number, height: number): Float32Array {
+  const out = new Float32Array(fine.length);
+  const min = Math.min, max = Math.max, sqrt = Math.sqrt;
+  for (let y = 0; y < height; y++) {
+    const top = max(0, y - 1) * width, center = y * width, bottom = min(height - 1, y + 1) * width;
+    for (let x = 0; x < width; x++) {
+      const l = max(x - 1, 0), r = min(x + 1, width - 1);
+      const gx = ((fine[top + r] - fine[top + l]) + 2 * (fine[center + r] - fine[center + l]) +
+        (fine[bottom + r] - fine[bottom + l])) / 8;
+      const gy = ((fine[bottom + l] - fine[top + l]) + 2 * (fine[bottom + x] - fine[top + x]) +
+        (fine[bottom + r] - fine[top + r])) / 8;
+      out[center + x] = sqrt(gx * gx + gy * gy);
+    }
+  }
+  return out;
+}
+
+function referenceP80Dilate(source: Float32Array, width: number, height: number): Float32Array {
+  const sorted = sortedFloat32Reference(source, true);
+  if (!sorted.length) return source.slice();
+  const rank = 0.8 * (sorted.length - 1), lower = Math.floor(rank), upper = Math.min(lower + 1, sorted.length - 1);
+  const threshold = sorted[lower] + (sorted[upper] - sorted[lower]) * (rank - lower);
+  const r = Math.max(1, Math.round(Math.sqrt(source.length / 1_000_000) - Math.sqrt(source.length / 16_000_000)));
+  const out = new Float32Array(source.length);
+  const min = Math.min, max = Math.max;
+  for (let y = 0; y < height; y++) {
+    const firstY = max(0, y - r), lastY = min(height - 1, y + r);
+    for (let x = 0; x < width; x++) {
+      const firstX = max(0, x - r), lastX = min(width - 1, x + r);
+      let maximum = max(0, source[y * width + x]);
+      for (let yy = firstY; yy <= lastY; yy++) {
+        for (let xx = firstX; xx <= lastX; xx++) {
+          const value = source[yy * width + xx];
+          if (value >= threshold && value > maximum) maximum = value;
+        }
+      }
+      out[y * width + x] = maximum;
+    }
+  }
+  return out;
+}
+
+function referenceRawLog(fine: Float32Array, coarse: Float32Array, samples: number[],
+  width: number, height: number): Float32Array {
+  const peaks = samples.filter(v => Number.isFinite(v) && v > 0).sort((a, b) => a - b);
+  const pos = (peaks.length - 1) * 0.5, lo = Math.floor(pos), hi = Math.ceil(pos);
+  const median = peaks.length ? peaks[lo] + (peaks[hi] - peaks[lo]) * (pos - lo) : 1e-12;
+  const epsilon = Math.max(1e-12, median / 64);
+  const ds = referenceP80Dilate(fine, width, height);
+  const dt = referenceP80Dilate(referenceSecondSobel(fine, width, height), width, height);
+  return Float32Array.from(ds, (v, i) => {
+    const weighted = Math.fround(v * Math.sqrt(dt[i]));
+    return weighted > 0 ? Math.log(weighted) - Math.log(coarse[i] + epsilon) : NaN;
+  });
 }
 
 // Jest matchers allocate bookkeeping even on success. Keep exhaustive pixel
@@ -328,31 +387,32 @@ describe("STF production sharpness and protection gate", () => {
     expect(buildStfRealGateCacheKey({ ...parts, fNumbers: [2, 4] })).not.toBe(key);
     expect(buildStfRealGateCacheKey({ ...parts, matrices: [null, [1, 0, 2, 0, 1, 0]] })).not.toBe(key);
   });
-  test("official ratio uses fixed P50/64 epsilon and dilated fine sharpness raised to 1.3", () => {
+  test("official ratio uses fixed P50/64 epsilon and independent P80 dilations", () => {
     expect(deriveStfMedianSharpnessC([1, 4, 2, 3])).toBeCloseTo(2.5);
     expect(STF_SHARPNESS_RATIO_P50_DIVISOR).toBe(64);
-    expect(STF_SHARPNESS_RATIO_FINE_EXPONENT).toBe(1.3);
     expect(deriveStfRatioEpsilon(2.5)).toBeCloseTo(2.5 / 64);
-    const fine = Float32Array.from([4, 8, 2, 1]);
-    const coarse = Float32Array.from([2, 1, 1, 1]);
-    const epsilon = deriveStfRatioEpsilon(32);
-    expect(epsilon).toBe(0.5);
-    const out = new Float32Array(fine.length);
-    buildStfDilatedLogRatioInto(fine, coarse, epsilon, out);
-    for (let i = 0; i < fine.length; i += 1) {
-      expect(out[i]).toBeCloseTo(1.3 * Math.log(fine[i]) - Math.log(coarse[i] + epsilon), 5);
+    expect(STF_RAW_RATIO_ALGORITHM_VERSION).toBe("raw-ratio-second-sobel-separate-p80-v1");
+    const width = 9, height = 6;
+    const fine = Float32Array.from({ length: width * height }, (_, i) => i % 7 ? i * 13 % 17 : 0);
+    const coarse = Float32Array.from(fine, (_, i) => i * 9 % 11);
+    const samples = [0, 1, 2, 4, 8, 16], epsilon = 4 / 64;
+    const result = buildStfPreVolumeClosingLogRatioInto(fine.slice(), coarse.slice(), samples, width, height);
+    expectFloat32ValuesEqual(result, referenceRawLog(fine, coarse, samples, width, height));
+    const sobel = referenceSecondSobel(fine, width, height);
+    const ds = referenceP80Dilate(fine, width, height), dt = referenceP80Dilate(sobel, width, height);
+    const mul = (a: Float32Array, b: Float32Array) => Float32Array.from(a, (v, i) => v * Math.sqrt(b[i]));
+    const log = (m: Float32Array) => Float32Array.from(m, (v, i) =>
+      v > 0 ? Math.log(v) - Math.log(coarse[i] + epsilon) : NaN);
+    for (const wrong of [mul(ds, sobel), mul(fine, dt), mul(fine, sobel),
+      referenceP80Dilate(mul(fine, sobel), width, height),
+      mul(ds, referenceP80Dilate(referenceSecondSobel(ds, width, height), width, height))]) {
+      expect(result).not.toEqual(log(wrong));
     }
-    const zeroOut = new Float32Array(2);
-    buildStfDilatedLogRatioInto(Float32Array.from([0, 1]), Float32Array.from([0, 0]), epsilon, zeroOut);
-    expect(Number.isNaN(zeroOut[0])).toBe(true);
-    expect(zeroOut[1]).toBeCloseTo(-Math.log(epsilon), 5);
-    expect(() => buildStfDilatedLogRatioInto(fine, coarse, 0, out)).toThrow();
-    expect(() => buildStfDilatedLogRatioInto(fine, new Float32Array(1), epsilon, out)).toThrow();
+    expect(result).not.toEqual(Float32Array.from(ds, (v, i) =>
+      v > 0 ? 1.3 * Math.log(v) - Math.log(coarse[i] + epsilon) : NaN));
   });
 
-  test("EXP (raw ratio) retains its independent historic P80-dilated Sobel result", () => {
-    // This is no longer the production Gate, which combines raw/CoC with
-    // denoise; retain the original 16MP/1MP diagnostic arithmetic.
+  test("EXP (raw ratio) normalizes the adopted independent reference, not a pre-mapped numerator", () => {
     expect(STF_ADDITIONAL_BLUR_COARSE_REFERENCE_PIXELS).toBe(1_000_000);
     const width = 19, height = 13, pixels = width * height;
     const fine = Float32Array.from({ length: pixels }, (_, i) =>
@@ -360,20 +420,11 @@ describe("STF production sharpness and protection gate", () => {
     const coarse = Float32Array.from({ length: pixels }, (_, i) =>
       Math.fround(0.1 + (i * 11 % 43) / 13));
     const coarseSamples = [0, 0.1, 0.5, 1, 1.5, 3, 5, 8, 13];
-
-    // An independent assembly of the raw-ratio diagnostic pipeline.
-    const expectedFine = fine.slice();
-    const expectedCoarse = coarse.slice();
-    dilateStfSharpnessAbovePercentile(expectedFine, width, height,
-      0.8, resolveStfDilatedFineRadius(width, height), expectedFine);
-    buildStfDilatedLogRatioInto(expectedFine, expectedCoarse,
-      deriveStfRatioEpsilon(deriveStfMedianSharpnessC(coarseSamples)), expectedCoarse);
-    normalizeStfLogRatioBufferInPlace(expectedCoarse);
-
-    const experiment = buildStfPreVolumeClosingRatioInto(
-      fine.slice(), coarse.slice(), coarseSamples, width, height);
-    expect(experiment).toEqual(expectedCoarse); // exact Float32 element equality
-    expect(experiment.some((value) => value > 0 && value < 1)).toBe(true);
+    const expected = referenceRawLog(fine, coarse, coarseSamples, width, height);
+    normalizeStfLogRatioBufferInPlace(expected);
+    const experiment = buildStfPreVolumeClosingRatioInto(fine.slice(), coarse.slice(), coarseSamples, width, height);
+    expectFloat32ValuesEqual(experiment, expected);
+    expect(experiment.some(value => value > 0 && value < 1)).toBe(true);
   });
 
   test("EXP (raw ratio) maps the same pre-close raw log ratio once", () => {
@@ -892,17 +943,17 @@ describe("STF Additional Blur memory optimizations", () => {
     }
   }, 30000);
 
-  test("reusing the coarse Float32 map for the ratio leaves normalized gate identical", () => {
-    const length = 4096;
+  test("reusing coarse and caller-owned second-Sobel plane preserves the adopted ratio", () => {
+    const width = 64, height = 64, length = width * height;
     const fine = Float32Array.from({ length }, (_, i) => i % 43 === 0 ? 0 : 0.01 + (i % 79) / 30);
     const coarse = Float32Array.from({ length }, (_, i) => i % 17 === 0 ? 0 : (i % 103) / 60);
-    const expected = new Float32Array(length);
-    buildStfDilatedLogRatioInto(fine, coarse, 0.08, expected);
-    normalizeStfLogRatioBufferInPlace(expected);
-    const reused = coarse.slice();
-    buildStfDilatedLogRatioInto(fine, reused, 0.08, reused);
-    normalizeStfLogRatioBufferInPlace(reused);
+    const samples = [0.1, 1, 2, 10];
+    const expected = referenceRawLog(fine, coarse, samples, width, height);
+    const reused = coarse.slice(), scratch = new Float32Array(length).fill(999);
+    expect(buildStfPreVolumeClosingLogRatioInto(fine.slice(), reused, samples, width, height,
+      undefined, scratch)).toBe(reused);
     expectFloat32ValuesEqual(reused, expected);
+    expectFloat32ValuesEqual(scratch, referenceP80Dilate(referenceSecondSobel(fine, width, height), width, height));
   });
 });
 
@@ -991,5 +1042,62 @@ describe("STF full-image percentile scratch reuse", () => {
     expect(() => deriveStfFiniteMedian(values, values)).toThrow();
     expect(() => buildStfLogRatioNormalizationPlan(values, 0.03, 0.97, values)).toThrow();
     expect(() => deriveStfFiniteMedian([1, 2, 3], new Float32Array(3))).toThrow();
+  });
+});
+
+describe("adopted raw ratio 2 optimized geometry and exactness", () => {
+  test.each([[1, 1], [1, 9], [13, 1], [17, 11], [601, 457], [4096, 2]])(
+    "reference parity (width=%i height=%i)", (width, height) => {
+      const pixels = width * height;
+      const fine = Float32Array.from({ length: pixels }, (_, i) =>
+        i % 31 === 0 ? 0 : i % 43 === 0 ? 2 ** -149 : ((i * 131 + Math.floor(i / width) * 9) % 353) / 99);
+      const coarse = Float32Array.from(fine, (_, i) => i % 29 ? (i * 7 % 81) / 90 : 0);
+      const samples = [0, 0.13, 0.25, 0.85, 1, 5];
+      const t = new Float32Array(pixels), original = fine.slice();
+      buildStfSecondSobelInto(fine, t, width, height);
+      expectFloat32ValuesEqual(t, referenceSecondSobel(fine, width, height));
+      expectFloat32ValuesEqual(original, fine);
+      const stages: string[] = [];
+      const actual = buildStfPreVolumeClosingLogRatioInto(fine.slice(), coarse.slice(), samples, width, height,
+        stage => stages.push(stage), t);
+      expectFloat32ValuesEqual(actual, referenceRawLog(fine, coarse, samples, width, height));
+      expect(stages).toContain("raw logarithmic ratio");
+      if (width === 601) {
+        expect(stages).toContain("raw P80 threshold [Fine]");
+        expect(stages).toContain("raw P80 threshold [second Sobel]");
+      }
+    }, 30000);
+
+  test("zero, constant and isolated texture retain exact degenerate handling", () => {
+    for (const [width, height] of [[9, 7]]) {
+      for (const value of [0, 5, 2 ** -149]) {
+        const fine = new Float32Array(width * height).fill(value);
+        const coarse = new Float32Array(fine.length);
+        const actual = buildStfPreVolumeClosingRatioInto(fine, coarse, [], width, height);
+        expectFloat32ValuesEqual(actual, new Float32Array(fine.length));
+      }
+      const fine = new Float32Array(width * height);
+      fine[Math.floor(fine.length / 2)] = 3;
+      const coarse = new Float32Array(fine.length).fill(1);
+      expectFloat32ValuesEqual(
+        buildStfPreVolumeClosingLogRatioInto(fine.slice(), coarse.slice(), [1], width, height),
+        referenceRawLog(fine, coarse, [1], width, height));
+    }
+  }, 30000);
+
+  test("rejects invalid geometry, aliasing, nonfinite/negative evidence and product overflow", () => {
+    const a = Float32Array.of(1, 2, 3, 4), b = a.slice(), c = a.slice();
+    expect(() => buildStfSecondSobelInto(a, a, 2, 2)).toThrow();
+    expect(() => buildStfSecondSobelInto(a, c, 1, 3)).toThrow();
+    expect(() => buildStfPreVolumeClosingLogRatioInto(a, b, [1], 2, 2, undefined, a)).toThrow();
+    expect(() => buildStfPreVolumeClosingLogRatioInto(a, b, [1], 2, 2, undefined, b)).toThrow();
+    expect(() => buildStfPreVolumeClosingLogRatioInto(a, b, [1], 2, 2, undefined, new Float32Array(1))).toThrow();
+    for (const bad of [Infinity, NaN, -1]) {
+      const q = Float32Array.of(1, 2, bad, 4);
+      expect(() => buildStfPreVolumeClosingLogRatioInto(q, b.slice(), [1], 2, 2)).toThrow();
+      expect(() => buildStfPreVolumeClosingLogRatioInto(a.slice(), q, [1], 2, 2)).toThrow();
+    }
+    expect(() => buildStfPreVolumeClosingLogRatioInto(
+      Float32Array.of(0, 3.4e38, 0, 3.4e38), b.slice(), [1], 2, 2)).toThrow(/overflow/);
   });
 });

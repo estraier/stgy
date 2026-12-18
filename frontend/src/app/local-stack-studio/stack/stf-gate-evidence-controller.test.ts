@@ -133,8 +133,8 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production 
     const call = preview ? "renderStfRawOverCoC2Diagnostic" : "getOrBuildStfBaseConfidence";
     return vm.runInContext(`${call}('session',123,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height${preview ? ',"srgb",null' : ''})`,context) as Promise<Float32Array>;
   };
-  // Old Off and 15 experiment caches must not satisfy the fixed-21 lookup.
-  for (const suffix of ["", ":coc-gaussian-auto1p5-v1:15"]) {
+  // Old Off, 15 and the immediately previous 1.3-power / Gaussian 21 caches must miss.
+  for (const suffix of ["", ":coc-gaussian-auto1p5-v1:15", ":coc-gaussian-auto1p5-v1:21"]) {
     disk.set(JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v6",
       coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, alignmentKey + suffix]), new Float32Array(count));
   }

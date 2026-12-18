@@ -56,6 +56,7 @@ function expHarness() {
     terminate: () => { events.push("terminate"); },
   };
   const algorithm = {
+    STF_RAW_RATIO_ALGORITHM_VERSION: "raw-ratio-second-sobel-separate-p80-v1",
     buildStfRealGateCacheKey: () => "same-evidence",
     buildStfSampleGrid: () => ({ stride: 1, offsetX: 0, offsetY: 0 }),
     appendStfPerImageChannelSamplesFromPacked: () => { events.push("append-brightness"); },
@@ -72,12 +73,17 @@ function expHarness() {
       for (let i = 0; i < values.length; i++) values[i] = Math.fround(values[i] * 0.9);
     },
   };
+  const disk = new Map<string, Float32Array>([["same-evidence:exp-raw-ratio-preclose-v4", new Float32Array(fine.length)]]);
   const context = vm.createContext({
     stfGateCache: null,
     resetStfGateCache: () => { context.stfGateCache = null; },
-    retainStfAnalysisMap: () => true,
-    restoreStfAnalysisMap: async () => null,
-    persistStfAnalysisMap: async () => {},
+    retainStfAnalysisMap: (cache: { analysisMap: Float32Array | null }, values: Float32Array) => {
+      cache.analysisMap = values; return true;
+    },
+    restoreStfAnalysisMap: async ({ analysisKey }: { analysisKey: string }) => disk.get(analysisKey)?.slice() ?? null,
+    persistStfAnalysisMap: async ({ analysisKey }: { analysisKey: string }, values: Float32Array) => {
+      disk.set(analysisKey, values.slice());
+    },
     finalizeStfBasicGate: (values: Float32Array) => Array.from(values),
     buildLinearMergeStripeJobs: () => jobs,
     setProgress: () => {},
@@ -114,10 +120,10 @@ function expHarness() {
       scaledLogs: Float32Array.of(0, 0), weights: Float32Array.of(0.4, 0.6),
       stfPostprocessPlan: { subjectArea: 0.3 } } }),
   ) as Promise<number[]>;
-  return { run, events, expectedRaw };
+  return { run, events, expectedRaw, disk, context };
 }
 
-test("EXP raw ratio performs one Sobel pass without computing noise C or second normalization", async () => {
+test("EXP raw ratio analyzes once without CoC, ignores old raw cache and normalizes once", async () => {
   const harness = expHarness();
   const output = await harness.run();
   expect(output).toEqual(Array.from(harness.expectedRaw));
@@ -125,5 +131,12 @@ test("EXP raw ratio performs one Sobel pass without computing noise C or second 
     "worker-create", "sample-brightness", "append-brightness", "configure-floors",
     "analyze-sharpness-only", "terminate", "raw-ratio",
   ]);
+  expect(harness.disk.has("same-evidence:exp-raw-ratio-preclose-v4")).toBe(true);
+  expect(harness.disk.get("same-evidence:exp-raw-ratio-second-sobel-separate-p80-v1")).toEqual(harness.expectedRaw);
+  harness.events.length = 0;
+  expect(await harness.run()).toEqual(output);
+  harness.context.stfGateCache = null;
+  expect(await harness.run()).toEqual(output);
+  expect(harness.events).toEqual([]);
 });
 

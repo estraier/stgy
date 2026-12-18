@@ -7,6 +7,8 @@ import * as vm from "node:vm";
 import * as ts from "typescript";
 import { StfGraphCutMaskCache } from "./stf-graph-cut-mask-cache";
 import { stfGapGuardVolumePerMP } from "./stf-postprocess-mode";
+import { buildStfBaseConfidenceCacheKey } from "./stf-base-confidence";
+import { buildStfCoCGaussianCacheKey, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION } from "./stf-coc-rms";
 
 const controllerFile = ts.createSourceFile("controller.ts",
   readFileSync(join(__dirname, "controller.ts"), "utf8"),
@@ -38,6 +40,8 @@ function createHarness(options: {
   const baseConfidence = Float32Array.of(0.12, 0.34, 0.56, 0.78);
   const cocVolumeWeights = Float32Array.of(0.2, 0.4, 0.6, 0.8);
   const events: string[] = [];
+  const deltaLookups: string[] = [];
+  let adoptedKey = buildStfBaseConfidenceCacheKey("real-analysis-key");
   const inputPlan = {
     enabled: true,
     gateOnly: !(options.actualBlur || options.actualRestore),
@@ -134,7 +138,7 @@ function createHarness(options: {
     },
     retainStfAnalysisMap: () => true,
     restoreStfAnalysisMap: async () => null,
-    restoreStfVolumeDelta: async () => null,
+    restoreStfVolumeDelta: async ({ analysisKey }: { analysisKey: string }) => { deltaLookups.push(analysisKey); return null; },
     persistStfVolumeDelta: () => Promise.resolve(),
     persistStfAnalysisMap: () => Promise.resolve(),
     buildStfManualGateMaskInWorker: async () => {
@@ -230,7 +234,7 @@ function createHarness(options: {
         planStfRestore: () => { events.push("restore-tone-plan"); return null; },
       };
       if (path === "./stf-base-confidence") return {
-        buildStfBaseConfidenceCacheKey: () => "adopted-base-key",
+        buildStfBaseConfidenceCacheKey: () => adoptedKey,
       };
       throw new Error(`Unexpected import: ${path}`);
     },
@@ -254,7 +258,8 @@ function createHarness(options: {
       referenceCapture: options.actualRestore ? { key: "reference-key", index: 0 } : null,
     }),
   ) as Promise<number[]>;
-  return { run, baseConfidence, events, context, mergePlan, inputPlan };
+  return { run, baseConfidence, events, context, mergePlan, inputPlan, deltaLookups,
+    setAdoptedKey: (key: string) => { adoptedKey = key; } };
 }
 
 test("Blur Gate uses exact EXP adopted base before Volume Closing and expansion", async () => {
@@ -485,4 +490,32 @@ test("Phase 3 cache budget counts a shared ArrayBuffer once", () => {
   expect(can(cache, new Float32Array(6))).toBe(false);
   // A sliced view must be charged for its entire owning allocation.
   expect(can(cache, new Float32Array(20).subarray(0, 5))).toBe(false);
+});
+
+test("adopting the new raw numerator invalidates the old Closing/Graph Cut/shaped/Restore identities", async () => {
+  const h = createHarness({ graphCut: true, restoreGateOnly: true, sigmoid: 75 });
+  const oldKey = JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v6",
+    STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, buildStfCoCGaussianCacheKey("real-analysis-key")]);
+  const newKey = buildStfBaseConfidenceCacheKey("real-analysis-key");
+  h.setAdoptedKey(oldKey);
+  await h.run();
+  const oldCache = h.context.stfGateCache;
+  const priorDelta = h.deltaLookups[0];
+  expect(oldCache.key).toBe(oldKey);
+  for (const field of ["volumeGuardKey", "graphCutMaskKey", "shapedGateKey", "restoreFeatherGateKey"]) {
+    expect(oldCache[field]).toBeTruthy();
+  }
+  h.setAdoptedKey(newKey);
+  await h.run();
+  const newCache = h.context.stfGateCache;
+  expect(newCache.key).toBe(newKey);
+  expect(newCache).not.toBe(oldCache);
+  for (const field of ["volumeGuardKey", "graphCutMaskKey", "shapedGateKey", "restoreFeatherGateKey"]) {
+    expect(newCache[field]).toBeTruthy();
+    expect(newCache[field]).not.toBe(oldCache[field]);
+  }
+  expect(h.deltaLookups[1]).not.toBe(priorDelta);
+  for (const event of ["volume-close-unedited", "graph-cut", "restore-feather"]) {
+    expect(h.events.filter(v => v === event)).toHaveLength(2);
+  }
 });

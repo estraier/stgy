@@ -460,7 +460,7 @@ function buildStfFineCoarseAndCoC2SevenGroupsInto(
   }
 }
 
-/** Divide the unnormalized 16MP/1MP raw ratio by CoC2+epsilon.
+/** Divide the adopted unnormalized Sobel-weighted raw ratio by CoC2+epsilon.
  * The input numerator is the natural log ratio from the production Sobel
  * calculation; exponentiate here to recover the positive raw ratio without
  * doing an intermediate P3-P97 normalization. A NaN represents zero fine

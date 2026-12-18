@@ -18,7 +18,7 @@ export const STF_COARSE_BRIGHTNESS_P50_DIVISOR = 128;
 export const STF_COARSE_BRIGHTNESS_GAMMA = 1;
 export const STF_RELATIVE_BRIGHTNESS_P50_DIVISOR = 64;
 export const STF_SHARPNESS_RATIO_P50_DIVISOR = 64;
-export const STF_SHARPNESS_RATIO_FINE_EXPONENT = 1.3;
+export const STF_RAW_RATIO_ALGORITHM_VERSION = "raw-ratio-second-sobel-separate-p80-v1";
 export const STF_SHARPNESS_F_BIAS_PER_STOP = 0.5;
 export const STF_SHARPNESS_DILATED_PERCENTILE = 0.8;
 const SHARPNESS_RGB_WEIGHTS = [0.3, 0.4, 0.3] as const;
@@ -620,24 +620,6 @@ function validateStfApertureGroupWeights(groupWeights: ArrayLike<number>, groupC
   if (Math.abs(sum - 1) > 1e-5) throw new Error("STF aperture-group weights must sum to 1.");
 }
 
-/** Ratio of dilated fine^1.3 to unchanged coarse; output is in log space. */
-export function buildStfDilatedLogRatioInto(
-  dilatedFine: Float32Array, coarse: Float32Array,
-  epsilon: number, output: Float32Array,
-): void {
-  if (dilatedFine.length !== coarse.length || output.length !== dilatedFine.length ||
-      !(Number.isFinite(epsilon) && epsilon > 0)) {
-    throw new Error("STF dilated sharpness ratio parameters are invalid.");
-  }
-  for (let i = 0; i < output.length; i += 1) {
-    const fineValue = dilatedFine[i];
-    const coarseValue = coarse[i];
-    output[i] = fineValue > 0
-      ? Math.log(fineValue) * STF_SHARPNESS_RATIO_FINE_EXPONENT - Math.log(Math.max(epsilon, coarseValue + epsilon))
-      : Number.NaN;
-  }
-}
-
 export function buildStfFineGeometricMeanFromDerived(
   fineGroups: Float32Array,
   groupCount: number,
@@ -964,39 +946,107 @@ function dilateMaxSeparable(source: Float32Array, width: number, height: number,
   return output;
 }
 
-/** Raw pre-Volume-Closing log ratio, before percentile normalization.
- * Used by composite EXP diagnostics so no intermediate P3-P97 mapping occurs.
- * A NaN represents zero fine-sharpness and is mapped to zero by the final
- * percentile normalization, as in the production Gate.
- */
+/** Scalar second Sobel of the original aggregated adjusted Fine map. Write
+ * directly into independent storage: no full-plane copy or rolling source
+ * copies. Preserve the experimental Number arithmetic and Float32 rounding. */
+export function buildStfSecondSobelInto(
+  fine: Float32Array, output: Float32Array, width: number, height: number,
+): void {
+  const pixels = width * height;
+  if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+      Number.isSafeInteger(pixels) && fine.length === pixels && output.length === pixels &&
+      fine.buffer !== output.buffer)) {
+    throw new Error("STF second Sobel geometry is invalid.");
+  }
+  for (let i = 0; i < pixels; i++) {
+    if (!Number.isFinite(fine[i]) || fine[i] < 0) {
+      throw new Error("STF second Sobel requires finite nonnegative sharpness.");
+    }
+  }
+  for (let y = 0; y < height; y++) {
+    const center = y * width;
+    const top = Math.max(0, y - 1) * width;
+    const bottom = Math.min(height - 1, y + 1) * width;
+    // Slide the three original rows by one pixel. At the first and last
+    // columns replicate the endpoint; thereafter only read the right column.
+    let tl = fine[top], tc = tl;
+    let cl = fine[center], cc = cl;
+    let bl = fine[bottom], bc = bl;
+    for (let x = 0; x < width; x++) {
+      const r = Math.min(width - 1, x + 1);
+      const tr = fine[top + r], cr = fine[center + r], br = fine[bottom + r];
+      const gx = ((tr - tl) + 2 * (cr - cl) + (br - bl)) * 0.125;
+      const gy = ((bl - tl) + 2 * (bc - tc) + (br - tr)) * 0.125;
+      const magnitude = Math.fround(Math.sqrt(gx * gx + gy * gy));
+      if (!Number.isFinite(magnitude)) throw new Error("STF second Sobel overflow.");
+      output[center + x] = magnitude;
+      tl = tc; tc = tr;
+      cl = cc; cc = cr;
+      bl = bc; bc = br;
+    }
+  }
+}
+
+/** Preserve the experimental Float32 product (including underflow to zero)
+ * without writing and rereading an entire intermediate numerator plane. */
+function stfSobelWeightedLogSample(fine: number, sobel: number, coarse: number, epsilon: number): number {
+  const weighted = Math.fround(fine * Math.sqrt(sobel));
+  if (!Number.isFinite(weighted)) throw new Error("STF Sobel-weighted raw ratio overflow.");
+  return weighted > 0 ? Math.log(weighted) - Math.log(Math.max(epsilon, coarse + epsilon)) : Number.NaN;
+}
+
+/** Adopted raw ratio: D(S) * sqrt(D(Sobel(S))) / (C + epsilon).
+ * Compute T from the unmodified aggregate S. Fine and coarse are consumed;
+ * the caller may supply a dead independent plane for T. Return the natural
+ * log ratio in coarse so composite callers do not normalize prematurely. */
 export function buildStfPreVolumeClosingLogRatioInto(
   fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,
   width: number, height: number,
   onTiming?: (stage: string, durationMs: number) => void,
+  sobelWorkspace?: Float32Array,
 ): Float32Array {
-  const coarseP50 = deriveStfMedianSharpnessC(coarseSamples);
-  const epsilon = deriveStfRatioEpsilon(coarseP50);
-  const dilatedFine = dilateStfSharpnessAbovePercentile(
-    fine, width, height, STF_SHARPNESS_DILATED_PERCENTILE,
-    resolveStfDilatedFineRadius(width, height), fine, onTiming);
+  const pixels = width * height;
+  if (!(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0 &&
+      Number.isSafeInteger(pixels) && fine.length === pixels && coarse.length === pixels &&
+      fine.buffer !== coarse.buffer &&
+      (!sobelWorkspace || (sobelWorkspace.length === pixels && sobelWorkspace.buffer !== fine.buffer &&
+        sobelWorkspace.buffer !== coarse.buffer)))) {
+    throw new Error("STF Sobel-weighted raw ratio geometry is invalid.");
+  }
+  for (let i = 0; i < pixels; i++) {
+    if (!Number.isFinite(coarse[i]) || coarse[i] < 0) {
+      throw new Error("STF Sobel-weighted raw ratio requires finite nonnegative coarse sharpness.");
+    }
+  }
+  const epsilon = deriveStfRatioEpsilon(deriveStfMedianSharpnessC(coarseSamples));
+  const sobel = sobelWorkspace ?? new Float32Array(pixels);
+  const sobelStartedAt = onTiming ? performance.now() : 0;
+  buildStfSecondSobelInto(fine, sobel, width, height);
+  onTiming?.("raw second Sobel", performance.now() - sobelStartedAt);
+  const radius = resolveStfDilatedFineRadius(width, height);
+  // The measured 17.9 MP synthetic workload favored the established row ring
+  // over a fused two-ring implementation; use it independently on both maps.
+  // Smaller/special geometries retain the exact existing separable fallback.
+  dilateStfSharpnessAbovePercentile(fine, width, height, STF_SHARPNESS_DILATED_PERCENTILE, radius, fine,
+    onTiming ? (stage, ms) => onTiming(`${stage} [Fine]`, ms) : undefined);
+  dilateStfSharpnessAbovePercentile(sobel, width, height, STF_SHARPNESS_DILATED_PERCENTILE, radius, sobel,
+    onTiming ? (stage, ms) => onTiming(`${stage} [second Sobel]`, ms) : undefined);
   const logStartedAt = onTiming ? performance.now() : 0;
-  buildStfDilatedLogRatioInto(dilatedFine, coarse, epsilon, coarse);
+  for (let i = 0; i < pixels; i++) {
+    coarse[i] = stfSobelWeightedLogSample(fine[i], sobel[i], coarse[i], epsilon);
+  }
   onTiming?.("raw logarithmic ratio", performance.now() - logStartedAt);
   return coarse;
 }
 
-/** The independent EXP (raw ratio) map before Volume Closing.
- * The production Gate instead uses buildStfBaseConfidenceFromEvidence(),
- * whose corrected CoC-divided output is supplied to Volume Closing.
- * The fine and coarse buffers are overwritten in-place to avoid copies. */
+/** Independent EXP (raw ratio). No CoC pass or intermediate normalization. */
 export function buildStfPreVolumeClosingRatioInto(
   fine: Float32Array, coarse: Float32Array, coarseSamples: ArrayLike<number>,
   width: number, height: number,
+  onTiming?: (stage: string, durationMs: number) => void,
 ): Float32Array {
-  buildStfPreVolumeClosingLogRatioInto(fine, coarse, coarseSamples, width, height);
-  // The Fine evidence has been consumed by the log ratio. Reuse its storage
-  // instead of allocating another full-resolution percentile workspace.
-  normalizeStfLogRatioBufferInPlace(coarse, undefined, fine.buffer !== coarse.buffer ? fine : undefined);
+  buildStfPreVolumeClosingLogRatioInto(fine, coarse, coarseSamples, width, height, onTiming);
+  normalizeStfLogRatioBufferInPlace(coarse, onTiming, fine);
   return coarse;
 }
 

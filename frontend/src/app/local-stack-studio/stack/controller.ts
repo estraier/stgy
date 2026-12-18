@@ -4603,7 +4603,7 @@ async function renderStfRawRatioDiagnostic(
     sessionId, width, height, alignmentPlan, matrices,
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
-  const diagnosticKey = `${normalKey}:exp-raw-ratio-preclose-v4`;
+  const diagnosticKey = `${normalKey}:exp-${algorithm.STF_RAW_RATIO_ALGORITHM_VERSION}`;
   if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4645,7 +4645,8 @@ async function renderStfRawRatioDiagnostic(
     });
     pool.terminate();
     poolActive = false;
-    score = algorithm.buildStfPreVolumeClosingRatioInto(fineMap, coarseMap, sharpnessSamples, width, height);
+    score = algorithm.buildStfPreVolumeClosingRatioInto(fineMap, coarseMap, sharpnessSamples, width, height,
+      infoTrace ? (stage, ms) => infoTrace.add(`STF EXP raw ratio ${stage}`, ms, "Merge") : undefined);
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
   } finally {
@@ -4854,7 +4855,7 @@ async function getOrBuildStfBaseConfidence(
     });
     score = composed.confidence;
     if (infoTrace) infoTrace.performanceDetails?.push(
-      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch; dead Fine/Coarse can serve as fallback workspaces. Raw P80 uses radix + horizontal row ring for normal multi-MP radii 1–4; otherwise uses the prior full-plane workspace. CoC Gaussian 21 reuses dead Fine with a bounded WASM band + halo or JS row ring. Excludes caches, Worker scratch, Gaussian WASM linear memory and compact volume grid.`);
+      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch. CoC penalty runs first (generic fallback may allocate scratch while Fine/Coarse are live); CoC Gaussian 21, P50 and second Sobel reuse dead max-F baseline. Independent raw P80 uses exact radix + horizontal row ring twice for normal multi-MP radii 1–4; the weighted numerator and logarithmic ratio are fused; dead Coarse serves final P3-P97 scratch. Unusual inputs retain the existing fallback. Excludes caches, Worker scratch, Gaussian WASM linear memory and compact volume grid.`);
     const cocVolumeIdentity = await stfCocVolumeIdentity(
       sessionId, sessionCreatedAt, normalKey, width, height);
     retainStfCocVolumeWeights(cocVolumeIdentity.key, composed.cocVolumeWeights);

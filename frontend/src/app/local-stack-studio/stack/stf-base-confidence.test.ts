@@ -3,7 +3,8 @@ import {
   buildStfBaseConfidenceFromEvidence,
 } from "./stf-base-confidence";
 import {
-  buildStfPreVolumeClosingLogRatioInto,
+  buildStfPreVolumeClosingLogRatioInto, STF_RAW_RATIO_ALGORITHM_VERSION,
+  buildStfSecondSobelInto, dilateStfSharpnessAbovePercentile, resolveStfDilatedFineRadius,
   deriveStfFiniteMedian,
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
@@ -59,7 +60,7 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
     expect(actual).toEqual(buildStfBaseConfidenceFromEvidence(makeEvidence(13, 9)));
     expect(stages.filter(x => x === "P3-P97 mapping")).toHaveLength(1);
     expect(stages).toContain("CoC P50");
-    expect(stages.indexOf("raw ratio + dilation")).toBeLessThan(stages.indexOf("CoC low-texture penalty [100%]"));
+    expect(stages.indexOf("raw ratio + dilation")).toBeGreaterThan(stages.indexOf("CoC P50"));
     expect(stages.indexOf("CoC low-texture penalty [100%]")).toBeLessThan(stages.indexOf("corrected CoC volume weights [fresh]"));
     expect(stages.indexOf("corrected CoC volume weights [fresh]")).toBeLessThan(stages.indexOf("raw/CoC quotient"));
     expect(stages).toContain("raw/CoC quotient");
@@ -101,6 +102,9 @@ test("Phase 5 buffer ownership preserves adopted Gaussian 21 confidence and volu
       if (variant === "high") { e.coc.fill(1); e.maxFBaseline.fill(0); }
       const corrected = e.coc.slice();
       const baseline = e.maxFBaseline.slice();
+      const expectedSobel = new Float32Array(e.fine.length);
+      buildStfSecondSobelInto(e.fine, expectedSobel, width, height);
+      dilateStfSharpnessAbovePercentile(expectedSobel, width, height, 0.8, resolveStfDilatedFineRadius(width, height), expectedSobel);
       applyStfCoCLowTexturePenaltyInPlace(corrected, baseline);
       applyStfNonnegativeAutoGaussianInPlace(corrected, width, height, 21);
       const volume = new StfCocVolumeAccumulator(width,height);
@@ -113,7 +117,7 @@ test("Phase 5 buffer ownership preserves adopted Gaussian 21 confidence and volu
       const got = buildStfBaseConfidenceFromEvidence(e);
       expect(new Uint32Array(got.confidence.buffer)).toEqual(new Uint32Array(expected.buffer));
       expect(new Uint32Array(got.cocVolumeWeights.buffer)).toEqual(new Uint32Array(expectedWeights.buffer));
-      expect(e.maxFBaseline).toEqual(baseline);
+      expect(e.maxFBaseline).toEqual(expectedSobel); // consumed baseline is the second-Sobel workspace
     }
   }
 });
@@ -136,9 +140,9 @@ test("Gaussian feeds both the quotient epsilon and compact volume grid after low
   expect(actual.cocVolumeWeights).toEqual(volume.finish());
   expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeGreaterThan(stages.indexOf("CoC low-texture penalty [100%]"));
   expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeLessThan(stages.indexOf("CoC P50"));
-  // Exactly the previous EXP 21 cache key; older variants cannot match.
+  // Same CoC Gaussian identity, new numerator version; old base maps cannot match.
   expect(buildStfBaseConfidenceCacheKey("real")).toBe(JSON.stringify([
-    "stf-base-confidence-raw-coc-p3p97-v6", STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
+    "stf-base-confidence-raw-coc-p3p97-v7", STF_RAW_RATIO_ALGORITHM_VERSION, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
     "real:coc-gaussian-auto1p5-v1:21",
   ]));
 });
