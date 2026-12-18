@@ -4420,19 +4420,20 @@ async function configureStfDiagnosticBrightnessFloors(
   const { fineFloors, coarseFloors } = algorithm.deriveStfFixedScaleChannelFloorsFromSamples(brightnessSamples);
   await pool.configureRelativeChannelFloors(fineFloors, coarseFloors);
 }
-/** Four raw Sobel diagnostics at the exact production 16MP / binned 1MP scales.
- * Naive = RGB-weighted RMS before any luminance adjustment; adjusted = the
- * established per-channel luminance correction and RGB RMS. Neither is a
- * pre-Volume-Closing ratio; that is still provided by EXP (raw ratio). */
+/** Raw Sobel diagnostics at the production 16MP / binned 1MP scales.
+ * Naive = RGB-weighted RMS before luminance adjustment; adjusted = per-channel
+ * luminance correction and RGB RMS. W-sobel applies the production second
+ * Sobel to the unnormalized, assembled adjusted Fine map. */
 async function renderStfSharpnessDiagnostic(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height, outputColorSpace,
-  variant: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse",
+  variant: "naive-fine" | "adjusted-fine" | "w-sobel-fine" | "naive-coarse" | "adjusted-coarse",
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
 ) {
   const names = {
     "naive-fine": "EXP (naive 16MP sharpness)",
     "adjusted-fine": "EXP (adjusted 16MP sharpness)",
+    "w-sobel-fine": "EXP (W-sobel 16MP sharpness)",
     "naive-coarse": "EXP (naive 1MP sharpness)",
     "adjusted-coarse": "EXP (adjusted 1MP sharpness)",
   };
@@ -4473,18 +4474,29 @@ async function renderStfSharpnessDiagnostic(
       pool, algorithm, jobs, sampleGrid, inputInfos.length, modeName);
     score = new Float32Array(width * height);
     setProgress(`${modeName} analyzing RGB Sobel 0/${jobs.length}...`);
-    await pool.runSharpnessExpJobs(jobs, variant, (job, values, completed, total) => {
+    const workerVariant = variant === "w-sobel-fine" ? "adjusted-fine" : variant;
+    await pool.runSharpnessExpJobs(jobs, workerVariant, (job, values, completed, total) => {
       if (values.length !== width * job.height) throw new Error(`${modeName} stripe geometry mismatch.`);
       score!.set(values, job.y * width);
       setProgress(`${modeName} analyzing RGB Sobel ${completed}/${total}...`);
     });
-    // No previous display normalization was applied to the raw sharpness.
-    algorithm.normalizeStfLogRatioBufferInPlace(score);
-    retainStfAnalysisMap(stfGateCache, score);
-    void persistStfAnalysisMap(identity, score);
   } finally {
     pool.terminate();
   }
+  if (variant === "w-sobel-fine") {
+    // Apply the same full-image 3x3 Sobel as raw ratio, after assembling all
+    // stripes (no artificial stripe boundaries), before dilation or sqrt.
+    const secondSobel = new Float32Array(score.length);
+    algorithm.buildStfSecondSobelInto(score, secondSobel, width, height);
+    // The consumed Fine map is available as percentile-selection scratch.
+    algorithm.normalizeStfLogRatioBufferInPlace(secondSobel, undefined, score);
+    score = secondSobel;
+  } else {
+    // No previous display normalization was applied to the raw sharpness.
+    algorithm.normalizeStfLogRatioBufferInPlace(score);
+  }
+  retainStfAnalysisMap(stfGateCache, score);
+  void persistStfAnalysisMap(identity, score);
   infoTrace?.add(`STF ${modeName}`, performance.now() - startedAt, "Merge");
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
 }
@@ -4889,7 +4901,8 @@ async function mergeStfWithPostprocess(
       inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
   }
   if (plan.experimentMode === "naive-fine" || plan.experimentMode === "adjusted-fine" ||
-      plan.experimentMode === "naive-coarse" || plan.experimentMode === "adjusted-coarse") {
+      plan.experimentMode === "w-sobel-fine" || plan.experimentMode === "naive-coarse" ||
+      plan.experimentMode === "adjusted-coarse") {
     return renderStfSharpnessDiagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height, outputColorSpace, plan.experimentMode, infoTrace);
   }

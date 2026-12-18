@@ -141,7 +141,7 @@ test("Reference frame selection preserves baked Smart masks", () => {
   expect(state.preparations).toBe(1);
 });
 
-for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2"]) {
+for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-w-sobel-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2"]) {
   test(`EXP mode ${mode} skips Manual Edit background preparation`, () => {
     const state = setup();
     // Even if no aligned editor background exists, EXP does not use it.
@@ -208,7 +208,7 @@ test("all retained EXP modes hide Subject area and production Tune", () => {
     vm.runInContext(helperFor(name), context);
   }
   const update = () => vm.runInContext("updateStfPostprocessOptionsVisibility()", context);
-  for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2"]) {
+  for (const mode of ["exp-naive-fine", "exp-adjusted-fine", "exp-w-sobel-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2"]) {
     stfPostprocessMode.value = mode;
     update();
     expect(stfPostprocessPrimaryOptions.classList.values.has("flex")).toBe(false);

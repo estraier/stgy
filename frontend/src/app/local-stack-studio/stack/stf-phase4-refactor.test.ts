@@ -1,9 +1,10 @@
-/** Phase-4 route regression: the 7 EXPs retain their independent meaning,
+/** Phase-4 route regression: the EXPs retain their independent meaning,
  * while Blur/Restore never run the removed Sobel-only Gate fallback. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
+import * as sharpnessAlgorithm from "./stf-additional-blur";
 
 const controllerFile = ts.createSourceFile("controller.ts",
   readFileSync(join(__dirname, "controller.ts"), "utf8"),
@@ -140,3 +141,99 @@ test("EXP raw ratio analyzes once without CoC, ignores old raw cache and normali
   expect(harness.events).toEqual([]);
 });
 
+
+test("EXP W-sobel assembles raw adjusted Fine before the second Sobel and has an isolated display cache", async () => {
+  const width = 5, height = 4;
+  const fine = Float32Array.of(
+    0, 0.1, 2, 0.4, 0,
+    0.1, 0.2, 0.3, 0.7, 0.9,
+    3, 2.5, 0.4, 0, 0.1,
+    0, 0.9, 0.2, 1.1, 0.5,
+  );
+  const jobs = [{ index: 0, y: 0, height: 2 }, { index: 1, y: 2, height: 2 }];
+  const rawSecond = new Float32Array(fine.length);
+  sharpnessAlgorithm.buildStfSecondSobelInto(fine, rawSecond, width, height);
+  const expected = rawSecond.slice();
+  sharpnessAlgorithm.normalizeStfLogRatioBufferInPlace(expected);
+  const adjustedPreview = fine.slice();
+  sharpnessAlgorithm.normalizeStfLogRatioBufferInPlace(adjustedPreview);
+  const squareRootPreview = rawSecond.map(Math.sqrt);
+  sharpnessAlgorithm.normalizeStfLogRatioBufferInPlace(squareRootPreview);
+  expect(expected).not.toEqual(adjustedPreview);
+  expect(expected).not.toEqual(squareRootPreview);
+  const events: string[] = [];
+  const secondKey = "same-evidence:sharpness-rgb-rms-w-sobel-fine-v1";
+  const adjustedKey = "same-evidence:sharpness-rgb-rms-adjusted-fine-v1";
+  const disk = new Map([[adjustedKey, adjustedPreview]]);
+  const pool = {
+    runSharpnessExpJobs: async (_jobs: typeof jobs, variant: string,
+      complete: (job: typeof jobs[number], values: Float32Array, done: number, total: number) => void) => {
+      expect(variant).toBe("adjusted-fine");
+      events.push("adjusted-fine");
+      // Return the stripes out of order to exercise full-image assembly.
+      for (const [i, job] of [...jobs].reverse().entries()) {
+        complete(job, fine.slice(job.y * width, (job.y + job.height) * width), i + 1, jobs.length);
+      }
+    },
+    terminate: () => { events.push("terminate"); },
+  };
+  const algorithm = {
+    ...sharpnessAlgorithm,
+    buildStfRealGateCacheKey: () => "same-evidence",
+    buildStfSecondSobelInto: (input: Float32Array, output: Float32Array, w: number, h: number) => {
+      expect(events[events.length - 1]).toBe("terminate");
+      expect(input).toEqual(fine);
+      expect([w, h]).toEqual([width, height]);
+      events.push("second-sobel");
+      sharpnessAlgorithm.buildStfSecondSobelInto(input, output, w, h);
+    },
+    normalizeStfLogRatioBufferInPlace: (values: Float32Array, _timing: undefined, scratch: Float32Array) => {
+      expect(values).toEqual(rawSecond); // No dilation, sqrt or pre-normalization.
+      expect(scratch.length).toBe(fine.length);
+      events.push("display-normalize");
+      return sharpnessAlgorithm.normalizeStfLogRatioBufferInPlace(values, undefined, scratch);
+    },
+  };
+  const context = vm.createContext({
+    stfGateCache: null,
+    resetStfGateCache: () => { context.stfGateCache = null; },
+    retainStfAnalysisMap: (cache: { analysisMap: Float32Array | null }, values: Float32Array) => {
+      cache.analysisMap = values; return true;
+    },
+    restoreStfAnalysisMap: async ({ analysisKey }: { analysisKey: string }) => disk.get(analysisKey)?.slice() ?? null,
+    persistStfAnalysisMap: async ({ analysisKey }: { analysisKey: string }, values: Float32Array) => {
+      disk.set(analysisKey, values.slice());
+    },
+    finalizeStfBasicGate: (values: Float32Array) => values,
+    buildLinearMergeStripeJobs: () => jobs,
+    createStfDiagnosticWorkerPool: async () => { events.push("worker-create"); return pool; },
+    configureStfDiagnosticBrightnessFloors: async () => { events.push("configure-floors"); },
+    setProgress: () => {},
+    performance: { now: () => 0 },
+    Float32Array, Promise, width, height,
+    require: (name: string) => {
+      if (name === "./stf-additional-blur") return algorithm;
+      if (name === "./stf-additional-blur-pool") return {};
+      throw new Error(`Unexpected import: ${name}`);
+    },
+  });
+  for (const name of ["renderStfSharpnessDiagnostic", "mergeStfWithPostprocess"]) {
+    vm.runInContext(controllerFunction(name), context);
+  }
+  const run = (experimentMode: string) => {
+    context.mergePlan = { gains: [1, 1], scaledLogs: [0, 0], stfPostprocessPlan: { enabled: true, experimentMode } };
+    return vm.runInContext(
+      "mergeStfWithPostprocess('session',123,null,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height,'srgb')",
+      context,
+    ) as Promise<Float32Array>;
+  };
+  expect(await run("w-sobel-fine")).toEqual(expected);
+  expect(events).toEqual(["worker-create", "configure-floors", "adjusted-fine", "terminate", "second-sobel", "display-normalize"]);
+  expect(disk.get(secondKey)).toEqual(expected);
+  expect(disk.get(adjustedKey)).toEqual(adjustedPreview);
+  events.length = 0;
+  expect(await run("w-sobel-fine")).toEqual(expected); // RAM hit
+  expect(await run("adjusted-fine")).toEqual(adjustedPreview); // Separate IDB hit
+  expect(await run("w-sobel-fine")).toEqual(expected); // IDB hit
+  expect(events).toEqual([]);
+});

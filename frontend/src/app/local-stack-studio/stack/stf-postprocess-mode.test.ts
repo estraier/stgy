@@ -10,7 +10,7 @@ describe("STF Postprocess production option specification", () => {
     expect([...STF_POSTPROCESS_MODE_VALUES]).toEqual([
       "none", "blur-weak", "blur-medium", "blur-strong", "restore",
       "restore-blur-weak", "restore-blur-medium", "restore-blur-strong", "gate-blur", "gate-restore",
-      "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2",
+      "exp-naive-fine", "exp-adjusted-fine", "exp-w-sobel-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2",
     ]);
     expect([...STF_POSTPROCESS_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
     expect([...STF_POSTPROCESS_GAP_GUARD_VALUES]).toEqual(["off", "weak", "medium", "strong"]);
@@ -213,6 +213,7 @@ describe("STF Manual gate selection", () => {
   test("independent diagnostics skip source merge, gate shaping, and manual controls", () => {
     for (const [mode, experimentMode] of [
       ["exp-naive-fine", "naive-fine"], ["exp-adjusted-fine", "adjusted-fine"],
+      ["exp-w-sobel-fine", "w-sobel-fine"],
       ["exp-naive-coarse", "naive-coarse"], ["exp-adjusted-coarse", "adjusted-coarse"],
       ["exp-raw-ratio", "raw-ratio"], ["exp-coc2", "coc2"],
       ["exp-raw-coc2", "raw-over-coc2"],

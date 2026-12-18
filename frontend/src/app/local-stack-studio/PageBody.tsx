@@ -360,6 +360,7 @@ export default function PageBody() {
                     <option value="gate-restore">Gate (restore)</option>
                     <option value="exp-naive-fine">EXP (naive 16MP sharpness)</option>
                     <option value="exp-adjusted-fine">EXP (adjusted 16MP sharpness)</option>
+                    <option value="exp-w-sobel-fine">EXP (W-sobel 16MP sharpness)</option>
                     <option value="exp-naive-coarse">EXP (naive 1MP sharpness)</option>
                     <option value="exp-adjusted-coarse">EXP (adjusted 1MP sharpness)</option>
                     <option value="exp-raw-ratio">EXP (raw ratio)</option>

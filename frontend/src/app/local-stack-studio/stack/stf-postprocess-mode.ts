@@ -2,7 +2,7 @@
 export const STF_POSTPROCESS_MODE_VALUES = [
   "none", "blur-weak", "blur-medium", "blur-strong", "restore",
   "restore-blur-weak", "restore-blur-medium", "restore-blur-strong",
-  "gate-blur", "gate-restore", "exp-naive-fine", "exp-adjusted-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2",
+  "gate-blur", "gate-restore", "exp-naive-fine", "exp-adjusted-fine", "exp-w-sobel-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2",
 ] as const;
 export const STF_POSTPROCESS_AREA_GUARD_VALUES = ["none", "weak", "medium", "strong"] as const;
 export const STF_POSTPROCESS_GAP_GUARD_VALUES = ["off", "weak", "medium", "strong"] as const;
@@ -42,7 +42,7 @@ export type StfPostprocessPlan = StfPostprocessOptions & {
   gapGuard: StfPostprocessGapGuard;
   gaussian: StfPostprocessGaussian;
   manualGate: StfManualGateMode;
-  experimentMode: "naive-fine" | "adjusted-fine" | "naive-coarse" | "adjusted-coarse" | "raw-ratio" | "coc2" | "raw-over-coc2" | null;
+  experimentMode: "naive-fine" | "adjusted-fine" | "w-sobel-fine" | "naive-coarse" | "adjusted-coarse" | "raw-ratio" | "coc2" | "raw-over-coc2" | null;
   manualGateProcessMode: "off" | "dominant" | "gamma" | "gamma2" | "gamma3";
   enabled: boolean;
   blurEnabled: boolean;
@@ -72,6 +72,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
   }
   const experimentMode = options.mode === "exp-naive-fine" ? "naive-fine"
     : options.mode === "exp-adjusted-fine" ? "adjusted-fine"
+    : options.mode === "exp-w-sobel-fine" ? "w-sobel-fine"
     : options.mode === "exp-naive-coarse" ? "naive-coarse"
     : options.mode === "exp-adjusted-coarse" ? "adjusted-coarse"
     : options.mode === "exp-raw-ratio" ? "raw-ratio"
