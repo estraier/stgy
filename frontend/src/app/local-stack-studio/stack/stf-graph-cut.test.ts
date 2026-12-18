@@ -9,9 +9,9 @@ describe("STF area-guard Graph Cut production", () => {
     expect(info.targetWhiteFraction).toBeCloseTo(0.4);
     expect(info.cuts).toBeLessThanOrEqual(12);
     expect(info.achievedWhiteFraction).toBeGreaterThan(0);
-    const w0 = applyStfGraphCutBoost(gate, w, h, mask, info.workingWidth, info.workingHeight, 0.95);
-    const w1 = applyStfGraphCutBoost(gate, w, h, mask, info.workingWidth, info.workingHeight, 0.85);
-    const w2 = applyStfGraphCutBoost(gate, w, h, mask, info.workingWidth, info.workingHeight, 0.75);
+    const w0 = applyStfGraphCutBoost(gate, w, h, mask, info.workingWidth, info.workingHeight, 0.9);
+    const w1 = applyStfGraphCutBoost(gate, w, h, mask, info.workingWidth, info.workingHeight, 0.8);
+    const w2 = applyStfGraphCutBoost(gate, w, h, mask, info.workingWidth, info.workingHeight, 0.7);
     for (let i = 0; i < gate.length; i++) {
       expect(w0[i]).toBeGreaterThanOrEqual(gate[i] - 1e-7);
       expect(w1[i]).toBeGreaterThanOrEqual(w0[i] - 1e-7);

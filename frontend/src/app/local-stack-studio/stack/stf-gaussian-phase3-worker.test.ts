@@ -32,7 +32,7 @@ function branchOf(type: string): string {
 }
 
 type GaussianStrength = "off" | "weak" | "medium" | "strong";
-function harness(width: number, height: number) {
+function harness(width: number, height: number, volumePerMP = 160) {
   const events: string[] = [];
   let response: {type: string; unitRatioBuffer: ArrayBuffer; deltaBuffer?: ArrayBuffer; protocolVersion: string} | null = null;
   const context = vm.createContext({
@@ -60,11 +60,11 @@ function harness(width: number, height: number) {
     resolveStfVolumeWorkingDimensions: () => ({ workingWidth: width, workingHeight: height }),
     interpolateStfVolumeUnitRatioInPlace: (values: Float32Array, w: number, h: number,
       _unused: unknown, threshold: number, captureDelta: boolean, cocWeights: Float32Array) => {
-      expect([w, h, threshold]).toEqual([width, height, 256]);
+      expect([w, h, threshold]).toEqual([width, height, volumePerMP]);
       expect(cocWeights).toHaveLength(width * height);
       events.push("volume-close");
       for (let i = 0; i < values.length; i++) values[i] = Math.fround(values[i] + 0.025);
-      return { workingWidth: width, workingHeight: height, volumeThreshold: 256,
+      return { workingWidth: width, workingHeight: height, volumeThreshold: volumePerMP,
         ...(captureDelta ? { delta: new Float32Array(width * height).fill(0.025) } : {}) };
     },
     applyStfVolumeDeltaInPlace: (values: Float32Array, w: number, h: number, delta: Float32Array) => {
@@ -108,7 +108,7 @@ test("Worker runs Gaussian + 75% USM exactly once before fresh Closing or cached
   for (let i = 0; i < expected.length; i++) expected[i] = Math.fround(expected[i] + 0.025);
   const h = harness(width, height);
   const close = await h.run("volume-close", { unitRatioBuffer: raw.slice().buffer,
-    captureDelta: true, volumePerMP: 256, gaussianStrength: "strong",
+    captureDelta: true, volumePerMP: 160, gaussianStrength: "strong",
     cocWeightsBuffer: new Float32Array(width * height).buffer });
   expect(h.events).toEqual(["gaussian-strong", "volume-close"]);
   expect(Array.from(new Float32Array(close.unitRatioBuffer))).toEqual(Array.from(expected));
@@ -140,6 +140,29 @@ test("Worker runs Gaussian + 75% USM exactly once before fresh Closing or cached
   expect(Array.from(raw)).not.toEqual(Array.from(expected));
 });
 
+test("Worker accepts all new Gap guard thresholds and rejects legacy thresholds", async () => {
+  const width = 3, height = 3;
+  for (const volumePerMP of [80, 160, 320]) {
+    const worker = harness(width, height, volumePerMP);
+    const result = await worker.run("volume-close", {
+      unitRatioBuffer: new Float32Array(width * height).buffer,
+      cocWeightsBuffer: new Float32Array(width * height).buffer,
+      volumePerMP, captureDelta: false,
+    });
+    expect(result.type).toBe("volume-close-result");
+    expect(worker.events).toEqual(["volume-close"]);
+  }
+  for (const volumePerMP of [0, 128, 256, 512]) {
+    const worker = harness(width, height);
+    await expect(worker.run("volume-close", {
+      unitRatioBuffer: new Float32Array(width * height).buffer,
+      cocWeightsBuffer: new Float32Array(width * height).buffer,
+      volumePerMP, captureDelta: false,
+    })).rejects.toThrow("STF Volume Closing Gap guard threshold is invalid.");
+    expect(worker.events).toEqual([]);
+  }
+});
+
 test("Gap guard Off uses a Gaussian-only Worker request; disabled Gaussian is a no-op", async () => {
   const w = 17, h = 11;
   const values = Float32Array.from({ length: w*h }, (_, i) => Math.fround((i*17%89)/89));
@@ -151,7 +174,7 @@ test("Gap guard Off uses a Gaussian-only Worker request; disabled Gaussian is a 
   expect(Array.from(new Float32Array(smooth.unitRatioBuffer))).toEqual(Array.from(expected));
   worker.events.length = 0;
   const old = await worker.run("volume-close", { gaussianStrength: "off", unitRatioBuffer: values.slice().buffer,
-    captureDelta: false, volumePerMP: 256, cocWeightsBuffer: new Float32Array(w*h).buffer });
+    captureDelta: false, volumePerMP: 160, cocWeightsBuffer: new Float32Array(w*h).buffer });
   expect(worker.events).toEqual(["volume-close"]);
   const unchanged = values.map((v) => Math.fround(v + 0.025));
   expect(Array.from(new Float32Array(old.unitRatioBuffer))).toEqual(Array.from(unchanged));

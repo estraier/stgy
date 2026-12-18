@@ -54,7 +54,7 @@ function createHarness(options: {
     gaussian: options.gaussian ?? "medium",
     subjectArea: 0.3,
     effectiveSubjectArea: options.graphCut || options.sigmoid ? 0.3 : null,
-    areaExponent: options.graphCut ? 0.85 : null,
+    areaExponent: options.graphCut ? 0.8 : null,
     sigmoid: options.sigmoid ?? 0,
   };
   const mergePlan = {
@@ -78,7 +78,7 @@ function createHarness(options: {
       weights: Float32Array, volumePerMP: number, strength: string) => {
       expect(strength).toBe(inputPlan.gaussian); // Worker fuses Gaussian before Closing.
       expect(weights).toBe(cocVolumeWeights);
-      expect(volumePerMP).toBe(inputPlan.gapGuard === "weak" ? 128 : inputPlan.gapGuard === "strong" ? 512 : 256);
+      expect(volumePerMP).toBe(inputPlan.gapGuard === "weak" ? 80 : inputPlan.gapGuard === "strong" ? 320 : 160);
       events.push(includeDelta ? "volume-close-unedited" : "volume-close-manual");
       expect([width, height]).toEqual([2, 2]);
       const closed = values.map((v) => Math.fround(v + 0.02));
@@ -432,7 +432,7 @@ test("Phase 3 reuses Graph Cut on Area guard / Sigmoid changes but reshapes the 
   const first = await harness.run();
   harness.inputPlan.sigmoid = 300;
   const nextSigmoid = await harness.run();
-  harness.inputPlan.areaExponent = 0.75;
+  harness.inputPlan.areaExponent = 0.7;
   const nextGuard = await harness.run();
   const count = (label: string) => harness.events.filter((value) => value === label).length;
   expect(count("graph-cut")).toBe(1);

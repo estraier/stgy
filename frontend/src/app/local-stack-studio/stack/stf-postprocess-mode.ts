@@ -10,12 +10,12 @@ export type StfPostprocessGapGuard = (typeof STF_POSTPROCESS_GAP_GUARD_VALUES)[n
 /** Fixed, accurate Auto ×1.5 Gaussian + 75% Unsharp runs before Closing. */
 export const STF_POSTPROCESS_GAUSSIAN_VALUES = ["off", "weak", "medium", "strong"] as const;
 export type StfPostprocessGaussian = (typeof STF_POSTPROCESS_GAUSSIAN_VALUES)[number];
-/** The existing Volume Closing threshold is Medium (256 per MP). */
+/** The default Volume Closing threshold is Medium (160 per MP). */
 export function stfGapGuardVolumePerMP(gapGuard: StfPostprocessGapGuard): number {
   if (!STF_POSTPROCESS_GAP_GUARD_VALUES.includes(gapGuard)) {
     throw new Error("Invalid STF Gap guard.");
   }
-  return gapGuard === "off" ? 0 : gapGuard === "weak" ? 128 : gapGuard === "medium" ? 256 : 512;
+  return gapGuard === "off" ? 0 : gapGuard === "weak" ? 80 : gapGuard === "medium" ? 160 : 320;
 }
 export const STF_SUBJECT_AREA_VALUES = Array.from({ length: 17 }, (_, index) => (10 + index * 5) / 100);
 export const STF_POSTPROCESS_SIGMOID_VALUES = [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 150, 200, 250, 300];
@@ -90,7 +90,7 @@ export function buildStfPostprocessPlan(options: StfPostprocessOptions): StfPost
     options.mode === "gate-blur";
   const enabled = blurEnabled || restoreEnabled || gateOnly;
   const areaExponent = !enabled || experimentMode !== null || manualGateProcessMode === "dominant" || options.areaGuard === "none" ? null
-    : options.areaGuard === "weak" ? 0.95 : options.areaGuard === "medium" ? 0.85 : 0.75;
+    : options.areaGuard === "weak" ? 0.9 : options.areaGuard === "medium" ? 0.8 : 0.7;
   const blurStrengthMultiplier = !blurEnabled || gateOnly ? null
     : options.mode === "blur-weak" || options.mode === "restore-blur-weak" ? 1
     : options.mode === "blur-medium" || options.mode === "restore-blur-medium" ? 2 : 3;

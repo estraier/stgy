@@ -63,16 +63,16 @@ describe("Volume Closing 2 directly on once-normalized confidence", () => {
     const width = 40, height = 40;
     const original = Float32Array.from({ length: width * height }, (_, i) => {
       const x = i % width, y = Math.floor(i / width);
-      return x >= 12 && x < 28 && y >= 12 && y < 28 ? 0.25 : 1;
+      return x >= 15 && x < 25 && y >= 12 && y < 28 ? 0.25 : 1;
     });
     const centers: number[] = [];
-    for (const volumePerMP of [128, 256, 512]) {
+    for (const volumePerMP of [80, 160, 320]) {
       const map = original.slice();
       // At 1MP, Gap guard's threshold is exactly the selected cost per MP.
       volumeCloseGrayscaleInPlace(map, width, height, volumePerMP);
       centers.push(map[20 * width + 20]);
     }
-    expect(centers[0]).toBeCloseTo(0.25, 6); // Weak: cost 192 exceeds threshold 128
+    expect(centers[0]).toBeCloseTo(0.25, 6); // Weak: cost 120 exceeds threshold 80
     expect(centers[1]).toBeCloseTo(0.625, 6); // Medium: 50% of 0.75 uplift
     expect(centers[2]).toBeCloseTo(1, 6); // Strong: full uplift
   });
@@ -100,7 +100,7 @@ describe("Volume Closing 2 directly on once-normalized confidence", () => {
     const reference = original.slice();
     const legacyInfo = interpolateStfVolumeUnitRatioInPlace(reference, width, height, maxWorkPixels);
     const captured = original.slice();
-    const info = interpolateStfVolumeUnitRatioInPlace(captured, width, height, maxWorkPixels, 256, true);
+    const info = interpolateStfVolumeUnitRatioInPlace(captured, width, height, maxWorkPixels, 160, true);
     expect(info.delta).toBeDefined();
     expect(info.delta!.length).toBe(info.workingWidth * info.workingHeight);
     expect(info.workingWidth * info.workingHeight).toBeLessThanOrEqual(maxWorkPixels);

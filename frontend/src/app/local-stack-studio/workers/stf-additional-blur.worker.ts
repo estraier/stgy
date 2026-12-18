@@ -268,7 +268,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       if (message.cocWeightsBuffer.byteLength !== workingWidth * workingHeight * 4) {
         throw new Error("STF Volume Closing CoC work-grid geometry is invalid.");
       }
-      if (![128, 256, 512].includes(message.volumePerMP)) {
+      if (![80, 160, 320].includes(message.volumePerMP)) {
         throw new Error("STF Volume Closing Gap guard threshold is invalid.");
       }
       const phase5AStartedAt = performance.now();

@@ -1,7 +1,7 @@
 /** STF production additional-blur Worker protocol. */
 import type { StfGateGaussianStrength } from "../../stack/stf-gate-gaussian";
 import type { StfGaussianBackendChoice } from "../../stack/stf-gate-gaussian-wasm";
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-sobel-evidence-only-v50-20261217";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-guard-tuning-v51-20261219";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";

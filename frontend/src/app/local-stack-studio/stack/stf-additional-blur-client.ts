@@ -141,7 +141,7 @@ export class StfAdditionalBlurWorkerClient {
     });
   }
   volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
-    cocWeights: Float32Array, volumePerMP = 256,
+    cocWeights: Float32Array, volumePerMP = 160,
     gaussianStrength: StfGateGaussianStrength = "off",
     gaussianBackend: StfGaussianBackendChoice = "auto"): Promise<{
     values: Float32Array; delta?: Float32Array; timings?: StfPhase5AGaussianWorkerTimings;

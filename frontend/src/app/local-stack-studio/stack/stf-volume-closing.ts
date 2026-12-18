@@ -1,5 +1,5 @@
 /** Rim-mean grayscale Volume Closing 2 for an already normalized [0,1] protection map. */
-export const STF_VOLUME_INTERPOLATED_COST_PER_MP = 256;
+export const STF_VOLUME_INTERPOLATED_COST_PER_MP = 160;
 export const STF_VOLUME_INTERPOLATED_MAX_WORK_PIXELS = 2_000_000;
 const LEVEL_COUNT = 65_536;
 

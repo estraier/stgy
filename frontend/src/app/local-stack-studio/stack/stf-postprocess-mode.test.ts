@@ -31,18 +31,18 @@ describe("STF Postprocess production option specification", () => {
       const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "gate-blur", gaussian });
       expect(plan.gaussian).toBe(gaussian);
       expect(plan.gapGuard).toBe("medium");
-      expect(plan.areaExponent).toBe(0.85);
+      expect(plan.areaExponent).toBe(0.8);
     }
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gaussian: "21" as never })).toThrow();
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gaussian: "invalid" as never })).toThrow();
   });
 
   test("Gap guard changes only the Volume Closing threshold", () => {
-    for (const [guard, cost] of [["off", 0], ["weak", 128], ["medium", 256], ["strong", 512]] as const) {
+    for (const [guard, cost] of [["off", 0], ["weak", 80], ["medium", 160], ["strong", 320]] as const) {
       const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gapGuard: guard, mode: "gate-blur" });
       expect(plan.gapGuard).toBe(guard);
       expect(stfGapGuardVolumePerMP(plan.gapGuard)).toBe(cost);
-      expect(plan.areaExponent).toBe(0.85);
+      expect(plan.areaExponent).toBe(0.8);
       expect(plan.effectiveSubjectArea).toBe(0.3);
     }
     expect(buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, gapGuard: undefined }).gapGuard).toBe("medium");
@@ -60,7 +60,7 @@ describe("STF Postprocess production option specification", () => {
     expect(gate.gateOnly).toBe(true);
     expect(gate.blurEnabled).toBe(true);
     expect(gate.blurStrengthMultiplier).toBeNull();
-    expect(gate.areaExponent).toBe(0.85);
+    expect(gate.areaExponent).toBe(0.8);
     expect(gate.effectiveSubjectArea).toBe(0.3);
     expect(resolveStfGateExpansionMultiplier(gate)).toBe(2);
     expect(() => resolveStfGateExpansionMultiplier(disabled)).toThrow();
@@ -74,7 +74,7 @@ describe("STF Postprocess production option specification", () => {
     expect(gate.restoreEnabled).toBe(false);
     expect(gate.blurEnabled).toBe(false);
     expect(gate.blurStrengthMultiplier).toBeNull();
-    expect(gate.areaExponent).toBe(0.85);
+    expect(gate.areaExponent).toBe(0.8);
     expect(gate.effectiveSubjectArea).toBe(0.3);
     expect(() => resolveStfGateExpansionMultiplier(gate)).toThrow();
   });
@@ -87,12 +87,12 @@ describe("STF Postprocess production option specification", () => {
     }
   });
 
-  test("blur strength and area-guard exponent are unchanged", () => {
+  test("blur strength and tuned area-guard exponents are resolved independently", () => {
     for (const [mode, multiplier] of [
       ["blur-weak", 1], ["blur-medium", 2], ["blur-strong", 3],
     ] as const) {
       for (const [areaGuard, exponent] of [
-        ["none", null], ["weak", 0.95], ["medium", 0.85], ["strong", 0.75],
+        ["none", null], ["weak", 0.9], ["medium", 0.8], ["strong", 0.7],
       ] as const) {
         const plan = buildStfPostprocessPlan({ mode, subjectArea: 0.3, areaGuard, sigmoid: 70 });
         expect(plan.enabled).toBe(true);
@@ -121,7 +121,7 @@ describe("STF Postprocess production option specification", () => {
     expect(restore.gateOnly).toBe(false);
     expect(restore.restoreEnabled).toBe(true);
     expect(restore.blurStrengthMultiplier).toBeNull();
-    expect(restore.areaExponent).toBe(0.85);
+    expect(restore.areaExponent).toBe(0.8);
     expect(restore.effectiveSubjectArea).toBe(0.3);
     expect(() => resolveStfGateExpansionMultiplier(restore)).toThrow();
   });
@@ -182,11 +182,11 @@ describe("STF Manual gate selection", () => {
     const legacy = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "blur-medium" });
     expect(legacy.manualGate).toBe("off");
     expect(legacy.manualGateProcessMode).toBe("off");
-    expect(legacy.areaExponent).toBe(0.85);
+    expect(legacy.areaExponent).toBe(0.8);
     const edit = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "restore", manualGate: "edit" });
     expect(edit.manualGate).toBe("edit");
     expect(edit.manualGateProcessMode).toBe("gamma2");
-    expect(edit.areaExponent).toBe(0.85);
+    expect(edit.areaExponent).toBe(0.8);
     expect(edit.effectiveSubjectArea).toBe(0.3);
     const dominantNoSigmoid = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
       mode: "blur-weak", manualGate: "dominant", sigmoid: 0 });
@@ -196,7 +196,7 @@ describe("STF Manual gate selection", () => {
   test("Gamma retains Area guard; unsupported values fail validation", () => {
     const gamma = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
       mode: "gate-restore", manualGate: "gamma" });
-    expect(gamma.areaExponent).toBe(0.85);
+    expect(gamma.areaExponent).toBe(0.8);
     expect(gamma.manualGateProcessMode).toBe("gamma");
     const gamma2 = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
       mode: "gate-restore", manualGate: "gamma2" });
