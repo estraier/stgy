@@ -18,9 +18,9 @@ describe("STF Postprocess production option specification", () => {
     expect(STF_SUBJECT_AREA_VALUES).toHaveLength(17);
     expect(STF_SUBJECT_AREA_VALUES[0]).toBeCloseTo(0.1);
     expect(STF_SUBJECT_AREA_VALUES[16]).toBeCloseTo(0.9);
-    expect(STF_POSTPROCESS_SIGMOID_VALUES).toEqual([0, 25, 50, 75, 100, 150, 200, 250, 300]);
+    expect(STF_POSTPROCESS_SIGMOID_VALUES).toEqual([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 150, 200, 250, 300]);
     expect(DEFAULT_STF_POSTPROCESS_OPTIONS).toEqual({
-      mode: "none", subjectArea: 0.3, areaGuard: "medium", gaussian: "medium", gapGuard: "medium", sigmoid: 75,
+      mode: "none", subjectArea: 0.3, areaGuard: "medium", gaussian: "medium", gapGuard: "medium", sigmoid: 70,
     });
   });
 
@@ -94,7 +94,7 @@ describe("STF Postprocess production option specification", () => {
       for (const [areaGuard, exponent] of [
         ["none", null], ["weak", 0.95], ["medium", 0.85], ["strong", 0.75],
       ] as const) {
-        const plan = buildStfPostprocessPlan({ mode, subjectArea: 0.3, areaGuard, sigmoid: 75 });
+        const plan = buildStfPostprocessPlan({ mode, subjectArea: 0.3, areaGuard, sigmoid: 70 });
         expect(plan.enabled).toBe(true);
         expect(plan.gateOnly).toBe(false);
         expect(plan.blurStrengthMultiplier).toBe(multiplier);
@@ -168,7 +168,7 @@ describe("STF Postprocess production option specification", () => {
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "invalid" as never })).toThrow();
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode: "exp-deleted" as never })).toThrow();
     expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, subjectArea: 0.475 })).toThrow();
-    for (const sigmoid of [-1, 5, 74, 110, 125, 301, NaN]) {
+    for (const sigmoid of [-1, 5, 25, 74, 75, 110, 125, 301, NaN]) {
       expect(() => buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, sigmoid })).toThrow();
     }
   });

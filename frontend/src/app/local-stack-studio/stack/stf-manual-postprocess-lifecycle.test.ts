@@ -232,7 +232,7 @@ test("all retained EXP modes hide Subject area and production Tune", () => {
   update();
   expect(context.stfPostprocessSigmoidOption.classList.values.has("hidden")).toBe(false);
   expect(context.stfPostprocessSigmoid.disabled).toBe(false);
-  for (const strength of ["75", "100", "150", "200", "250", "300"]) {
+  for (const strength of ["10", "20", "30", "40", "50", "60", "70", "80", "90", "100", "150", "200", "250", "300"]) {
     context.stfPostprocessSigmoid.value = strength;
     update();
     expect(stfSubjectArea.disabled).toBe(false);

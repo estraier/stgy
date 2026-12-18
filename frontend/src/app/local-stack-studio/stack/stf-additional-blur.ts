@@ -1052,8 +1052,8 @@ export function buildStfPreVolumeClosingRatioInto(
 
 /** Determine the adaptive quantiles and steepness from unit-interval samples. */
 export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, subjectArea: number): StfSigmoidPlan {
-  // Preserve the original sigmoid arithmetic exactly: its percentile follows
-  // the blurred-area fraction, which is complementary to Subject area.
+  // The threshold percentile follows the blurred-area fraction,
+  // which is complementary to Subject area.
   const blurRatio = 1 - subjectArea;
   const safeBokeh = Math.max(0.1, Math.min(0.9, Number.isFinite(blurRatio) ? blurRatio : 0.5));
   const sharpFraction = 1 - safeBokeh;
@@ -1086,14 +1086,15 @@ export function buildStfSigmoidPlan(unitSamples: ArrayLike<number>, subjectArea:
 
   const lowerDistance = Math.max(0, threshold - lowerValue);
   const upperDistance = Math.max(0, upperValue - threshold);
-  const logit08 = Math.log(4);
+  // Reference output odds are 1:6 and 6:1 (approximately 14% and 86%).
+  const referenceLogit = Math.log(6);
   let strength = 1;
   if (lowerDistance > 1e-12 && upperDistance > 1e-12) {
-    strength = (2 * logit08 * robustScale) / (lowerDistance + upperDistance);
+    strength = (2 * referenceLogit * robustScale) / (lowerDistance + upperDistance);
   } else if (lowerDistance > 1e-12) {
-    strength = (logit08 * robustScale) / lowerDistance;
+    strength = (referenceLogit * robustScale) / lowerDistance;
   } else if (upperDistance > 1e-12) {
-    strength = (logit08 * robustScale) / upperDistance;
+    strength = (referenceLogit * robustScale) / upperDistance;
   }
   strength = Math.max(1, Math.min(10, Number.isFinite(strength) ? strength : 1));
   return { sharpFraction, thresholdPercentile, lowerPercentile, upperPercentile,

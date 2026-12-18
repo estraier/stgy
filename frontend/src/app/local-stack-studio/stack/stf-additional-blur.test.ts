@@ -540,15 +540,29 @@ describe("STF production sharpness and protection gate", () => {
       }
     }
   });
+  test("adaptive sigmoid uses log(6) for both-sided and one-sided reference intervals", () => {
+    const both = buildStfSigmoidPlan([0, 0.1, 0.1, 0.1, 0.2, 0.5, 0.8, 0.9, 0.9, 0.9, 1], 0.5);
+    expect(both.lowerValue).toBeLessThan(both.threshold);
+    expect(both.upperValue).toBeGreaterThan(both.threshold);
+    expect(both.strength).toBeCloseTo(2 * Math.log(6) * both.robustScale / (both.upperValue - both.lowerValue), 10);
+    const lowerTied = buildStfSigmoidPlan([0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.9, 0.9, 0.9, 0.9, 1], 0.5);
+    expect(lowerTied.lowerValue).toBe(lowerTied.threshold);
+    expect(lowerTied.strength).toBeCloseTo(Math.log(6) * lowerTied.robustScale / (lowerTied.upperValue - lowerTied.threshold), 10);
+    const upperTied = buildStfSigmoidPlan([0, 0.1, 0.1, 0.1, 0.1, 0.9, 0.9, 0.9, 0.9, 0.9, 1], 0.5);
+    expect(upperTied.upperValue).toBe(upperTied.threshold);
+    expect(upperTied.strength).toBeCloseTo(Math.log(6) * upperTied.robustScale / (upperTied.threshold - upperTied.lowerValue), 10);
+    expect(buildStfSigmoidPlan([0.5, 0.5, 0.5], 0.5).strength).toBe(1);
+    expect(buildStfSigmoidPlan(Array.from({ length: 101 }, (_, i) => i / 100), 0.5).strength).toBe(10);
+  });
   test("sigmoid keeps both endpoints fixed; threshold percentile complements subject area", () => {
     const values = Float32Array.from(Array.from({ length: 101 }, (_, i) => i / 100));
     const plan = buildStfSigmoidPlan(values, 0.3);
     expect(plan.thresholdPercentile).toBeCloseTo(0.7);
     expect(plan.threshold).toBeCloseTo(0.7);
-    applyStfSigmoidGateInPlace(values, 101, 1, 0.3, 75);
+    applyStfSigmoidGateInPlace(values, 101, 1, 0.3, 70);
     expect(values[0]).toBe(0);
     expect(values[100]).toBe(1);
-    expectUnitMonotoneGate(values, "Sigmoid 75% endpoints");
+    expectUnitMonotoneGate(values, "Sigmoid 70% endpoints");
   });
   test("Scaled Log moves sampled P50 toward brightness 0.5 independently of Subject area, with linear weighting", () => {
     const size = 1001;
@@ -579,7 +593,7 @@ describe("STF production sharpness and protection gate", () => {
       const median = buildStfSigmoidPlan(input, 0.5).threshold;
       for (const subjectArea of [0.3, 0.5, 0.7]) {
         const originalThreshold = buildStfSigmoidPlan(input, subjectArea).threshold;
-        for (const strengthPercent of [25, 50, 75, 100, 150, 200, 250, 300]) {
+        for (const strengthPercent of [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 150, 200, 250, 300]) {
           const gate = Float32Array.from(input);
           const result = applyStfSigmoidGateInPlace(gate, size, 1, subjectArea, strengthPercent);
           const p = Math.min(1, strengthPercent / 100);
@@ -604,7 +618,7 @@ describe("STF production sharpness and protection gate", () => {
       i === 0 ? 0 : i === size - 1 ? 1 : 0.01 + 0.21 * (i / (size - 1)) ** 3));
     const inputMedian = buildStfSigmoidPlan(source, 0.5).threshold;
     expect(inputMedian).toBeLessThan(0.1);
-    for (const strengthPercent of [25, 50, 75, 100, 150, 200, 250, 300]) {
+    for (const strengthPercent of [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 150, 200, 250, 300]) {
       // For Subject area 50%, the returned transformed sigmoid threshold is
       // the pre-sigmoid P50 itself, even though the output gate has passed
       // through both stages.
