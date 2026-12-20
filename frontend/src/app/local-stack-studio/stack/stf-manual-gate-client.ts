@@ -5,7 +5,7 @@ function runManualGateWorker(message: object, transfer: Transferable[] = []): Pr
   // Each operation owns its Worker. Avoid a persistent full-resolution mask or
   // stale session strokes being retained after Process finishes or fails.
   const url = new URL("/generated/local-stack-studio/stf-manual-gate.worker.js", window.location.origin);
-  url.searchParams.set("revision", "stf-manual-gamma-additive-v3-20261216");
+  url.searchParams.set("revision", "stf-manual-gamma-symmetric-v4-20261220");
   const worker = new Worker(url);
   return new Promise((resolve, reject) => {
     let settled = false;

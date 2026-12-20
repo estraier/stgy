@@ -128,14 +128,13 @@ describe("STF Manual gate", () => {
     const manual = new Float32Array([1, 0.5, 0, 1, 0, 0, 1]);
     for (const strength of [1, 2, 3] as const) {
       const offset = [0.02, 0.05, 0.10][strength - 1];
-      const redExponent = strength === 3 ? 1 / 6 : 1 / 2 ** strength;
-      const blueExponent = strength === 3 ? 6 : 2 ** strength;
+      const exponent = strength === 3 ? 1 / 6 : 1 / 2 ** strength;
       const ratio = new Float32Array([0.25, 0.25, 0.25, 0, 1, 0, 1]);
       applyStfManualGammaInPlace(ratio, manual, strength);
       expect(ratio).toEqual(Float32Array.from([
-        0.25 ** redExponent + offset,
+        0.25 ** exponent + offset,
         0.25, // An unpainted pixel must be bit-identical.
-        0.25 ** blueExponent - offset,
+        1 - 0.75 ** exponent - offset,
         offset, // A red brush can raise even a previously zero confidence.
         1 - offset, // A blue brush can lower even a fully protected pixel.
         0, // Blue must not underflow below zero.
@@ -152,12 +151,28 @@ describe("STF Manual gate", () => {
       applyStfManualGammaInPlace(actual, masks, strength);
       const expected = Float32Array.from(raw, (value, i) => {
         const m = masks[i];
-        const exponent = strength === 3 ? 6 ** (1 - 2 * m) : 2 ** (strength * (1 - 2 * m));
+        const coverage = m < 0.5 ? 1 - 2*m : 2*m - 1;
+        const exponent = 1 / ((2 * strength) ** coverage);
+        const shaped = m < 0.5 ? 1 - (1 - value) ** exponent : value ** exponent;
         const offset = [0.02, 0.05, 0.10][strength - 1] * (2 * m - 1);
-        return Math.max(0, Math.min(1, value ** exponent + offset));
+        return Math.max(0, Math.min(1, shaped + offset));
       });
       expect(actual).toEqual(expected);
       expect(actual[4]).toBe(raw[4]);
+    }
+  });
+
+  test("blue mirrors red at high confidence through the feathered edge", () => {
+    for (const strength of [1, 2, 3] as const) {
+      for (const m of [0, 0.125, 0.25, 0.375, 0.5]) {
+        const blue = new Float32Array([0, 0.5, 0.9, 0.99, 0.999, 1]);
+        const red = blue.map(v => 1 - v);
+        applyStfManualGammaInPlace(blue, new Float32Array(blue.length).fill(m), strength);
+        applyStfManualGammaInPlace(red, new Float32Array(red.length).fill(1 - m), strength);
+        for (let i = 0; i < blue.length; i++) {
+          expect(Math.abs(blue[i] + red[i] - 1)).toBeLessThanOrEqual(1e-7);
+        }
+      }
     }
   });
 

@@ -348,11 +348,13 @@ export function stfManualGateMask8ToFloat32(mask: StfManualGateMask8): Float32Ar
 
 /** Manual gate (M=red 1, neutral .5, blue 0): gamma shaping plus an
  * additive, mask-weighted offset. Weak/Medium/Strong (strength 1/2/3) use
- * exponents 1/2..2, 1/4..4, 1/6..6; painted centers receive +/-0.02/0.05/0.10.
+ * roots 1/2, 1/4, 1/6 on confidence (red) or its complement (blue).
+ * Painted centers receive +/-0.02/0.05/0.10 after the power transform.
  * Feathered mask values interpolate both adjustments; M=.5 is the identity. */
 export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Array | StfManualGateMask8, strength: 1 | 2 | 3 = 1): void {
   if (strength !== 1 && strength !== 2 && strength !== 3) throw new Error("STF Manual gamma strength is invalid.");
   if (ratio.length !== mask.length) throw new Error("STF Manual gamma geometry is invalid.");
+  const base = strength === 1 ? 2 : strength === 2 ? 4 : 6;
   const offsetMagnitude = strength === 1 ? 0.02 : strength === 2 ? 0.05 : 0.10;
   for (let index = 0; index < ratio.length; index++) {
     const s = ratio[index], m = mask instanceof Uint8Array ? decodeStfManualGate8(mask[index]) : mask[index];
@@ -362,11 +364,13 @@ export function applyStfManualGammaInPlace(ratio: Float32Array, mask: Float32Arr
     // Neutral pixels must remain bit-exact, including when the input is 0 or 1.
     // Skip expensive powers for untouched parts of a sparse manual mask.
     if (m === 0.5) continue;
-    const exponent = strength === 3 ? 6 ** (1 - 2 * m) : 2 ** (strength * (1 - 2 * m));
+    const amount = 2 * m - 1;
+    const exponent = base ** -Math.abs(amount);
+    const shaped = amount > 0 ? s ** exponent : 1 - (1 - s) ** exponent;
     // Fade +/- offset continuously across the same feathered mask as gamma.
     // A fully red/blue center gets +/-0.02, +/-0.05, or +/-0.10.
-    const offset = offsetMagnitude * (2 * m - 1);
-    ratio[index] = Math.fround(Math.max(0, Math.min(1, s ** exponent + offset)));
+    const offset = offsetMagnitude * amount;
+    ratio[index] = Math.fround(Math.max(0, Math.min(1, shaped + offset)));
   }
 }
 
