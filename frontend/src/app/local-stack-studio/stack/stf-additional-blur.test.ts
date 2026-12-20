@@ -110,7 +110,7 @@ function referenceRawLog(fine: Float32Array, coarse: Float32Array, samples: numb
   const ds = referenceP80Dilate(fine, width, height);
   const dt = referenceP80Dilate(referenceSecondSobel(fine, width, height), width, height);
   return Float32Array.from(ds, (v, i) => {
-    const weighted = Math.fround(v * Math.sqrt(dt[i]));
+    const weighted = Math.fround(v ** 1.3 * Math.sqrt(dt[i]));
     return weighted > 0 ? Math.log(weighted) - Math.log(coarse[i] + epsilon) : NaN;
   });
 }
@@ -391,7 +391,7 @@ describe("STF production sharpness and protection gate", () => {
     expect(deriveStfMedianSharpnessC([1, 4, 2, 3])).toBeCloseTo(2.5);
     expect(STF_SHARPNESS_RATIO_P50_DIVISOR).toBe(64);
     expect(deriveStfRatioEpsilon(2.5)).toBeCloseTo(2.5 / 64);
-    expect(STF_RAW_RATIO_ALGORITHM_VERSION).toBe("raw-ratio-second-sobel-separate-p80-v1");
+    expect(STF_RAW_RATIO_ALGORITHM_VERSION).toBe("raw-ratio-fine-pow13-second-sobel-separate-p80-v2");
     const width = 9, height = 6;
     const fine = Float32Array.from({ length: width * height }, (_, i) => i % 7 ? i * 13 % 17 : 0);
     const coarse = Float32Array.from(fine, (_, i) => i * 9 % 11);
@@ -400,7 +400,7 @@ describe("STF production sharpness and protection gate", () => {
     expectFloat32ValuesEqual(result, referenceRawLog(fine, coarse, samples, width, height));
     const sobel = referenceSecondSobel(fine, width, height);
     const ds = referenceP80Dilate(fine, width, height), dt = referenceP80Dilate(sobel, width, height);
-    const mul = (a: Float32Array, b: Float32Array) => Float32Array.from(a, (v, i) => v * Math.sqrt(b[i]));
+    const mul = (a: Float32Array, b: Float32Array) => Float32Array.from(a, (v, i) => v ** 1.3 * Math.sqrt(b[i]));
     const log = (m: Float32Array) => Float32Array.from(m, (v, i) =>
       v > 0 ? Math.log(v) - Math.log(coarse[i] + epsilon) : NaN);
     for (const wrong of [mul(ds, sobel), mul(fine, dt), mul(fine, sobel),

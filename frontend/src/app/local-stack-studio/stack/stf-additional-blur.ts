@@ -18,7 +18,7 @@ export const STF_COARSE_BRIGHTNESS_P50_DIVISOR = 128;
 export const STF_COARSE_BRIGHTNESS_GAMMA = 1;
 export const STF_RELATIVE_BRIGHTNESS_P50_DIVISOR = 64;
 export const STF_SHARPNESS_RATIO_P50_DIVISOR = 64;
-export const STF_RAW_RATIO_ALGORITHM_VERSION = "raw-ratio-second-sobel-separate-p80-v1";
+export const STF_RAW_RATIO_ALGORITHM_VERSION = "raw-ratio-fine-pow13-second-sobel-separate-p80-v2";
 export const STF_SHARPNESS_F_BIAS_PER_STOP = 0.5;
 export const STF_SHARPNESS_DILATED_PERCENTILE = 0.8;
 const SHARPNESS_RGB_WEIGHTS = [0.3, 0.4, 0.3] as const;
@@ -990,12 +990,12 @@ export function buildStfSecondSobelInto(
 /** Preserve the experimental Float32 product (including underflow to zero)
  * without writing and rereading an entire intermediate numerator plane. */
 function stfSobelWeightedLogSample(fine: number, sobel: number, coarse: number, epsilon: number): number {
-  const weighted = Math.fround(fine * Math.sqrt(sobel));
+  const weighted = Math.fround(fine ** 1.3 * Math.sqrt(sobel));
   if (!Number.isFinite(weighted)) throw new Error("STF Sobel-weighted raw ratio overflow.");
   return weighted > 0 ? Math.log(weighted) - Math.log(Math.max(epsilon, coarse + epsilon)) : Number.NaN;
 }
 
-/** Adopted raw ratio: D(S) * sqrt(D(Sobel(S))) / (C + epsilon).
+/** Adopted raw ratio: D(S)^1.3 * sqrt(D(Sobel(S))) / (C + epsilon).
  * Compute T from the unmodified aggregate S. Fine and coarse are consumed;
  * the caller may supply a dead independent plane for T. Return the natural
  * log ratio in coarse so composite callers do not normalize prematurely. */

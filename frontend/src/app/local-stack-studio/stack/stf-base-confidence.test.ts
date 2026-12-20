@@ -3,7 +3,7 @@ import {
   buildStfBaseConfidenceFromEvidence,
 } from "./stf-base-confidence";
 import {
-  buildStfPreVolumeClosingLogRatioInto, STF_RAW_RATIO_ALGORITHM_VERSION,
+  buildStfPreVolumeClosingLogRatioInto, buildStfPreVolumeClosingRatioInto, STF_RAW_RATIO_ALGORITHM_VERSION,
   buildStfSecondSobelInto, dilateStfSharpnessAbovePercentile, resolveStfDilatedFineRadius,
   deriveStfFiniteMedian,
   normalizeStfLogRatioBufferInPlace,
@@ -145,4 +145,30 @@ test("Gaussian feeds both the quotient epsilon and compact volume grid after low
     "stf-base-confidence-raw-coc-p3p97-v7", STF_RAW_RATIO_ALGORITHM_VERSION, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
     "real:coc-gaussian-auto1p5-v1:21",
   ]));
+});
+
+test("Production raw ratio powers only dilated fine, preserving W-sobel and the linear CoC quotient", () => {
+  const e = makeEvidence();
+  e.coarseSamples = [0.5];
+  const { fine, coarse, width, height, coarseSamples } = e;
+  const t = new Float32Array(fine.length);
+  buildStfSecondSobelInto(fine, t, width, height);
+  const s = fine.slice();
+  for (const m of [s, t]) {
+    dilateStfSharpnessAbovePercentile(m, width, height, 0.8, resolveStfDilatedFineRadius(width, height), m);
+  }
+  const logs = s.map((v, i) =>
+    Math.log(Math.fround(v ** 1.3 * Math.sqrt(t[i]))) - Math.log(coarse[i] + 0.5 / 64));
+  const raw = buildStfPreVolumeClosingRatioInto(fine.slice(), coarse.slice(), coarseSamples, width, height);
+  const expected = logs.slice();
+  normalizeStfLogRatioBufferInPlace(expected);
+  expect(raw).toEqual(expected);
+  const corrected = e.coc.slice();
+  applyStfCoCLowTexturePenaltyInPlace(corrected, e.maxFBaseline.slice());
+  applyStfNonnegativeAutoGaussianInPlace(corrected, width, height, 21);
+  const epsilon = Math.max(1e-12, deriveStfFiniteMedian(corrected) / 32);
+  const quotient = logs.map((v, i) => Number.isNaN(v) ? 0 : Math.exp(v) / (corrected[i] + epsilon));
+  normalizeStfLogRatioBufferInPlace(quotient);
+  expect(buildStfBaseConfidenceFromEvidence(e).confidence).toEqual(quotient);
+  expect(e.maxFBaseline).toEqual(t);
 });

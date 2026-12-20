@@ -57,7 +57,7 @@ function expHarness() {
     terminate: () => { events.push("terminate"); },
   };
   const algorithm = {
-    STF_RAW_RATIO_ALGORITHM_VERSION: "raw-ratio-second-sobel-separate-p80-v1",
+    STF_RAW_RATIO_ALGORITHM_VERSION: "raw-ratio-fine-pow13-second-sobel-separate-p80-v2",
     buildStfRealGateCacheKey: () => "same-evidence",
     buildStfSampleGrid: () => ({ stride: 1, offsetX: 0, offsetY: 0 }),
     appendStfPerImageChannelSamplesFromPacked: () => { events.push("append-brightness"); },
@@ -133,7 +133,7 @@ test("EXP raw ratio analyzes once without CoC, ignores old raw cache and normali
     "analyze-sharpness-only", "terminate", "raw-ratio",
   ]);
   expect(harness.disk.has("same-evidence:exp-raw-ratio-preclose-v4")).toBe(true);
-  expect(harness.disk.get("same-evidence:exp-raw-ratio-second-sobel-separate-p80-v1")).toEqual(harness.expectedRaw);
+  expect(harness.disk.get("same-evidence:exp-raw-ratio-fine-pow13-second-sobel-separate-p80-v2")).toEqual(harness.expectedRaw);
   harness.events.length = 0;
   expect(await harness.run()).toEqual(output);
   harness.context.stfGateCache = null;
