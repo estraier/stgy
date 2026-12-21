@@ -12,7 +12,6 @@ import {
   STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
 } from "./stf-coc-rms";
 import type { StfCoCGaussianBackend } from "./stf-coc-rms";
-import { StfCocVolumeAccumulator } from "./stf-coc-volume-contribution";
 
 /** Only aligned real-frame analysis determines base confidence. */
 export function buildStfBaseConfidenceCacheKey(realAnalysisKey: string): string {
@@ -43,7 +42,6 @@ export type StfBaseConfidenceEvidence = {
 
 export type StfBaseConfidenceResult = {
   confidence: Float32Array;
-  cocVolumeWeights: Float32Array;
 };
 
 /** Finish independent CoC correction before raw ratio. Once the max-F
@@ -68,11 +66,6 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   const gaussianStartedAt = evidence.onTiming ? performance.now() : 0;
   const backend = applyStfCoCGaussianInPlace(coc, width, height, maxFBaseline, evidence.cocGaussianBackend);
   evidence.onTiming?.(`CoC Gaussian 21 [${backend}]`, performance.now() - gaussianStartedAt);
-  const volumeStartedAt = evidence.onTiming ? performance.now() : 0;
-  const volume = new StfCocVolumeAccumulator(width, height);
-  volume.addStripe(0, coc);
-  const cocVolumeWeights = volume.finish();
-  evidence.onTiming?.("corrected CoC volume weights [fresh]", performance.now() - volumeStartedAt);
 
   const medianStartedAt = evidence.onTiming ? performance.now() : 0;
   const cocEpsilon = Math.max(1e-12, deriveStfFiniteMedian(coc, maxFBaseline) / 32);
@@ -92,5 +85,5 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   // The raw logarithm has been consumed by quotient generation. Its coarse
   // buffer can serve as the P3/P97 selection workspace (no 68-MiB copy).
   normalizeStfLogRatioBufferInPlace(confidence, evidence.onTiming, rawLogRatio);
-  return { confidence, cocVolumeWeights };
+  return { confidence };
 }

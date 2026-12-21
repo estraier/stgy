@@ -58,10 +58,15 @@ function harness(width: number, height: number, volumePerMP = 160) {
       timings.backend = "JS";
     },
     resolveStfVolumeWorkingDimensions: () => ({ workingWidth: width, workingHeight: height }),
+    reduceGapGrid: (src: Float32Array) => src.slice(),
+    supportFromGrid: (grid: Float32Array) => {
+      events.push("support");
+      return grid.slice();
+    },
     interpolateStfVolumeUnitRatioInPlace: (values: Float32Array, w: number, h: number,
-      _unused: unknown, threshold: number, captureDelta: boolean, cocWeights: Float32Array) => {
+      _unused: unknown, threshold: number, captureDelta: boolean, support: Float32Array) => {
       expect([w, h, threshold]).toEqual([width, height, volumePerMP]);
-      expect(cocWeights).toHaveLength(width * height);
+      expect(support).toHaveLength(w * h);
       events.push("volume-close");
       for (let i = 0; i < values.length; i++) values[i] = Math.fround(values[i] + 0.025);
       return { workingWidth: width, workingHeight: height, volumeThreshold: volumePerMP,
@@ -106,21 +111,19 @@ test("Worker runs Gaussian + 75% USM exactly once before fresh Closing or cached
   const expected = raw.slice();
   applyStfGateGaussianUnsharpInPlace(expected, width, height, "strong");
   for (let i = 0; i < expected.length; i++) expected[i] = Math.fround(expected[i] + 0.025);
-  const h = harness(width, height);
+  const h = harness(width, height, 160);
   const close = await h.run("volume-close", { unitRatioBuffer: raw.slice().buffer,
-    captureDelta: true, volumePerMP: 160, gaussianStrength: "strong",
-    cocWeightsBuffer: new Float32Array(width * height).buffer });
-  expect(h.events).toEqual(["gaussian-strong", "volume-close"]);
+    captureDelta: true, volumePerMP: 160, gaussianStrength: "strong" });
+  expect(h.events).toEqual(["support", "gaussian-strong", "volume-close"]);
   expect(Array.from(new Float32Array(close.unitRatioBuffer))).toEqual(Array.from(expected));
   expect(close.protocolVersion).toBe(STF_ADDITIONAL_BLUR_PROTOCOL_VERSION);
   const closingMetrics = (close as typeof close & { timings?: { gaussianMs: number; unsharpMs: number;
-    closingMs: number; workerMs: number; gateBytes: number; cocWeightsBytes: number; deltaBytes: number } }).timings!;
+    closingMs: number; workerMs: number; gateBytes: number; deltaBytes: number } }).timings!;
   expect(closingMetrics.gaussianMs).toBeGreaterThanOrEqual(0);
   expect(closingMetrics.unsharpMs).toBeGreaterThanOrEqual(0);
   expect(closingMetrics.closingMs).toBeGreaterThanOrEqual(0);
   expect(closingMetrics.workerMs).toBeGreaterThanOrEqual(closingMetrics.gaussianMs);
   expect(closingMetrics.gateBytes).toBe(width * height * 4);
-  expect(closingMetrics.cocWeightsBytes).toBe(width * height * 4);
   expect(closingMetrics.deltaBytes).toBe(width * height * 4);
   // The Worker branch is executed in a separate vm context. An ArrayBuffer
   // crossing realms need not pass `instanceof ArrayBuffer` in Jest. Verify
@@ -146,17 +149,15 @@ test("Worker accepts all new Gap guard thresholds and rejects legacy thresholds"
     const worker = harness(width, height, volumePerMP);
     const result = await worker.run("volume-close", {
       unitRatioBuffer: new Float32Array(width * height).buffer,
-      cocWeightsBuffer: new Float32Array(width * height).buffer,
       volumePerMP, captureDelta: false,
     });
     expect(result.type).toBe("volume-close-result");
-    expect(worker.events).toEqual(["volume-close"]);
+    expect(worker.events).toEqual(["support", "volume-close"]);
   }
   for (const volumePerMP of [0, 128, 256, 512]) {
     const worker = harness(width, height);
     await expect(worker.run("volume-close", {
       unitRatioBuffer: new Float32Array(width * height).buffer,
-      cocWeightsBuffer: new Float32Array(width * height).buffer,
       volumePerMP, captureDelta: false,
     })).rejects.toThrow("STF Volume Closing Gap guard threshold is invalid.");
     expect(worker.events).toEqual([]);
@@ -174,8 +175,8 @@ test("Gap guard Off uses a Gaussian-only Worker request; disabled Gaussian is a 
   expect(Array.from(new Float32Array(smooth.unitRatioBuffer))).toEqual(Array.from(expected));
   worker.events.length = 0;
   const old = await worker.run("volume-close", { gaussianStrength: "off", unitRatioBuffer: values.slice().buffer,
-    captureDelta: false, volumePerMP: 160, cocWeightsBuffer: new Float32Array(w*h).buffer });
-  expect(worker.events).toEqual(["volume-close"]);
+    captureDelta: false, volumePerMP: 160 });
+  expect(worker.events).toEqual(["support", "volume-close"]);
   const unchanged = values.map((v) => Math.fround(v + 0.025));
   expect(Array.from(new Float32Array(old.unitRatioBuffer))).toEqual(Array.from(unchanged));
 });

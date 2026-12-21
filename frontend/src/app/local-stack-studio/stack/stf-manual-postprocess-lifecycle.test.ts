@@ -219,6 +219,9 @@ test("all retained EXP modes hide Subject area and production Tune", () => {
     expect(context.stfPostprocessTuningRow.classList.values.has("hidden")).toBe(true);
     expect(context.stfPostprocessGaussianOption.classList.values.has("hidden")).toBe(true);
   }
+  stfPostprocessMode.value = "exp-gap-support";
+  update();
+  expect(context.stfPostprocessTuningRow.classList.values.has("hidden")).toBe(true);
   stfPostprocessMode.value = "exp-raw-coc2";
   update();
   expect(stfPostprocessPrimaryOptions.classList.values.has("hidden")).toBe(true);

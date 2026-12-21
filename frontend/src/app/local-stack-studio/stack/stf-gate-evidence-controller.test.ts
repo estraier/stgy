@@ -6,10 +6,8 @@ import * as ts from "typescript";
 import * as algorithm from "./stf-additional-blur";
 import * as coc from "./stf-coc-rms";
 import * as base from "./stf-base-confidence";
-import * as volume from "./stf-coc-volume-contribution";
 import { StfGateGaussianWasm } from "./stf-gate-gaussian-wasm";
 import { applyStfNonnegativeAutoGaussianInPlace } from "./stf-gate-gaussian";
-import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
 
 const controllerFile = ts.createSourceFile("controller.ts",
   readFileSync(join(__dirname, "controller.ts"), "utf8"),
@@ -27,7 +25,7 @@ function controllerFunction(name: string): string {
   }).outputText;
 }
 
-test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production and volume fallback share cache-correct CoC", async (backendName) => {
+test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP and production share cache-correct CoC", async (backendName) => {
   const events: string[] = [], disk = new Map<string, Float32Array>();
   const jobs = [{ index: 0, y: 0, height: 2 }, { index: 1, y: 2, height: 2 }];
   const width = 5, height = 4, count = width * height;
@@ -45,9 +43,6 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production 
   const expected = new Float32Array(count);
   coc.buildStfRawOverCoC2Into(log,corrected,Math.max(1e-12,algorithm.deriveStfFiniteMedian(corrected)/32),expected);
   algorithm.normalizeStfLogRatioBufferInPlace(expected);
-  const expectedVolume = new volume.StfCocVolumeAccumulator(width,height);
-  expectedVolume.addStripe(0,corrected);
-  const expectedWeights = expectedVolume.finish();
   const expectedPreview = corrected.slice();
   algorithm.normalizeStfLogRatioBufferInPlace(expectedPreview);
   let weights = Float32Array.of(0.4, 0.6), alignmentKey = "aligned-A";
@@ -100,11 +95,9 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production 
         expect(poolActive).toBe(false); // all analysis resources released first
         return base.buildStfBaseConfidenceFromEvidence(e);
       } },
-    "./stf-coc-volume-contribution": volume,
-    "./stf-volume-closing": { resolveStfVolumeWorkingDimensions },
   };
   const context = vm.createContext({
-    stfGateCache: null, stfCocVolumeCache: null, stfCocVolumePending: null,
+    stfGateCache: null,
     resetStfGateCache: () => { context.stfGateCache = null; },
     retainStfAnalysisMap: (cache: {analysisMap: Float32Array | null}, value: Float32Array) => {
       cache.analysisMap = value; return true;
@@ -124,8 +117,7 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production 
     },
     width,height,
   });
-  for (const name of ["collectStfCoCLowTextureBaseline", "stfCocVolumeIdentity", "retainStfCocVolumeWeights",
-    "getOrBuildStfCocVolumeWeights", "getOrBuildStfBaseConfidence", "renderStfRawOverCoC2Diagnostic",
+  for (const name of ["collectStfCoCLowTextureBaseline", "getOrBuildStfBaseConfidence", "renderStfRawOverCoC2Diagnostic",
     "renderStfCoCRmsDiagnostic"]) vm.runInContext(controllerFunction(name),context);
   const run = (subject = 0.3, preview = false) => {
     context.mergePlan = { weights, gains:Float32Array.of(1,1), scaledLogs:Float32Array.of(0,0),
@@ -138,9 +130,10 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production 
     disk.set(JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v6",
       coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, alignmentKey + suffix]), new Float32Array(count));
   }
+  const oldSize = disk.size;
   const a = await run();
+  expect(disk.size).toBe(oldSize + 1); // Only base confidence is persisted.
   expect(a).toEqual(expected);
-  expect(context.stfCocVolumeCache.weights).toEqual(expectedWeights);
   expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
   expect(await run(0.4)).toBe(a);
   weights = Float32Array.of(0.2,0.8);
@@ -149,21 +142,16 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP, production 
   context.stfGateCache = null;
   expect(await run()).toEqual(a); // IDB only
   expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
-  // Simulate eviction of the compact CoC map only; fallback must be identical.
-  context.stfCocVolumeCache = null;
-  disk.delete(coc.buildStfCoCGaussianCacheKey(`${alignmentKey}:${volume.STF_COC_VOLUME_ALGORITHM_VERSION}`));
-  expect(await vm.runInContext(
-    "getOrBuildStfCocVolumeWeights('session',123,'aligned-A',{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height)",context)).toEqual(expectedWeights);
   const preview = await vm.runInContext(
     "renderStfCoCRmsDiagnostic('session',123,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height,'srgb',null)",context);
   expect(preview).toEqual(expectedPreview);
-  expect(events).toEqual(["dense-max-F","full-Sobel-CoC","dense-max-F","CoC-only","dense-max-F","CoC-only"]);
+  expect(events).toEqual(["dense-max-F","full-Sobel-CoC","dense-max-F","CoC-only"]);
   alignmentKey = "aligned-B";
   expect(await run()).toEqual(expected);
   expect(events.slice(-2)).toEqual(["dense-max-F","full-Sobel-CoC"]);
-  expect(terminations).toBe(4);
+  expect(terminations).toBe(3);
   expect(poolActive).toBe(false);
-  expect(preparations).toBe(4); // no prepare on RAM/IDB hits
-  expect(wasmRuns).toBe(backendName === "WASM" ? 4 : 0);
+  expect(preparations).toBe(3); // no prepare on RAM/IDB hits
+  expect(wasmRuns).toBe(backendName === "WASM" ? 3 : 0);
   expect(disk.has(base.buildStfBaseConfidenceCacheKey("aligned-A"))).toBe(true);
 });

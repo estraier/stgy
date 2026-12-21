@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
+import * as gapDensity from "./stf-gap-density";
+import * as closing from "./stf-volume-closing";
 import { StfGraphCutMaskCache } from "./stf-graph-cut-mask-cache";
 import { stfGapGuardVolumePerMP } from "./stf-postprocess-mode";
 import { buildStfBaseConfidenceCacheKey } from "./stf-base-confidence";
@@ -38,7 +40,6 @@ function createHarness(options: {
   actualRestore?: boolean;
 } = {}) {
   const baseConfidence = Float32Array.of(0.12, 0.34, 0.56, 0.78);
-  const cocVolumeWeights = Float32Array.of(0.2, 0.4, 0.6, 0.8);
   const events: string[] = [];
   const deltaLookups: string[] = [];
   let adoptedKey = buildStfBaseConfidenceCacheKey("real-analysis-key");
@@ -48,7 +49,7 @@ function createHarness(options: {
     blurEnabled: !(options.restoreGateOnly || options.actualRestore),
     restoreGateOnly: !!options.restoreGateOnly,
     restoreEnabled: !!options.actualRestore,
-    experimentMode: null,
+    experimentMode: null as "gap" | null,
     manualGateProcessMode: options.manualMode ?? "off",
     gapGuard: options.gapGuard ?? "medium",
     gaussian: options.gaussian ?? "medium",
@@ -75,9 +76,8 @@ function createHarness(options: {
       return values;
     },
     volumeClose: async (values: Float32Array, width: number, height: number, includeDelta: boolean,
-      weights: Float32Array, volumePerMP: number, strength: string) => {
+      volumePerMP: number, strength: string) => {
       expect(strength).toBe(inputPlan.gaussian); // Worker fuses Gaussian before Closing.
-      expect(weights).toBe(cocVolumeWeights);
       expect(volumePerMP).toBe(inputPlan.gapGuard === "weak" ? 80 : inputPlan.gapGuard === "strong" ? 320 : 160);
       events.push(includeDelta ? "volume-close-unedited" : "volume-close-manual");
       expect([width, height]).toEqual([2, 2]);
@@ -158,13 +158,6 @@ function createHarness(options: {
       events.push("shared-base-confidence");
       return baseConfidence;
     },
-    getOrBuildStfCocVolumeWeights: async (sessionId: string, sessionCreatedAt: number,
-      normalKey: string, _alignmentPlan: unknown, _matrices: unknown,
-      _inputInfos: unknown, _mergePlan: unknown, width: number, height: number) => {
-      expect([sessionId, sessionCreatedAt, normalKey, width, height]).toEqual(
-        ["session", 123, "real-analysis-key", 2, 2]);
-      return cocVolumeWeights;
-    },
     buildLinearMergeStripeJobs: () => jobs,
     setProgress: () => {},
     STF_ADDITIONAL_BLUR_WORKER_REVISION: "test-version",
@@ -220,6 +213,8 @@ function createHarness(options: {
     Uint8Array,
     Set,
     require: (path: string) => {
+      if (path === "./stf-gap-density") return gapDensity;
+      if (path === "./stf-volume-closing") return closing;
       if (path === "./stf-additional-blur") return algorithm;
       if (path === "./stf-additional-blur-pool") return {
         StfAdditionalBlurWorkerPool: { create: async () => worker },
@@ -289,7 +284,7 @@ test("Gap guard changes Volume Closing threshold without rebuilding base or reus
   expect(count("graph-cut")).toBe(3);
   harness.inputPlan.gapGuard = "off";
   await harness.run();
-  expect(count("volume-close-unedited")).toBe(3); // Off skips CoC and Volume Closing
+  expect(count("volume-close-unedited")).toBe(3); // Off skips Volume Closing
   expect(count("graph-cut")).toBe(4);
   harness.inputPlan.gapGuard = "medium";
   await harness.run();
@@ -501,6 +496,7 @@ test("adopting the new raw numerator invalidates the old Closing/Graph Cut/shape
   await h.run();
   const oldCache = h.context.stfGateCache;
   const priorDelta = h.deltaLookups[0];
+  expect(priorDelta).toContain(":volume-window50-g4-depth01-v1:");
   expect(oldCache.key).toBe(oldKey);
   for (const field of ["volumeGuardKey", "graphCutMaskKey", "shapedGateKey", "restoreFeatherGateKey"]) {
     expect(oldCache[field]).toBeTruthy();
@@ -518,4 +514,15 @@ test("adopting the new raw numerator invalidates the old Closing/Graph Cut/shape
   for (const event of ["volume-close-unedited", "graph-cut", "restore-feather"]) {
     expect(h.events.filter(v => v === event)).toHaveLength(2);
   }
+});
+
+test("EXP (Gap support) uses untouched base confidence and bypasses all production shaping", async () => {
+  const h = createHarness({ manualMode: "gamma", graphCut: true, sigmoid: 70 });
+  const original = h.baseConfidence.slice();
+  h.inputPlan.experimentMode = "gap";
+  // Every window covers this entire 2x2 frame, so its support must be neutral.
+  expect(await h.run()).toEqual([0.5, 0.5, 0.5, 0.5]);
+  expect(h.events).toEqual(["shared-base-confidence", "preview"]);
+  expect(h.deltaLookups).toHaveLength(0);
+  expect(h.baseConfidence).toEqual(original);
 });

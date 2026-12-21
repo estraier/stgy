@@ -400,11 +400,28 @@ export function appendPersistentCoarseSamplesFromStripe(
  * Float32 maps. The generic signed/Float64 selector remains the fallback. */
 export const STF_FLOAT32_RADIX_MIN_PIXELS = 1048576;
 
-/** Return the exact interpolated quantiles (one or two), not histogram-bin
+/** Return the exact interpolated quantiles, not histogram-bin
  * approximations. Float32 values >= +0 sort by their unsigned bit patterns.
  * NaNs are ignored; negatives including -0 and infinities trigger the old
  * generic selector, preserving its signed-zero and validation semantics.
- * Each needed pair of adjacent ranks resolves through at most four buckets. */
+ * Each quantile needs at most two high-word buckets. */
+export function gapSupportQuantiles(samples: Float32Array): number[] {
+  const q = [0.03, 0.5, 0.97];
+  const radix = trySelectStfNonnegativeFloat32Quantiles(samples, q);
+  if (radix) return radix.values;
+  const copy = samples.slice();
+  const end = copy.length - 1;
+  let start = 0;
+  return q.map(f => {
+    const pos = f * end, rank = Math.floor(pos);
+    const a = selectStfOrderStatistic(copy, start, end, rank);
+    start = rank;
+    if (rank === pos) return a;
+    const b = selectStfOrderStatistic(copy, rank + 1, end, rank + 1);
+    return a + (b - a) * (pos - rank);
+  });
+}
+
 function trySelectStfNonnegativeFloat32Quantiles(
   source: ArrayLike<number>, quantiles: readonly number[],
 ): { finiteCount: number; values: number[] } | undefined {

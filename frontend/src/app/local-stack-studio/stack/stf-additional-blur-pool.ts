@@ -174,9 +174,9 @@ export class StfAdditionalBlurWorkerPool {
     return this.clients[0].gaussianGate(values, width, height, gaussianStrength, onTiming, gaussianBackend);
   }
   volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
-    cocWeights: Float32Array, volumePerMP = 160, gaussianStrength: StfGateGaussianStrength = "off",
+    volumePerMP = 160, gaussianStrength: StfGateGaussianStrength = "off",
     gaussianBackend: StfGaussianBackendChoice = "auto") {
-    return this.clients[0].volumeClose(values, width, height, captureDelta, cocWeights, volumePerMP, gaussianStrength, gaussianBackend);
+    return this.clients[0].volumeClose(values, width, height, captureDelta, volumePerMP, gaussianStrength, gaussianBackend);
   }
   applyVolumeDelta(values: Float32Array, width: number, height: number, delta: Float32Array,
     gaussianStrength: StfGateGaussianStrength = "off",

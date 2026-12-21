@@ -22,6 +22,7 @@ import {
   interpolateStfVolumeUnitRatioInPlace, applyStfVolumeDeltaInPlace,
   resolveStfVolumeWorkingDimensions,
 } from "../stack/stf-volume-closing";
+import { reduceGapGrid, supportFromGrid } from "../stack/stf-gap-density";
 import { buildStfGraphCutMask } from "../stack/stf-graph-cut";
 import { applyStfGateGaussianUnsharpInPlace, resolveStfGateGaussianScratchLength } from "../stack/stf-gate-gaussian";
 import { StfGateGaussianWasm, loadStfGateGaussianWasmModule, type StfGaussianBackendChoice } from "../stack/stf-gate-gaussian-wasm";
@@ -103,7 +104,7 @@ async function smoothGateSelected(values: Float32Array, width: number, height: n
 }
 function phase5AMetrics(gateBytes: number): StfPhase5AGaussianWorkerTimings {
   return { gaussianMs: 0, unsharpMs: 0, closingMs: 0, deltaApplyMs: 0, workerMs: 0,
-    gateBytes, scratchBytes: gateGaussianScratch?.byteLength ?? 0, cocWeightsBytes: 0, deltaBytes: 0 };
+    gateBytes, scratchBytes: gateGaussianScratch?.byteLength ?? 0, deltaBytes: 0 };
 }
 function phase5AGaussianCallback(metrics: StfPhase5AGaussianWorkerTimings) {
   return (stage: "gaussian" | "unsharp", ms: number) => {
@@ -264,26 +265,26 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       if (width !== reader!.width || height !== reader!.height || message.unitRatioBuffer.byteLength !== width * height * 4) {
         throw new Error("STF Volume Closing Worker geometry is invalid.");
       }
-      const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height);
-      if (message.cocWeightsBuffer.byteLength !== workingWidth * workingHeight * 4) {
-        throw new Error("STF Volume Closing CoC work-grid geometry is invalid.");
-      }
       if (![80, 160, 320].includes(message.volumePerMP)) {
         throw new Error("STF Volume Closing Gap guard threshold is invalid.");
       }
       const phase5AStartedAt = performance.now();
       const values = new Float32Array(message.unitRatioBuffer);
       const timings = phase5AMetrics(values.byteLength);
-      timings.cocWeightsBytes = message.cocWeightsBuffer.byteLength;
+      // Sample the unblurred confidence before the in-place Gaussian.
+      const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height);
+      const reuseGrid = (message.gaussianStrength ?? "off") === "off";
+      const grid = reduceGapGrid(values, width, height, workingWidth, workingHeight);
+      timings.supportReduceMs = performance.now() - phase5AStartedAt;
+      const support = supportFromGrid(grid, workingWidth, workingHeight, reuseGrid, timings);
       // Smooth/USM the original full-resolution Gate BEFORE the 2MP Closing.
       // The returned positive delta is relative to this smoothed input.
       if ((message.gaussianStrength ?? "off") !== "off") {
         await smoothGateSelected(values, width, height, message.gaussianStrength!, message.gaussianBackend, timings);
       }
       const closingStartedAt = performance.now();
-      const cocWeights = new Float32Array(message.cocWeightsBuffer);
       const { delta, ...info } = interpolateStfVolumeUnitRatioInPlace(values, width, height,
-        undefined, message.volumePerMP, Boolean(message.captureDelta), cocWeights);
+        undefined, message.volumePerMP, Boolean(message.captureDelta), support, reuseGrid ? grid : undefined, timings);
       timings.closingMs = performance.now() - closingStartedAt;
       const deltaBuffer = delta?.buffer as ArrayBuffer | undefined;
       timings.deltaBytes = deltaBuffer?.byteLength ?? 0;

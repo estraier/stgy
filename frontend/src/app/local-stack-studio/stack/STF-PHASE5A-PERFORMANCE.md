@@ -1,56 +1,82 @@
-# STF Phase 5A: non-invasive instrumentation
+# STF Gap support and Closing measurements (2026-12-21)
 
-This is **measurement only**. It must not change Gaussian coefficients, result values, Gate dependencies,
-cache keys, numeric ordering, or Worker transfer ownership. The code emits measurements into the existing
-Process Info timing report and `performanceDetails`, with **no console spam**.
+## Inputs and reuse
 
-## How to measure
+Production starts with normalized raw / CoC confidence. Manual Gamma edits this
+map before either branch. Dominant bypasses Closing and Graph Cut. Gap guard
+Off skips support and Closing, leaving Gaussian and Unsharp independently
+selectable. EXP (Gap support) shows support calculated from the unedited base
+without smoothing, Closing, Graph Cut or Sigmoid. It is a diagnostic, not the
+result of filling holes.
 
-Use the same real 7-frame, full-resolution STF input for every condition. Keep Subject area, Gap guard,
-Sigmoid, Manual gate, and other options fixed. Vary only **Gaussian** between Off, Weak (11), Medium (21)
-and Strong (31). Keep Noise C Gaussian 15 fixed. For each condition record the Process Info timings and
-performance details. Distinguish:
+1. Area-reduce pre-Gaussian confidence to the Closing grid (at most 2 MP).
+   Average a square of radius 50 **grid** pixels with a summed-area table.
+   Clip the 101 × 101 window at image bounds and divide by the actual area.
+2. Normalize the window means from P3 to P97 and clamp to [0,1]. Scaled Log
+   maps the median to 0.5. For a collapsed range return neutral 0.5. If the
+   median clips to 0 use 0.5 + x/2, and if it clips to 1 use x/2.
+3. Independently smooth full-resolution confidence with the selected Gaussian
+   and 75% Unsharp. Reduce for Closing. Gaussian Off permits reuse of the
+   original reduced confidence grid, so support must preserve that grid.
+4. Apply a 3 × 3 Closing to the work grid, then build the four-connected
+   component tree. For a basin with mean support s, the conceptual cost is
 
-* **Fresh base/confidence** after a new image/session or a legitimate analysis-cache miss.
-* **Closing fresh** with a missing closing-delta cache (after Worker generation).
-* **Closing delta hit**, which applies an existing saved uplift but runs Gaussian first.
-* **Closing RAM hit**, which deliberately skips the Gaussian/Closing Worker entirely.
-* **Noise C raw [4MP RAM hit]** after a Subject area-only edit vs **raw Noise C [4MP generated]**
-  after a source-weight change or missing raw cache.
+```text
+volume = area * max(0.1, mean_rim_confidence - mean_inside_confidence)
+cost   = max(inherited_cost, volume / 4^(2*s - 1))
+```
 
-Repeat a warmed condition several times and compare medians; the first run includes Worker creation, WASM,
-JIT, IDB, and disk reads. Do not average the above cache states together.
+The mean-depth floor precedes the support adjustment. At s = 0, 0.5 and 1,
+the volume multipliers are 4, 1 and 0.25. Inherited cost prevents a merged
+component from becoming cheaper than its children. Border-connected basins
+cannot be filled as a whole. The implementation short-circuits costs with
+equivalent fill decisions. Strength is full through half the threshold and
+decreases linearly to zero at the threshold. Only the extra uplift after the
+3 × 3 step is applied back to the smoothed map.
 
-## Timing semantics
+Manual Off can reuse the versioned Closing payload. Check both a fresh run
+and a hit. Subject area, Area guard and Sigmoid do not affect the payload.
+Changing Gaussian or Gap guard must not reuse an incompatible correction.
+Manual Gamma computes its own result. See [cache dependencies](CACHE-DEPENDENCIES.md).
 
-`STF P5A ... Worker interval`: elapsed time inside a Worker branch, before `postMessage`/Transferables.
-`STF P5A ... Gaussian`: exact separable Gaussian convolution only.
-`STF P5A ... Unsharp 75%`: unsharp-stage convolution and blend only.
-`STF P5A ... Volume Closing core`: Closing function only, including its 2MP work-grid calculation.
-`STF P5A ... cached delta apply`: applying a saved delta to already Gaussian/USM-smoothed Gate.
-`STF P5A ... round-trip`: main-thread elapsed time around request + response, INCLUDING possible Worker
-queueing/scheduling and cloning/transfers. It is not a direct measurement of communication time.
-`STF P5A Noise C ... [4MP]`: 4MP spatial tensor / Gaussian 15 / edge support / total raw Noise C.
+## Measuring a fresh run
 
-**Do not add nested timings together.** All are subintervals of existing Merge/Gate time, and `raw Noise C total`
-contains the Noise C substages. The total round-trip includes the Worker interval, and neither is simply
-added to the overall processing time.
+Open Local Stack Studio with `?lssInfoDetail=1` before Process, then inspect
+Image information. Record input dimensions, mode, cache status and strengths.
+Use the same input and settings for repeated comparisons. Separate cold
+analysis from warm cache hits and compare medians across runs.
 
-## Memory semantics
+Example from a supplied browser log, seven 5184 × 3456 TIFFs, Gate (blur),
+Gaussian / Gap guard / Area guard Medium, Subject area 30%, Sigmoid 70%,
+Manual gate Off. Canonical input reused, alignment recomputed, base and
+Closing fresh. These are observations from one run, not performance limits.
 
-`performanceDetails` reports known byte lengths for the transferred full-resolution Gate, Worker-retained
-Gaussian ring scratch, cloned <=2MP CoC weights/delta, and retained <=4MP raw Noise C. These are **owned
-TypedArray/transfer payload sizes, not an observed peak JS heap/RSS**, and cannot simply be summed to infer
-peak working-set memory. The documented RAM raw Noise C cache capacity remains 32 MiB. These reports
-allow decisions about future optimization before requesting a browser heap profiler.
+| Scope | Elapsed | Included work |
+| --- | ---: | --- |
+| Process | 12.11 s | Alignment, merge, preview |
+| STF P5 Volume Closing | 1.04 s | Gate preparation including Worker round-trip |
+| Worker round-trip | 942 ms | Includes scheduling and messaging |
+| Worker interval | 938 ms | Includes all following stages |
+| Support preparation | 90 ms | Reduction 64, window mean 10, normalization 16 ms |
+| Gaussian and Unsharp | 397 ms | Gaussian 231, Unsharp 166 ms |
+| Volume Closing core | 422 ms | Reduction 63, 3 × 3 Closing 49, tree 219, expansion 75 ms plus overhead |
 
-## Scope and safeguards
+Support preparation precedes the core. Do not add nested rows, overlapping
+Worker sums or duplicate gate preparation labels to wall time. The difference
+between round-trip and Worker interval does not isolate transfer time.
+The 10 ms window mean gives little incentive to replace the integral image.
 
-The Worker protocol/revision changes solely so old Worker responses cannot be mistaken for newly
-instrumented ones. The Gaussian stage order is unchanged:
-Noise B -> Gaussian 15 -> edge support -> Noise C; and Gate Gaussian -> Unsharp 75% -> Volume Closing.
-All timing callbacks are optional; they do not allocate large image buffers or mutate pixels.
+## Regression checks
 
-## Production (Phase 5B-2)
+Run the gap-density, volume-closing, phase2-production-gate, phase5a-instrumentation
+and process-cache suites together. Check clipped windows, neutral ties, shallow
+basins at both support extremes, border connectivity, unchanged base buffers
+and delta replay. Compare both full-size and reduced grids. In the browser,
+compare EXP (Gap support), Gate (blur) and Gate (restore) on identical inputs
+with the preceding release, including repeated Process and Manual Gamma edits.
 
-The experimental BENCH Postprocess mode was retired after WASM adoption. To measure production speed, run the selected normal Postprocess mode once; Process Info includes Gaussian/Unsharp (WASM preferred), copy-in/out, Volume Closing, Noise C Gaussian 15, and raw Noise C cache hit/miss.
+Compare Gaussian Off, Weak, Medium and Strong separately. On a persisted
+delta hit the Worker still smooths before applying the payload. On a resident
+Closing result hit the entire Worker step may be skipped. Record the Gaussian
+backend and copy times. Transfer sizes, scratch buffers and retained WASM
+memory describe different lifetimes and cannot be added to infer peak heap.

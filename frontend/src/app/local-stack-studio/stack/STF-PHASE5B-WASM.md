@@ -1,5 +1,7 @@
 # STF Phase 5B-2 — adopted accurate WASM SIMD Gaussian
 
+> Historical pipeline description. Noise C has been removed. See [current Closing inputs and timings](STF-PHASE5A-PERFORMANCE.md).
+
 - Production Gate Gaussian (Off, Weak 11, Medium 21, Strong 31) and Unsharp 75% execute the exact f64x2 SIMD backend in the Additional Blur Worker, with JavaScript reference fallback.
 - Noise C uses the **same** WASM binary and the 15-tap fixed-width Auto×1.5 Gaussian, without Unsharp. Its 4MP invocation is synchronized at each production/EXP Noise C entry, while expensive module fetching/compilation is prepared asynchronously before the calculation. A cached raw Noise C needs no Gaussian, JS or WASM.
 - Browser/main-thread Noise C keeps a single bounded WASM instance and linear memory for later calculations (at most the 4MP input and ring scratch). The Additional Blur Worker's separate linear memory is freed with that Worker. The module is shared only within each JavaScript realm.

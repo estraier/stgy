@@ -10,7 +10,6 @@ import {
 } from "./stf-additional-blur";
 import { applyStfCoCLowTexturePenaltyInPlace, buildStfRawOverCoC2Into, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION } from "./stf-coc-rms";
 import { applyStfNonnegativeAutoGaussianInPlace } from "./stf-gate-gaussian";
-import { StfCocVolumeAccumulator } from "./stf-coc-volume-contribution";
 
 function makeEvidence(width = 33, height = 23) {
   const pixels = width * height;
@@ -30,12 +29,9 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
     const evidence = makeEvidence();
     const reference = makeEvidence();
     // Adopted ordering: correct and smooth with separate scratch, then
-    // reduce CoC, then compute raw log and quotient.
+    // compute raw log and quotient.
     applyStfCoCLowTexturePenaltyInPlace(reference.coc, reference.maxFBaseline);
     applyStfNonnegativeAutoGaussianInPlace(reference.coc, reference.width, reference.height, 21);
-    const volume = new StfCocVolumeAccumulator(reference.width, reference.height);
-    volume.addStripe(0, reference.coc);
-    const expectedWeights = volume.finish();
     const log = buildStfPreVolumeClosingLogRatioInto(reference.fine, reference.coarse,
       reference.coarseSamples, reference.width, reference.height);
     const epsilon = Math.max(1e-12, deriveStfFiniteMedian(reference.coc) / 32);
@@ -45,7 +41,6 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
     const actual = buildStfBaseConfidenceFromEvidence(evidence);
     expect(actual.confidence).toBe(evidence.coc);
     expect(actual.confidence).toEqual(expected);
-    expect(actual.cocVolumeWeights).toEqual(expectedWeights);
     for (const value of actual.confidence) {
       expect(Number.isFinite(value) && value >= 0 && value <= 1).toBe(true);
     }
@@ -60,9 +55,10 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
     expect(actual).toEqual(buildStfBaseConfidenceFromEvidence(makeEvidence(13, 9)));
     expect(stages.filter(x => x === "P3-P97 mapping")).toHaveLength(1);
     expect(stages).toContain("CoC P50");
+    expect(Object.keys(actual)).toEqual(["confidence"]);
     expect(stages.indexOf("raw ratio + dilation")).toBeGreaterThan(stages.indexOf("CoC P50"));
-    expect(stages.indexOf("CoC low-texture penalty [100%]")).toBeLessThan(stages.indexOf("corrected CoC volume weights [fresh]"));
-    expect(stages.indexOf("corrected CoC volume weights [fresh]")).toBeLessThan(stages.indexOf("raw/CoC quotient"));
+    expect(stages.indexOf("CoC low-texture penalty [100%]")).toBeLessThan(stages.indexOf("CoC P50"));
+    expect(stages.indexOf("CoC P50")).toBeLessThan(stages.indexOf("raw/CoC quotient"));
     expect(stages).toContain("raw/CoC quotient");
     expect(stages.some(x => /denoise|retention/i.test(x))).toBe(false);
   });
@@ -93,7 +89,7 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
 
 // Cover degenerate CoC, P90 fallback, zero fine, high corrected CoC and
 // both dilation implementations using the independent fixed-21 reference.
-test("Phase 5 buffer ownership preserves adopted Gaussian 21 confidence and volume bits", () => {
+test("Phase 5 buffer ownership preserves adopted Gaussian 21 confidence bits", () => {
   for (const [width,height] of [[1,1],[7,9],[29,13],[101,53]]) {
     for (const variant of ["normal","zero","sparse","high"] as const) {
       const e = makeEvidence(width,height);
@@ -107,28 +103,22 @@ test("Phase 5 buffer ownership preserves adopted Gaussian 21 confidence and volu
       dilateStfSharpnessAbovePercentile(expectedSobel, width, height, 0.8, resolveStfDilatedFineRadius(width, height), expectedSobel);
       applyStfCoCLowTexturePenaltyInPlace(corrected, baseline);
       applyStfNonnegativeAutoGaussianInPlace(corrected, width, height, 21);
-      const volume = new StfCocVolumeAccumulator(width,height);
-      volume.addStripe(0, corrected);
-      const expectedWeights = volume.finish();
       const rawLog = buildStfPreVolumeClosingLogRatioInto(e.fine.slice(),e.coarse.slice(),e.coarseSamples,width,height);
       const expected = new Float32Array(corrected.length);
       buildStfRawOverCoC2Into(rawLog,corrected,Math.max(1e-12,deriveStfFiniteMedian(corrected)/32),expected);
       normalizeStfLogRatioBufferInPlace(expected);
       const got = buildStfBaseConfidenceFromEvidence(e);
       expect(new Uint32Array(got.confidence.buffer)).toEqual(new Uint32Array(expected.buffer));
-      expect(new Uint32Array(got.cocVolumeWeights.buffer)).toEqual(new Uint32Array(expectedWeights.buffer));
       expect(e.maxFBaseline).toEqual(expectedSobel); // consumed baseline is the second-Sobel workspace
     }
   }
 });
 
-test("Gaussian feeds both the quotient epsilon and compact volume grid after low-texture penalty", () => {
+test("Gaussian feeds the quotient epsilon after low-texture penalty", () => {
   const e = makeEvidence();
   const corrected = e.coc.slice();
   applyStfCoCLowTexturePenaltyInPlace(corrected, e.maxFBaseline);
   applyStfNonnegativeAutoGaussianInPlace(corrected, e.width, e.height, 21);
-  const volume = new StfCocVolumeAccumulator(e.width, e.height);
-  volume.addStripe(0, corrected);
   const log = buildStfPreVolumeClosingLogRatioInto(e.fine.slice(), e.coarse.slice(), e.coarseSamples, e.width, e.height);
   const expected = new Float32Array(corrected.length);
   buildStfRawOverCoC2Into(log, corrected, Math.max(1e-12, deriveStfFiniteMedian(corrected) / 32), expected);
@@ -137,7 +127,6 @@ test("Gaussian feeds both the quotient epsilon and compact volume grid after low
   const actual = buildStfBaseConfidenceFromEvidence({ ...e,
     onTiming: stage => stages.push(stage) });
   expect(actual.confidence).toEqual(expected);
-  expect(actual.cocVolumeWeights).toEqual(volume.finish());
   expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeGreaterThan(stages.indexOf("CoC low-texture penalty [100%]"));
   expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeLessThan(stages.indexOf("CoC P50"));
   // Same CoC Gaussian identity, new numerator version; old base maps cannot match.

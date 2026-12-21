@@ -21,7 +21,7 @@ virtual frame preparation may overlap and is intentionally not displayed as an
 additive independent time. Cached steps retain the `cached` distinction.
 
 The detailed P0/P5 per-stripe measurements, latency sums, transfer sizes,
-Noise C and Gaussian sub-stages are deliberately hidden from normal Info.
+[Gap support, Gaussian and Volume Closing sub-stages](STF-PHASE5A-PERFORMANCE.md) are deliberately hidden from normal Info.
 The underlying measurements and calculations are not changed. Developers may
 append `?lssInfoDetail=1` to the Local Stack Studio URL to reveal the original
 full timing list and performance details in Info and its copied text for future

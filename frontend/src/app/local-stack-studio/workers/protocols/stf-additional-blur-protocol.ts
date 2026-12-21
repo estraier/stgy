@@ -1,7 +1,8 @@
 /** STF production additional-blur Worker protocol. */
+import type { GapTimings } from "../../stack/stf-gap-density";
 import type { StfGateGaussianStrength } from "../../stack/stf-gate-gaussian";
 import type { StfGaussianBackendChoice } from "../../stack/stf-gate-gaussian-wasm";
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-guard-tuning-v51-20261219";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gap-window-v57-20261221";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -33,8 +34,9 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "gate-gaussian"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; gaussianStrength: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "volume-close"; requestId: number; width: number; height: number;
-      unitRatioBuffer: ArrayBuffer; captureDelta?: boolean; cocWeightsBuffer: ArrayBuffer;
-      volumePerMP: number; gaussianStrength?: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
+      unitRatioBuffer: ArrayBuffer; captureDelta?: boolean;
+      volumePerMP: number;
+      gaussianStrength?: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; deltaBuffer: ArrayBuffer; gaussianStrength?: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "graph-cut"; requestId: number; width: number; height: number; subjectArea: number; confidenceBuffer: ArrayBuffer }
@@ -93,11 +95,11 @@ export type StfAdditionalBlurWorkerConfigureFloorsResponse = {
  * Byte counts describe known TypedArray/transfer payload sizes, NOT JS heap peak.
  * Gaussian and Unsharp are child intervals of workerMs; they are not additive.
  */
-export type StfPhase5AGaussianWorkerTimings = {
+export type StfPhase5AGaussianWorkerTimings = GapTimings & {
   gaussianMs: number; unsharpMs: number;
   closingMs: number; deltaApplyMs: number; workerMs: number;
   gateBytes: number; scratchBytes: number;
-  cocWeightsBytes: number; deltaBytes: number;
+  deltaBytes: number;
   backend?: "JS" | "WASM SIMD" | "Off";
   copyInMs?: number; copyOutMs?: number; wasmInitMs?: number; wasmBytes?: number;
 };

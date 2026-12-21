@@ -4,7 +4,7 @@ import {
   applyStfVolumeMorphologicalClosing3InPlace,
 } from "./stf-volume-closing";
 
-describe("Volume Closing 2 directly on once-normalized confidence", () => {
+describe("Window-supported Volume Closing on normalized confidence", () => {
   test("a small central valley is raised without lowering unchanged background", () => {
     const w = 11, h = 11;
     const original = Float32Array.from({ length: w * h }, () => 0.9);
@@ -135,4 +135,32 @@ describe("Volume Closing 2 directly on once-normalized confidence", () => {
     applyStfVolumeMorphologicalClosing3InPlace(values, 9, 1);
     expect(values).toEqual(Float32Array.from([1, 1, 1, 1, 1, 1, 1, 1, 1]));
   });
+});
+
+test("Identical shallow basins respond in opposite directions around neutral support", () => {
+  const width = 37, height = 11;
+  const map = new Float32Array(width * height).fill(1);
+  const support = new Float32Array(map.length).fill(0.5);
+  for (const [x, score] of [[5, 0], [18, 0.5], [31, 1]]) {
+    for (let y = 4; y <= 6; y++) {
+      const p = y * width + x;
+      map.fill(0.9375, p - 1, p + 2);
+      support.fill(score, p - 1, p + 2);
+    }
+  }
+  // Area 9, floor 0.9, threshold 1.2. Neutral strength is 0.5.
+  volumeCloseGrayscaleInPlace(map, width, height, 1.2, support);
+  expect(map[5 * width + 5]).toBe(0.9375);
+  expect(map[5 * width + 18]).toBe(0.96875);
+  expect(map[5 * width + 31]).toBe(1);
+});
+
+test("Border contact blocks a whole basin even at maximum support without losing an enclosed child", () => {
+  const w = 17, map = new Float32Array(w * w).fill(1);
+  for (let y = 0; y <= 12; y++) map.fill(0.5, y * w + 3, y * w + 14);
+  map[8 * w + 8] = 0;
+  volumeCloseGrayscaleInPlace(map, w, w, 1000, new Float32Array(map.length).fill(1));
+  expect(map[8 * w + 8]).toBe(0.5);
+  expect(map[8 * w + 9]).toBe(0.5);
+  expect(map[8]).toBe(0.5);
 });

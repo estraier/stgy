@@ -366,6 +366,7 @@ export default function PageBody() {
                     <option value="exp-raw-ratio">EXP (raw ratio)</option>
                     <option value="exp-coc2">EXP (CoC)</option>
                     <option value="exp-raw-coc2">EXP (raw / CoC)</option>
+                    <option value="exp-gap-support">EXP (Gap support)</option>
                   </select>
                 </label>
                 <div id="stf-postprocess-primary-options" className="hidden items-end gap-2">

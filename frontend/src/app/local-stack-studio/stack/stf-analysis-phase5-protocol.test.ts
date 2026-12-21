@@ -11,6 +11,7 @@ import * as cocRms from "./stf-coc-rms";
 import * as fineBrightnessLut from "./stf-fine-brightness-lut";
 import * as coarseBinning from "./stf-coarse-binning";
 import * as volumeClosing from "./stf-volume-closing";
+import * as gapDensity from "./stf-gap-density";
 import * as graphCut from "./stf-graph-cut";
 import * as gateGaussian from "./stf-gate-gaussian";
 import * as gateGaussianWasm from "./stf-gate-gaussian-wasm";
@@ -25,6 +26,7 @@ const workerDependencies: Readonly<Record<string, unknown>> = {
   "../stack/stf-fine-brightness-lut": fineBrightnessLut,
   "../stack/stf-coarse-binning": coarseBinning,
   "../stack/stf-volume-closing": volumeClosing,
+  "../stack/stf-gap-density": gapDensity,
   "../stack/stf-graph-cut": graphCut,
   "../stack/stf-gate-gaussian": gateGaussian,
   "../stack/stf-gate-gaussian-wasm": gateGaussianWasm,
@@ -141,6 +143,12 @@ test("real Worker and Client agree on dense baseline and evidence-only transfers
     expect(fused.fine.length).toBe(baseline.length);
     expect(fused.coarseSamples.length).toBeGreaterThan(0);
     expect(fused.fine.some(v => v > 0)).toBe(true);
+    const gate = Float32Array.from({ length: width * height }, (_, i) => (i % 17) / 16);
+    const fresh = await client.volumeClose(gate.slice(), width, height, true, 160, "off");
+    expect(fresh.timings?.windowMs).toBeGreaterThanOrEqual(0);
+    expect(h.messages.at(-1)!.transferCount).toBe(2);
+    const restored = await client.applyVolumeDelta(gate.slice(), width, height, fresh.delta!, "off");
+    expect(restored).toEqual(fresh.values);
     const before = h.reads.length;
     await expect(client.analyzeRawCoC2Stripe(job, 0)).rejects.toThrow("noise floor is invalid");
     expect(h.reads.length).toBe(before);

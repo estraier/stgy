@@ -1,5 +1,7 @@
 # STF Gaussian Phase 3 — production Gate before Volume Closing
 
+> Historical pipeline description. Noise C has been removed. See [current Closing inputs and timings](STF-PHASE5A-PERFORMANCE.md).
+
 **Authoritative source:** `stgy-current-source.tar(20261213-141711).gz` + Phase 1+2.
 
 ## Adopted parameters

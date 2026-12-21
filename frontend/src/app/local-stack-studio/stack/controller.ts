@@ -550,11 +550,6 @@ async function finishPendingOldSessionDeletion() {
 }
 // Keep only one complete STF Source, separate from the real-only Sobel/Gate.
 const stfSourceCache = new StfSourceCache();
-// Only one compact, real-frame-analysis-specific <=2MP CoC map at a time.
-// Like base confidence, these weights do not depend on Source weights,
-// Subject area, manual edits, Sigmoid, or the chosen postprocess mode.
-let stfCocVolumeCache: { key: string; weights: Float32Array } | null = null;
-let stfCocVolumePending: { key: string; value: Promise<Float32Array> } | null = null;
 const stfGraphCutMaskCache = new StfGraphCutMaskCache();
 // Tone-matched, aligned reference-frame RGB samples. Keys include the selected
 // frame, image/alignment/tone, but not STF weights or frame-generation mode.
@@ -572,8 +567,6 @@ function cacheStfRestoreReferenceSample(key: string, pixels: Float32Array): void
 }
 function resetStfProcessCaches() {
   stfSourceCache.clear();
-  stfCocVolumeCache = null;
-  stfCocVolumePending = null;
   stfGraphCutMaskCache.clear();
   stfRestoreReferenceSamples.clear();
 }
@@ -4378,7 +4371,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-guard-tuning-v51-20261219";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gap-window-v57-20261221";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4668,84 +4661,6 @@ async function renderStfRawRatioDiagnostic(
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
 }
 
-/** Disk identity uses the real analysis key so the small corrected CoC
- * work-grid survives reuse of cached base maps.
- */
-async function stfCocVolumeIdentity(sessionId: string, sessionCreatedAt: number,
-  normalKey: string, width: number, height: number) {
-  const [{ resolveStfVolumeWorkingDimensions }, { STF_COC_VOLUME_ALGORITHM_VERSION }, coc] = await Promise.all([
-    import("./stf-volume-closing"), import("./stf-coc-volume-contribution"), import("./stf-coc-rms"),
-  ]);
-  const dims = resolveStfVolumeWorkingDimensions(width, height);
-  const analysisKey = coc.buildStfCoCGaussianCacheKey(`${normalKey}:${STF_COC_VOLUME_ALGORITHM_VERSION}`);
-  return { identity: { sessionId, sessionCreatedAt, analysisKey,
-      width: dims.workingWidth, height: dims.workingHeight },
-    key: `${sessionCreatedAt}:${sessionId}:${analysisKey}:${width}x${height}` };
-}
-
-function retainStfCocVolumeWeights(key: string, weights: Float32Array): void {
-  // A single <=2MP Float32 map, never a second full-resolution CoC plane.
-  stfCocVolumeCache = { key, weights };
-}
-
-/** Only when a delta is missing, load weights from RAM/IDB. A rare cache
- * migration/miss regenerates CoC directly with the CoC-only stripe Worker,
- * without full-resolution fine/coarse allocations or base recompute.
- */
-async function getOrBuildStfCocVolumeWeights(
-  sessionId, sessionCreatedAt, normalKey, alignmentPlan, matrices,
-  inputInfos, mergePlan, width, height,
-): Promise<Float32Array> {
-  const { identity, key } = await stfCocVolumeIdentity(
-    sessionId, sessionCreatedAt, normalKey, width, height);
-  if (stfCocVolumeCache?.key === key) return stfCocVolumeCache.weights;
-  if (stfCocVolumePending?.key === key) return stfCocVolumePending.value;
-  const promise = (async () => {
-    const restored = await restoreStfAnalysisMap(identity);
-    if (restored) {
-      retainStfCocVolumeWeights(key, restored);
-      return restored;
-    }
-    const [algorithm, poolModule, coc, { StfCocVolumeAccumulator }] = await Promise.all([
-      import("./stf-additional-blur"), import("./stf-additional-blur-pool"),
-      import("./stf-coc-rms"), import("./stf-coc-volume-contribution"),
-    ]);
-    const fNumbers = inputInfos.map(info => Number(info?.fNumber));
-    const gaussianBackendPending = coc.prepareStfCoCGaussianBackend();
-    const jobs = buildLinearMergeStripeJobs(width, height);
-    const accumulator = new StfCocVolumeAccumulator(width, height);
-    const pool = await createStfDiagnosticWorkerPool(
-      poolModule, jobs, sessionId, alignmentPlan, matrices, mergePlan, fNumbers);
-    let poolActive = true;
-    try {
-      const sampleGrid = algorithm.buildStfSampleGrid(width, height);
-      await configureStfDiagnosticBrightnessFloors(
-        pool, algorithm, jobs, sampleGrid, inputInfos.length, "STF CoC volume weights");
-      const { baseline, tau } = await collectStfCoCLowTextureBaseline(
-        pool, coc, jobs, sampleGrid, width, height, "STF CoC volume weights");
-      const assembled = new coc.StfCoCStripeMap(width, height);
-      await pool.runCoCRmsJobs(jobs, tau, (job, values) => {
-        assembled.addStripe(job.y, job.height, values);
-      });
-      pool.terminate();
-      poolActive = false;
-      const corrected = assembled.finish();
-      coc.applyStfCoCLowTexturePenaltyInPlace(corrected, baseline);
-      coc.applyStfCoCGaussianInPlace(corrected, width, height, baseline, await gaussianBackendPending);
-      accumulator.addStripe(0, corrected);
-      const weights = accumulator.finish();
-      retainStfCocVolumeWeights(key, weights);
-      void persistStfAnalysisMap(identity, weights);
-      return weights;
-    } finally {
-      if (poolActive) pool.terminate();
-    }
-  })();
-  stfCocVolumePending = { key, value: promise };
-  try { return await promise; }
-  finally { if (stfCocVolumePending?.value === promise) stfCocVolumePending = null; }
-}
-
 /** Obtain the authoritative, unclosed STF base-confidence map. EXP displays
  * it directly; the production Gate passes the same map to Manual/Closing/Graph Cut.
  * Cached identity depends only on real-frame analysis, not the source weights,
@@ -4867,14 +4782,10 @@ async function getOrBuildStfBaseConfidence(
     });
     score = composed.confidence;
     if (infoTrace) infoTrace.performanceDetails?.push(
-      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch. CoC penalty runs first (generic fallback may allocate scratch while Fine/Coarse are live); CoC Gaussian 21, P50 and second Sobel reuse dead max-F baseline. Independent raw P80 uses exact radix + horizontal row ring twice for normal multi-MP radii 1–4; the weighted numerator and logarithmic ratio are fused; dead Coarse serves final P3-P97 scratch. Unusual inputs retain the existing fallback. Excludes caches, Worker scratch, Gaussian WASM linear memory and compact volume grid.`);
-    const cocVolumeIdentity = await stfCocVolumeIdentity(
-      sessionId, sessionCreatedAt, normalKey, width, height);
-    retainStfCocVolumeWeights(cocVolumeIdentity.key, composed.cocVolumeWeights);
-    void persistStfAnalysisMap(cocVolumeIdentity.identity, composed.cocVolumeWeights);
+      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch. CoC penalty runs first (generic fallback may allocate scratch while Fine/Coarse are live); CoC Gaussian 21, P50 and second Sobel reuse dead max-F baseline. Independent raw P80 uses exact radix + horizontal row ring twice for normal multi-MP radii 1–4; the weighted numerator and logarithmic ratio are fused; dead Coarse serves final P3-P97 scratch. Unusual inputs retain the existing fallback. Excludes caches, Worker scratch, Gaussian WASM linear memory.`);
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
-    mark("raw/CoC + corrected volume grid + P3-P97 [fresh]", composeStartedAt);
+    mark("raw/CoC + P3-P97 [fresh]", composeStartedAt);
     mark("base confidence total [fresh]", phaseStartedAt);
   } finally {
     if (poolActive) pool.terminate();
@@ -4892,6 +4803,15 @@ async function mergeStfWithPostprocess(
 ) {
   const plan = mergePlan.stfPostprocessPlan;
   if (!plan?.enabled) throw new Error("STF Postprocess was invoked while disabled.");
+  if (plan.experimentMode === "gap") {
+    const values = await getOrBuildStfBaseConfidence(sessionId, sessionCreatedAt, alignmentPlan,
+      matrices, inputInfos, mergePlan, width, height, infoTrace);
+    const { resolveStfVolumeWorkingDimensions } = await import("./stf-volume-closing");
+    const { buildGapSupport, resizeGapMap } = await import("./stf-gap-density");
+    const { workingWidth: W, workingHeight: H } = resolveStfVolumeWorkingDimensions(width, height);
+    const evidence = buildGapSupport(values, width, height, W, H);
+    return finalizeStfBasicGate(resizeGapMap(evidence, W, H, width, height), width, height, outputColorSpace);
+  }
   if (plan.experimentMode === "raw-over-coc2") {
     return renderStfRawOverCoC2Diagnostic(sessionId, sessionCreatedAt, alignmentPlan, matrices,
       inputInfos, mergePlan, width, height, outputColorSpace, infoTrace);
@@ -4958,7 +4878,7 @@ async function mergeStfWithPostprocess(
   // Gaussian/USM changes the very input to Volume Closing, including the
   // stored positive delta. Never reuse a delta or downstream graph-cut mask
   // computed for another Gaussian setting or for the pre-Phase-3 algorithm.
-  const closingKey = `${gateKey}:gaussian-before-closing-usm75-v1:${plan.gaussian}:gap-guard:${volumePerMP}`;
+  const closingKey = `${gateKey}:gaussian-before-closing-usm75-v1:${plan.gaussian}:volume-window50-g4-depth01-v1:gap-guard:${volumePerMP}`;
   if (cache.volumeGuardKey !== closingKey) {
     cache.volumeGuardKey = closingKey;
     cache.closedConfidence = null;
@@ -5046,7 +4966,16 @@ async function mergeStfWithPostprocess(
     infoTrace.add(`${prefix} Worker interval`, metrics.workerMs, "Merge");
     if (metrics.gaussianMs > 0) infoTrace.add(`${prefix} Gaussian`, metrics.gaussianMs, "Merge");
     if (metrics.unsharpMs > 0) infoTrace.add(`${prefix} Unsharp 75%`, metrics.unsharpMs, "Merge");
-    if (metrics.closingMs > 0) infoTrace.add(`${prefix} Volume Closing core`, metrics.closingMs, "Merge");
+    if (metrics.closingMs > 0) {
+      infoTrace.add(`${prefix} Volume Closing core`, metrics.closingMs, "Merge");
+      for (const [stage, ms] of [
+        ["Support reduction", metrics.supportReduceMs], ["Window mean", metrics.windowMs],
+        ["Support normalization", metrics.normalizeMs], ["Closing reduction", metrics.reduceMs],
+        ["3x3 Closing", metrics.bridgeMs], ["Component tree", metrics.treeMs], ["Delta expansion", metrics.expandMs],
+      ] as const) {
+        if (ms !== undefined) infoTrace.add(`${prefix} ${stage}`, ms, "Merge");
+      }
+    }
     if (metrics.deltaApplyMs > 0) infoTrace.add(`${prefix} cached delta apply`, metrics.deltaApplyMs, "Merge");
     if (metrics.copyInMs) infoTrace.add(`${prefix} JS→WASM copy`, metrics.copyInMs, "Merge");
     if (metrics.copyOutMs) infoTrace.add(`${prefix} WASM→JS copy`, metrics.copyOutMs, "Merge");
@@ -5056,7 +4985,6 @@ async function mergeStfWithPostprocess(
       `${prefix}: Gaussian backend ${metrics.backend ?? "n/a"}; Gate input/return ${mb(metrics.gateBytes)} MiB (transfer), ` +
       `Gaussian scratch ${mb(metrics.scratchBytes)} MiB, ` +
       `WASM linear memory ${mb(metrics.wasmBytes ?? 0)} MiB (Worker retained), ` +
-      `CoC weights ${mb(metrics.cocWeightsBytes)} MiB (cloned in), ` +
       `Closing delta ${mb(metrics.deltaBytes)} MiB (${metrics.closingMs > 0 ? "transferred out" : "cloned in"}). ` +
       `Round-trip includes queue, message clone/transfer and scheduling; it is NOT an isolated communication measurement. ` +
       `These counts are not a heap peak.`);
@@ -5088,14 +5016,11 @@ async function mergeStfWithPostprocess(
       infoTrace?.add("STF P5 Volume Closing [delta hit]", performance.now() - closingStartedAt, "Merge");
       return result;
     }
-    setProgress("STF applying Volume Closing 2...");
+    setProgress("STF applying Volume Closing...");
     // The worker transfers only the <=2MP positive difference in addition to
     // the ordinary closed map. Keep base confidence untransferred and reusable.
-    const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
-      sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
-      inputInfos, mergePlan, width, height);
     const callStartedAt = infoTrace ? performance.now() : 0;
-    const closed = await p.volumeClose(values.slice(), width, height, true, cocWeights, volumePerMP, plan.gaussian);
+    const closed = await p.volumeClose(values.slice(), width, height, true, volumePerMP, plan.gaussian);
     if (infoTrace) recordPhase5AWorker(`Closing [fresh, ${plan.gaussian}]`, closed.timings,
       performance.now() - callStartedAt);
     if (closed.delta) {
@@ -5142,11 +5067,8 @@ async function mergeStfWithPostprocess(
         const p = await ensurePool();
         setProgress("STF applying Volume Closing to Manual gamma...");
         const manualClosingStartedAt = performance.now();
-        const cocWeights = await getOrBuildStfCocVolumeWeights(sessionId,
-          sessionCreatedAt, standardGateKey, alignmentPlan, matrices,
-          inputInfos, mergePlan, width, height);
         const callStartedAt = infoTrace ? performance.now() : 0;
-        const closed = await p.volumeClose(adjusted, width, height, false, cocWeights, volumePerMP, plan.gaussian);
+        const closed = await p.volumeClose(adjusted, width, height, false, volumePerMP, plan.gaussian);
         activeRatio = closed.values;
         if (infoTrace) recordPhase5AWorker(`Closing [Manual fresh, ${plan.gaussian}]`, closed.timings,
           performance.now() - callStartedAt);

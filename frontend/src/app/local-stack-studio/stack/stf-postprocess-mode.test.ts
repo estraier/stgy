@@ -10,7 +10,7 @@ describe("STF Postprocess production option specification", () => {
     expect([...STF_POSTPROCESS_MODE_VALUES]).toEqual([
       "none", "blur-weak", "blur-medium", "blur-strong", "restore",
       "restore-blur-weak", "restore-blur-medium", "restore-blur-strong", "gate-blur", "gate-restore",
-      "exp-naive-fine", "exp-adjusted-fine", "exp-w-sobel-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2",
+      "exp-naive-fine", "exp-adjusted-fine", "exp-w-sobel-fine", "exp-naive-coarse", "exp-adjusted-coarse", "exp-raw-ratio", "exp-coc2", "exp-raw-coc2", "exp-gap-support",
     ]);
     expect([...STF_POSTPROCESS_AREA_GUARD_VALUES]).toEqual(["none", "weak", "medium", "strong"]);
     expect([...STF_POSTPROCESS_GAP_GUARD_VALUES]).toEqual(["off", "weak", "medium", "strong"]);
@@ -217,6 +217,7 @@ describe("STF Manual gate selection", () => {
       ["exp-naive-coarse", "naive-coarse"], ["exp-adjusted-coarse", "adjusted-coarse"],
       ["exp-raw-ratio", "raw-ratio"], ["exp-coc2", "coc2"],
       ["exp-raw-coc2", "raw-over-coc2"],
+      ["exp-gap-support", "gap"],
     ] as const) {
       const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
         mode, manualGate: "edit" });
@@ -287,7 +288,7 @@ test("retired Noise C experiments are rejected", () => {
 });
 
 test("CoC Gaussian is no longer a configurable Postprocess option", () => {
-  for (const mode of ["exp-coc2", "exp-raw-coc2", "restore", "gate-blur"] as const) {
+  for (const mode of ["exp-coc2", "exp-raw-coc2", "exp-gap-support", "restore", "gate-blur"] as const) {
     const plan = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS, mode });
     expect(plan).not.toHaveProperty("cocGaussian");
     expect(plan.gaussian).toBe("medium");
