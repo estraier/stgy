@@ -103,9 +103,9 @@ export class StfFineTimingSummary {
     // Keep legacy labels for the independent path, and report combined elapsed
     // once rather than assigning the same interval to both child metrics.
     if (this.totals.fusedAggregateMs > 0) {
-      child("Fused Fine + Coarse geometric means + CoC2 [child of aggregate]", "fusedAggregateMs");
+      child("Fused Fine + Coarse geometric means + CoC F [child of aggregate]", "fusedAggregateMs");
     }
-    if (this.totals.fineAggregateMs > 0) child("Fine geometric mean + CoC2 [child of aggregate]", "fineAggregateMs");
+    if (this.totals.fineAggregateMs > 0) child("Fine geometric mean + CoC F [child of aggregate]", "fineAggregateMs");
     if (this.totals.coarseAggregateMs > 0) child("Coarse geometric mean [child of aggregate]", "coarseAggregateMs");
     child("Coarse P50 sampling [child of aggregate]", "coarseSampleMs");
 

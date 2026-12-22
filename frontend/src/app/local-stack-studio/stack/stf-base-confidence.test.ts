@@ -8,7 +8,7 @@ import {
   deriveStfFiniteMedian, gapSupportQuantiles,
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
-import { applyStfCoCLowTexturePenaltyInPlace, buildStfRawOverCoC2Into, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION } from "./stf-coc-rms";
+import { applyStfCoCLowTexturePenaltyInPlace, buildStfRawOverCoC2Into, STF_COC_SCORE_VERSION, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION } from "./stf-coc-rms";
 import { applyStfNonnegativeAutoGaussianInPlace } from "./stf-gate-gaussian";
 
 function makeEvidence(width = 33, height = 23) {
@@ -131,9 +131,9 @@ test("Gaussian feeds the quotient epsilon after low-texture penalty", () => {
   expect(actual.confidence).toEqual(expected);
   expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeGreaterThan(stages.indexOf("CoC low-texture penalty [100%]"));
   expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeLessThan(stages.indexOf("CoC P3/P50/P97"));
-  // Same CoC Gaussian identity, new numerator version; old base maps cannot match.
+  // Same CoC Gaussian identity, new CoC score version; old base maps cannot match.
   expect(buildStfBaseConfidenceCacheKey("real")).toBe(JSON.stringify([
-    "stf-base-confidence-raw-coc-p3p97-v7", STF_RAW_RATIO_ALGORITHM_VERSION, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
+    "stf-base-confidence-raw-coc-p3p97-v8", STF_COC_SCORE_VERSION, STF_RAW_RATIO_ALGORITHM_VERSION, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
     "real:coc-gaussian-auto1p5-v1:21",
   ]));
 });

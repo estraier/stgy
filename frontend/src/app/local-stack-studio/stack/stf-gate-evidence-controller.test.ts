@@ -130,6 +130,15 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP and producti
     disk.set(JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v6",
       coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, alignmentKey + suffix]), new Float32Array(count));
   }
+  // Seed the last production identities with unusable results. Neither the
+  // fresh path nor EXP-to-Bottom recovery may consult pre-F evidence.
+  const oldBase = JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v7",
+    algorithm.STF_RAW_RATIO_ALGORITHM_VERSION, coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
+    coc.buildStfCoCGaussianCacheKey(alignmentKey)]);
+  const oldPreview = coc.buildStfCoCGaussianCacheKey(
+    `${alignmentKey}:exp-coc2-signed-rms-fweight2-p3p97-v3:${coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`);
+  const oldGrid = base.bottomCoCIdentity({ width, height, analysisKey: oldBase }).analysisKey;
+  for (const key of [oldBase, oldPreview, oldGrid]) disk.set(key, new Float32Array(count).fill(0.125));
   const oldSize = disk.size;
   const a = await run();
   const loadGrid = () => vm.runInContext(

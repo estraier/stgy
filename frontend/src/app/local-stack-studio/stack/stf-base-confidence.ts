@@ -9,7 +9,7 @@ import {
 } from "./stf-additional-blur";
 import {
   applyStfCoCLowTexturePenaltyInPlace, applyStfCoCGaussianInPlace, buildStfCoCGaussianCacheKey, buildStfRawOverCoC2Into,
-  STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
+  STF_COC_SCORE_VERSION, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
 } from "./stf-coc-rms";
 import { reduceGapGrid } from "./stf-gap-density";
 import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
@@ -18,7 +18,7 @@ import type { StfCoCGaussianBackend } from "./stf-coc-rms";
 /** Only aligned real-frame analysis determines base confidence. */
 export function buildStfBaseConfidenceCacheKey(realAnalysisKey: string): string {
   if (!realAnalysisKey) throw new Error("STF base confidence cache identity is invalid.");
-  return JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v7", STF_RAW_RATIO_ALGORITHM_VERSION,
+  return JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v8", STF_COC_SCORE_VERSION, STF_RAW_RATIO_ALGORITHM_VERSION,
     STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, buildStfCoCGaussianCacheKey(realAnalysisKey)]);
 }
 
@@ -40,7 +40,7 @@ export type StfBaseConfidenceEvidence = {
   fine: Float32Array;
   /** Original 1MP adjusted RGB RMS; overwritten by the log ratio. */
   coarse: Float32Array;
-  /** Original squared-F RMS, before correction; overwritten by confidence. */
+  /** CoC F score, before correction; overwritten by confidence. */
   coc: Float32Array;
   /** Dense adjusted 16MP Sobel averaged over the largest real F group.
    * Consumed by the penalty, then reused for Gaussian/P50/second Sobel. */

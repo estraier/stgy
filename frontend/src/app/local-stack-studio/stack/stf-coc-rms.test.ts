@@ -1,6 +1,6 @@
-import { buildStfApertureGroups, buildStfFineGeometricMeanFromDerived, normalizeStfLogRatioBufferInPlace } from "./stf-additional-blur";
+import { buildStfApertureGroups, normalizeStfLogRatioBufferInPlace } from "./stf-additional-blur";
 import {
-  buildStfCoCRmsScoreInto, buildStfFineAndCoC2FromGroupsInto, buildStfRawOverCoC2Into,
+  buildStfCoCRmsScoreInto, buildStfRawOverCoC2Into,
   deriveStfCoCRmsNoiseFloor, sampleStfCoCRmsBaselineCore,
   applyStfCoCLowTexturePenaltyInPlace, StfCoCStripeMap,
 } from "./stf-coc-rms";
@@ -12,42 +12,22 @@ function score(maps: number[][], f: number[], tau: number): number[] {
   return Array.from(output);
 }
 
-describe("EXP (CoC): squared F-contrast signed RMS", () => {
-  test("exactly squares both positive and negative signed CoC differences", () => {
-    const f = [2, 3, 4], tau = 2;
-    const a = (1 - (2 / 4) ** 2) * (10 - 2) / (10 + 2 + tau);
-    const b = (1 - (3 / 4) ** 2) * (1 - 2) / (1 + 2 + tau);
-    expect(score([[10], [1], [2]], f, tau)[0]).toBeCloseTo(Math.sqrt((a * a + b * b) / 2), 7);
-    expect(score([[1], [1], [10]], f, tau)[0]).toBeGreaterThan(0);
-    expect(score([[1], [1], [1]], f, tau)).toEqual([0]);
+describe("EXP (CoC): equal-weight RMS vs geometric mean", () => {
+  test("compares the RMS and GM of distinct apertures with one additive tau", () => {
+    const r = Math.sqrt((1 + 4 + 16) / 3);
+    const expected = Math.fround((r - 2) / (r + 2 + 0.25));
+    expect(score([[1], [2], [4]], [2, 2.8, 4], 0.25)).toEqual([expected]);
+    expect(score([[4], [1], [2]], [2, 4, 16], 0.25)).toEqual([expected]);
   });
 
-  test("uses max F as reference, all smaller distinct F groups in denominator", () => {
-    const input = [[8, 1], [0, 3], [2, 2], [4, 4]];
-    const f = [2, 2.5, 3, 4], tau = 1.7;
-    const result = score(input, f, tau);
-    for (let p = 0; p < 2; p++) {
-      const q = [0, 1, 2].map((j) => (1 - (f[j] / 4) ** 2) *
-        (input[j][p] - input[3][p]) / (input[j][p] + input[3][p] + tau));
-      expect(result[p]).toBeCloseTo(Math.sqrt(q.reduce((s, x) => s + x * x, 0) / 3), 7);
-    }
+  test("a zero stops only the GM, including in the first plane", () => {
+    const r = Math.sqrt(25 / 3);
+    const expected = Math.fround(r / (r + 1));
+    expect(score([[0,3,3], [3,0,4], [4,4,0]], [2,4,8], 1)).toEqual([expected,expected,expected]);
   });
 
-  test("CoC2 uses squared F-number contrast and both signs in RMS", () => {
-    const maps = [[10, 1], [1, 4], [2, 2]];
-    const f = [2, 3, 4], tau = 2;
-    const actual = score(maps, f, tau);
-    for (let p = 0; p < 2; p++) {
-      const baseline = maps[2][p];
-      const q = [0, 1].map((j) => (1 - (f[j] / f[2]) ** 2) *
-        (maps[j][p] - baseline) / (maps[j][p] + baseline + tau));
-      expect(actual[p]).toBeCloseTo(Math.sqrt((q[0] ** 2 + q[1] ** 2) / 2), 7);
-    }
-  });
-
-  test("equal group sharpness produces zero CoC", () => {
-    expect(score([[7], [7], [7]], [2, 3, 4], 0.2)).toEqual([0]);
-    expect(score([[10], [0]], [2, 4], 1)[0]).toBeCloseTo(0.75 * 10 / 11, 7);
+  test("flat input stays exactly zero", () => {
+    expect(score([[0,0.3], [0,0.3], [0,0.3]], [2,3,4], 1e-12)).toEqual([0,0]);
   });
 
   test("same-F frames are grouped in input order independent fashion", () => {
@@ -82,7 +62,7 @@ describe("EXP (CoC): squared F-contrast signed RMS", () => {
     expect(() => deriveStfCoCRmsNoiseFloor([-1, 0])).toThrow();
   });
 
-  test("outputs stay finite within [0,1] for many positive and negative samples", () => {
+  test("outputs stay finite within [0,1] for varied sharpness samples", () => {
     for (let t = 0; t < 100; t++) {
       const input = Array.from({ length: 4 }, (_, j) => Array.from({ length: 8 }, (_, p) =>
         Math.abs(Math.sin((t + 1) * (p + 7) * (j + 1))) * 200));
@@ -112,25 +92,6 @@ test("EXP (raw / CoC) rejects bad denominator and non-finite source", () => {
   expect(() => buildStfRawOverCoC2Into(Float32Array.of(1), Float32Array.of(-1), 1e-3, new Float32Array(1))).toThrow();
   expect(() => buildStfRawOverCoC2Into(Float32Array.of(Infinity), Float32Array.of(1), 1e-3, new Float32Array(1))).toThrow();
 });
-
-test("combined Fine geometric mean and CoC2 is bit-identical to independent passes", () => {
-  const f = [2, 2.5, 3, 3.5, 4];
-  const weights = Float32Array.from([0.11, 0.17, 0.23, 0.27, 0.22]);
-  for (let run = 0; run < 80; run++) {
-    const pixels = 31;
-    const maps = Float32Array.from({ length: f.length * pixels }, (_, i) =>
-      run % 5 === 0 && i % 17 === 0 ? 0 : Math.abs(Math.sin((run + 1) * (i + 13))) * 14);
-    const expectedFine = buildStfFineGeometricMeanFromDerived(maps, f.length, weights);
-    const expectedCoC2 = new Float32Array(pixels);
-    buildStfCoCRmsScoreInto(maps, f, 0.01, expectedCoC2);
-    const actualFine = new Float32Array(pixels);
-    const actualCoC2 = new Float32Array(pixels);
-    buildStfFineAndCoC2FromGroupsInto(maps, f, weights, 0.01, actualFine, actualCoC2);
-    expect(Array.from(actualFine)).toEqual(Array.from(expectedFine));
-    expect(Array.from(actualCoC2)).toEqual(Array.from(expectedCoC2));
-  }
-});
-
 
 describe("adopted 100% low-texture correction", () => {
   function quantile(values: Float32Array, p: number) {

@@ -1,6 +1,6 @@
 import { buildStfFineGeometricMeanFromDerived, buildStfCoarseGeometricMeanFromDerived } from "./stf-additional-blur";
 import {
-  buildStfCoCRmsScoreInto, buildStfFineAndCoC2FromGroupsInto,
+  buildStfCoCRmsScoreInto,
   buildStfFineCoarseAndCoC2FromGroupsInto,
 } from "./stf-coc-rms";
 
@@ -17,7 +17,34 @@ function expectFloat32BitsEqual(actual: Float32Array, expected: Float32Array): v
     `0x${actualBits[index].toString(16)} !== 0x${expectedBits[index].toString(16)}`);
 }
 
-test("fused Fine/Coarse/CoC2 is bit-exact for 2-9 F groups, including seven-group hot path", () => {
+// Literal EXP F formula, independent of both production aggregation paths.
+function referenceF(maps: Float32Array, n: number, tau: number): Float32Array {
+  const pixels = maps.length / n;
+  return Float32Array.from({ length: pixels }, (_, p) => {
+    const values = Array.from({ length: n }, (_, j) => maps[j * pixels + p]);
+    if (values.every(v => v === values[0])) return 0;
+    const rms = Math.sqrt(values.reduce((sum, v) => sum + v * v, 0) / n);
+    const gm = values.includes(0) ? 0 : Math.exp(values.reduce((sum, v) => sum + Math.log(v), 0) / n);
+    return Math.max(0, rms - gm) / (rms + gm + tau);
+  });
+}
+
+test("CoC F ignores raw-ratio weights in generic and seven-group aggregation", () => {
+  for (const n of [3, 7]) {
+    const f = Array.from({ length: n }, (_, i) => 2 + i);
+    const maps = Float32Array.from(f);
+    const weights = f.map(v => v / f.reduce((a, b) => a + b));
+    const run = (w: number[]) => {
+      const fine = new Float32Array(1), coarse = new Float32Array(1), coc = new Float32Array(1);
+      buildStfFineCoarseAndCoC2FromGroupsInto(maps, maps.slice(), f, w, 0.01, fine, coarse, coc);
+      expectFloat32BitsEqual(coc, referenceF(maps, n, 0.01));
+      return fine[0];
+    };
+    expect(run(weights)).not.toBe(run(weights.slice().reverse()));
+  }
+});
+
+test("fused Fine/Coarse/CoC F is bit-exact for 2-9 F groups, including seven-group hot path", () => {
   for (const groups of [2, 3, 4, 5, 6, 7, 8, 9]) {
     const fNumbers = Float64Array.from({ length: groups }, (_, j) => 2 + j * 0.7);
     const normalizer = groups * (groups + 1) / 2;
@@ -37,10 +64,7 @@ test("fused Fine/Coarse/CoC2 is bit-exact for 2-9 F groups, including seven-grou
         const expectedCoarse = buildStfCoarseGeometricMeanFromDerived(coarseGroups, groups, groupWeights);
         const expectedCoC = new Float32Array(pixels);
         buildStfCoCRmsScoreInto(fineGroups, fNumbers, tau, expectedCoC);
-        const independentCombined = new Float32Array(pixels);
-        const independentCoC = new Float32Array(pixels);
-        buildStfFineAndCoC2FromGroupsInto(fineGroups, fNumbers, groupWeights, tau,
-          independentCombined, independentCoC);
+        expectFloat32BitsEqual(expectedCoC, referenceF(fineGroups, groups, tau));
 
         const fine = new Float32Array(pixels);
         const coarse = new Float32Array(pixels);
@@ -48,10 +72,8 @@ test("fused Fine/Coarse/CoC2 is bit-exact for 2-9 F groups, including seven-grou
         buildStfFineCoarseAndCoC2FromGroupsInto(fineGroups, coarseGroups, fNumbers, groupWeights, tau,
           fine, coarse, coc);
         expectFloat32BitsEqual(fine, expectedFine);
-        expectFloat32BitsEqual(fine, independentCombined);
         expectFloat32BitsEqual(coarse, expectedCoarse);
         expectFloat32BitsEqual(coc, expectedCoC);
-        expectFloat32BitsEqual(coc, independentCoC);
       }
     }
   }

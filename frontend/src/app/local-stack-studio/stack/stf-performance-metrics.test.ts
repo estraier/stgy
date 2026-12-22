@@ -66,7 +66,7 @@ test("Phase 0 child breakdown, Worker lanes and main-thread assembly stay separa
   expect(get("Coarse area binning")).toBe(6);
   expect(get("Coarse 1MP Sobel")).toBe(8);
   expect(get("Coarse upsample + group add")).toBe(10);
-  expect(get("Fine geometric mean + CoC2")).toBe(16);
+  expect(get("Fine geometric mean + CoC F")).toBe(16);
   expect(get("Luminance conversion")).toBeUndefined();
   expect(get("RGB weighted merge")).toBeUndefined();
   expect(get("host round trips")).toBe(160);
@@ -100,6 +100,6 @@ test("fused aggregate timing is reported once, not counted as both legacy child 
   const stages: Array<{ label: string; ms: number }> = [];
   stats.report((label, ms) => stages.push({ label, ms }));
   expect(stages.find((s) => s.label.includes("Fused Fine + Coarse"))?.ms).toBe(3);
-  expect(stages.some((s) => s.label.includes("Fine geometric mean + CoC2"))).toBe(false);
+  expect(stages.some((s) => s.label.includes("Fine geometric mean + CoC F"))).toBe(false);
   expect(stages.some((s) => s.label.includes("Coarse geometric mean [child"))).toBe(false);
 });

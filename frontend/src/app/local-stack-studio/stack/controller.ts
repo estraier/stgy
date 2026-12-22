@@ -4374,7 +4374,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-bottom-fixed-v64-20261222";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-coc-f-v67-20261222";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4531,7 +4531,7 @@ async function renderStfCoCRmsDiagnostic(
     gains: mergePlan.gains, scaledLogs: mergePlan.scaledLogs, fNumbers,
   });
   const diagnosticKey = coc.buildStfCoCGaussianCacheKey(
-    `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v3:${coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`);
+    `${normalKey}:exp-${coc.STF_COC_SCORE_VERSION}-p3p97-v4:${coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`);
   if (!forBottom && (!stfGateCache || stfGateCache.key !== diagnosticKey)) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
@@ -4562,10 +4562,10 @@ async function renderStfCoCRmsDiagnostic(
     const { baseline, tau } = await collectStfCoCLowTextureBaseline(
       pool, coc, jobs, sampleGrid, width, height, modeName);
     const assembled = new coc.StfCoCStripeMap(width, height);
-    setProgress(`${modeName} analyzing RMS 0/${jobs.length}...`);
+    setProgress(`${modeName} analyzing RMS vs GM 0/${jobs.length}...`);
     await pool.runCoCRmsJobs(jobs, tau, (job, values, completed, total) => {
       assembled.addStripe(job.y, job.height, values);
-      setProgress(`${modeName} analyzing RMS ${completed}/${total}...`);
+      setProgress(`${modeName} analyzing RMS vs GM ${completed}/${total}...`);
     });
     pool.terminate();
     poolActive = false;
@@ -4581,7 +4581,7 @@ async function renderStfCoCRmsDiagnostic(
   } finally {
     if (poolActive) pool.terminate();
   }
-  infoTrace?.add(`STF ${modeName} RMS`, performance.now() - startedAt, "Merge");
+  infoTrace?.add(`STF ${modeName} RMS vs GM`, performance.now() - startedAt, "Merge");
   return finalizeStfBasicGate(score, width, height, outputColorSpace);
 }
 
@@ -4767,7 +4767,7 @@ async function getOrBuildStfBaseConfidence(
     const coarseMap = new Float32Array(width * height);
     const sharpnessSamples: number[] = [];
     const sobelWorkerTimings = infoTrace ? new StfFineTimingSummary() : null;
-    setProgress(`${modeName} analyzing raw ratio and CoC2 0/${jobs.length}...`);
+    setProgress(`${modeName} analyzing raw ratio and CoC F 0/${jobs.length}...`);
     await pool.runRawCoC2AnalysisJobs(jobs, tau, (job, result, completed, total) => {
       sobelWorkerTimings?.record(result.timings);
       const pixels = width * job.height;
@@ -4783,7 +4783,7 @@ async function getOrBuildStfBaseConfidence(
         sharpnessSamples.push(result.coarseSamples[index]);
       }
       const progressStartedAt = sobelWorkerTimings ? performance.now() : 0;
-      setProgress(`${modeName} analyzing raw ratio and CoC2 ${completed}/${total}...`);
+      setProgress(`${modeName} analyzing raw ratio and CoC F ${completed}/${total}...`);
       if (sobelWorkerTimings) {
         const endedAt = performance.now();
         sobelWorkerTimings.recordAssembly({

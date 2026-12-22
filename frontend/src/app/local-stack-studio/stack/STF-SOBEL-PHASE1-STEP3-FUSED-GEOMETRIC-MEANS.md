@@ -1,3 +1,36 @@
+# STF CoC F production aggregation (2026-12-22)
+
+For each pixel let s[j] be the arithmetic mean of adjusted Fine sharpness over frames sharing one aperture. Use one term per distinct F-number, in ascending order.
+
+    R = sqrt(sum(s[j]^2) / n)
+    G = exp(sum(log(s[j])) / n) if all positive, otherwise 0
+    score = max(0, R - G) / (R + G + tau)
+
+Constant inputs return exactly zero. A zero resets the GM contribution but later groups still contribute to RMS. Fine reuses the logarithms for its separate aperture-weighted GM. Coarse retains its own weights and validity handling. The largest aperture number still supplies tau samples and the low-texture reference. Gaussian 21 and the downstream Bottom CoC normalization are unchanged.
+
+The fused Worker and standalone EXP CoC consume the same group layout. The seven-group production path is unrolled. Other counts and the standalone diagnostic use the generic implementation. No pair matrix or extra full-resolution planes are needed. The four original Float32 evidence planes occupy 273.375 MiB at 5184 × 3456, excluding Worker scratch and caches. The wire field coc2Buffer remains for compatibility. Use fusedAggregateMs for the child time, already included in group aggregation.
+
+## Regression and performance checks
+
+The independent regression formula covers 2–9 groups, zeros and very small inputs. A separate 688,128-pixel comparison used 2, 3, 5, 7, 8, 11 and 15 groups at three tau values. Both CoC paths matched EXP F bit for bit. Fine and Coarse matched the previous production implementation.
+
+Node 24.24.0 synthetic measurements against the 20261222-112812 source. The Worker harness invokes bundled handlers in one process with seven 1344 × 896 in-memory RGB images at F2–4, a single full-height stripe, fixed floors and tau, Fine WASM and JS CoC Gaussian. Base includes baseline, fused analysis and confidence construction. EXP includes baseline, standalone score, correction, smoothing and normalization. Excludes browser I/O, alignment, UI, and inter-thread transfers. Times overlap across columns and must not be summed.
+
+Medians in ms, alternating execution order and excluding two warm-up pairs per run. A loaded the old bundle first (eight measured pairs), B loaded CoC F first (four pairs).
+
+| Run | Algorithm | Fused aggregation | Sobel + CoC | Base | EXP CoC |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A | Previous | 296 | 1687 | 2514 | 1307 |
+| A | CoC F | 323 | 2120 | 2959 | 1395 |
+| B | Previous | 298 | 1977 | 2755 | 1195 |
+| B | CoC F | 320 | 2097 | 2936 | 1424 |
+
+Separate direct kernel comparison on seven preallocated 5184 × 136 Fine and Coarse planes per scale, positive synthetic samples, 12 measured pairs after four warm-ups: previous 208.34 ms, CoC F 219.72 ms (+5.5%). Shared CPU load varied, including concurrent checks. The larger Worker differences cannot be attributed entirely to the aggregation formula. Check fresh-cache browser medians on the actual TIFF set before extrapolating.
+
+---
+
+## Historical implementation and measurements (superseded)
+
 # STF Sobel Phase 1 Step 3: Fine + Coarse geometric means and CoC2
 
 Date: 2026-12-14. Apply to the 2026-12-13 full archive **after Phase 0 and the Step 2 Fine Sobel patch**. Step 1's multiple-frame read-ahead is **not adopted** and must remain absent.

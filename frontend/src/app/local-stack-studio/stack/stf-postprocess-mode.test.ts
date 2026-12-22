@@ -238,7 +238,7 @@ describe("STF Manual gate selection", () => {
   });
 });
 
-test("EXP (CoC) retains the adopted squared-F RMS preview", () => {
+test("EXP (CoC) retains the adopted RMS vs GM preview", () => {
   const coc2 = buildStfPostprocessPlan({ ...DEFAULT_STF_POSTPROCESS_OPTIONS,
     mode: "exp-coc2", manualGate: "edit" });
   expect(coc2.experimentMode).toBe("coc2");
