@@ -34,6 +34,7 @@ function branchOf(type: string): string {
 type GaussianStrength = "off" | "weak" | "medium" | "strong";
 function harness(width: number, height: number, volumePerMP = 160) {
   const events: string[] = [];
+  const bottomCoC = new Float32Array(width * height).fill(0.5);
   let response: {type: string; unitRatioBuffer: ArrayBuffer; deltaBuffer?: ArrayBuffer; protocolVersion: string} | null = null;
   const context = vm.createContext({
     reader: { width, height },
@@ -64,7 +65,9 @@ function harness(width: number, height: number, volumePerMP = 160) {
       return grid.slice();
     },
     interpolateStfVolumeUnitRatioInPlace: (values: Float32Array, w: number, h: number,
-      _unused: unknown, threshold: number, captureDelta: boolean, support: Float32Array) => {
+      _unused: unknown, threshold: number, captureDelta: boolean, support: Float32Array,
+      _grid: unknown, _timings: unknown, bottom: Float32Array) => {
+      expect(bottom).toBe(bottomCoC);
       expect([w, h, threshold]).toEqual([width, height, volumePerMP]);
       expect(support).toHaveLength(w * h);
       events.push("volume-close");
@@ -98,7 +101,7 @@ function harness(width: number, height: number, volumePerMP = 160) {
     response = null;
     const code = branchOf(type);
     const fn = vm.runInContext(`${code}\nprocess`, context) as (message: unknown) => Promise<void>;
-    await fn({ type, width, height, ...payload });
+    await fn({ type, width, height, ...(type === "volume-close" ? { bottomCoC } : {}), ...payload });
     if (!response) throw new Error(`Missing ${type} result`);
     return response;
   }

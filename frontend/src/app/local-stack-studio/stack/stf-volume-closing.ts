@@ -16,11 +16,11 @@ const BOTTOM_UPPER = 1.3;
 function bottomStatistics(width: number, height: number, sorted: Uint32Array,
   parent: Int32Array, counts: Int32Array, sums: Float64Array, horizontal: Uint32Array,
   coc: Float32Array, timings?: GapTimings) {
-  const r = BOTTOM_INSET;
+  const r: 3 = BOTTOM_INSET;
   const start = timings ? performance.now() : 0;
   if (coc.length !== sorted.length) throw new Error("Invalid bottom CoC guard.");
-  // Reuse the dead union-find and support buffers. Sliding maxima use a
-  // monotone queue. Only complete windows contribute.
+  // Reuse the dead union-find and support buffers. Specialize for the fixed
+  // 7x7 inset window. Only complete windows contribute.
   let total = 0;
   for (let k = 0; k < sorted.length; k++) {
     total += coc[k];
@@ -28,30 +28,26 @@ function bottomStatistics(width: number, height: number, sorted: Uint32Array,
     counts[sorted[k]] = k;
   }
   // The former component area buffer now holds horizontal maxima.
-  const queue = new Int32Array(Math.max(width, height));
   for (let y = 0; y < height; y++) {
-    const row = y * width;
-    let head = 0, tail = 0;
-    for (let x = 0; x < width; x++) {
-      while (head < tail && queue[head] < x - 2*r) head++;
-      while (head < tail && counts[row + queue[tail-1]] <= counts[row+x]) tail--;
-      queue[tail++] = x;
-      if (x >= 2*r) horizontal[row+x-r] = counts[row+queue[head]];
+    const end = (y + 1) * width - r;
+    for (let i = y * width + r; i < end; i++) {
+      horizontal[i] = Math.max(counts[i-3], counts[i-2], counts[i-1], counts[i],
+        counts[i+1], counts[i+2], counts[i+3]);
     }
   }
   const vertical = timings ? performance.now() : 0;
   counts.fill(0);
   sums.fill(0);
-  for (let x = r; x < width-r; x++) {
-    let head = 0, tail = 0;
-    for (let y = 0; y < height; y++) {
-      while (head < tail && queue[head] < y - 2*r) head++;
-      while (head < tail && horizontal[queue[tail-1]*width+x] <= horizontal[y*width+x]) tail--;
-      queue[tail++] = y;
-      if (y < 2*r) continue;
-      const node = sorted[horizontal[queue[head]*width+x]];
+  // Carry six ranks forward, preserving column-major CoC summation order.
+  for (let x = r; height > 2*r && x < width-r; x++) {
+    let a = horizontal[x], b = horizontal[x+width], c = horizontal[x+2*width];
+    let d = horizontal[x+3*width], e = horizontal[x+4*width], f = horizontal[x+5*width];
+    for (let i = x + 2*r*width; i < sorted.length; i += width) {
+      const g = horizontal[i];
+      const node = sorted[Math.max(a, b, c, d, e, f, g)];
       counts[node]++;
-      sums[node] += coc[(y-r)*width+x];
+      sums[node] += coc[i-r*width];
+      a = b; b = c; c = d; d = e; e = f; f = g;
     }
   }
   const aggregate = timings ? performance.now() : 0;

@@ -4374,7 +4374,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-bottom-fixed-v63-20261222";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-bottom-fixed-v64-20261222";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because

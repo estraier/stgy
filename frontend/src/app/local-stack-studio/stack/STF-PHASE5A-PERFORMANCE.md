@@ -93,3 +93,19 @@ delta hit the Worker still smooths before applying the payload. On a resident
 Closing result hit the entire Worker step may be skipped. Record the Gaussian
 backend and copy times. Transfer sizes, scratch buffers and retained WASM
 memory describe different lifetimes and cannot be added to infer peak heap.
+
+## Phase 8 fixed inset (2026-12-22)
+
+The 3-pixel inset uses a seven-rank maximum per axis. Carry the last six
+horizontal maxima through each column to preserve the previous summation
+order. This removes the sliding queue. Time remains linear in work pixels.
+
+Node 24.24 synthetic comparison against Phase 4–7, 5184 × 3456, 2 MP cap,
+Medium. Repeat 150-pixel cells with a 90 × 102 low plateau on sinusoidal
+surrounds. Alternate normalized CoC 0.9 and 0.2 over 47 and 43 grid columns.
+Two runs, each with one warm-up pair and six measured pairs, alternating
+execution order. Median horizontal + vertical time was 183.7 → 112.6 ms.
+Including bottom aggregation, the median was 264.2 → 175.9 ms. Shared host
+load varied. These timings cover bottom statistics only, not browser latency.
+Full output and stored delta matched byte for byte across versions in all
+pairs. Applying each delta to the initial gate reproduced its fresh result.
