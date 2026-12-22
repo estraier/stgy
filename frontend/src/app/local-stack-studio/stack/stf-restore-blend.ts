@@ -1,3 +1,5 @@
+import { filterStfRestoreSupport } from "./stf-restore-support";
+
 /** Gate-guided real-reference-frame replacement for STF Restore. */
 // A fixed second sigmoid suppresses weak restoration outside the guarded subject
 // while retaining strong restoration inside it. The blur gate is not modified.
@@ -48,9 +50,9 @@ export function buildStfRestoreFeatherWeights(radius: number): Float64Array {
 }
 
 /**
- * Shape the blur gate with a 0.7-centered sigmoid, saturate at 0.98, then feather the resulting
+ * Shape the common gate with a 0.7-centered sigmoid, saturate at 0.98, filter unsupported islands, then feather the
  * Restore alpha (not the RGB image) with a centered, separable Gaussian.
- * No dilation is applied; the original blur gate is left untouched.
+ * Only binary support expands. The common gate is left untouched.
  * Edge pixels are replicated to avoid weakening image borders.
  */
 export function featherStfRestoreGate(
@@ -64,9 +66,10 @@ export function featherStfRestoreGate(
   // tap. Reuse this allocation as the final output to avoid a third image map.
   const result = new Float32Array(gate.length);
   for (let i = 0; i < gate.length; i++) result[i] = shapeStfRestoreGateValue(gate[i]);
+  const horizontal = new Float32Array(gate.length);
+  filterStfRestoreSupport(result, width, height, new Uint32Array(horizontal.buffer));
   if (radius === 0) return result;
   const weights = buildStfRestoreFeatherWeights(radius);
-  const horizontal = new Float32Array(gate.length);
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {

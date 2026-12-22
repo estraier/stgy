@@ -1,3 +1,5 @@
+import { filterStfRestoreSupport } from "./stf-restore-support";
+
 /** Optional SIMD accelerator for the exact JS Restore alpha feathering formula.
  * WASM code processes two pixels in parallel in independent f64 lanes, preserving
  * each tap's accumulation order and Float32 rounding after both passes.
@@ -73,6 +75,7 @@ function runWasm(compiledModule: WebAssembly.Module, gate: Float32Array,
   // faster on full-resolution gates while writing bit-identical Float32s.
   const output = new Float32Array(count);
   for (let i = 0; i < count; i++) output[i] = shapeStfRestoreGateValue(gate[i]);
+  filterStfRestoreSupport(output, width, height, new Uint32Array(wasm.memory.buffer, horizontalPtr, count));
   new Float32Array(wasm.memory.buffer, sourcePtr, count).set(output);
   new Float64Array(wasm.memory.buffer, weightsPtr, weights.length).set(weights);
   if (wasm.stf_restore_feather(sourcePtr, horizontalPtr, weightsPtr, width, height, radius) !== 1) {

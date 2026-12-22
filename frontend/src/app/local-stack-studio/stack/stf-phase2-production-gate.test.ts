@@ -554,3 +554,20 @@ test("Bottom CoC is requested only for fresh automatic and gamma Closing", async
     expect(run.gridReads()).toBe("manualMode" in opts && opts.manualMode === "gamma" ? 1 : 0);
   }
 });
+
+test("pre-support Restore cache misses once without rerunning Closing or Graph Cut", async () => {
+  const h = createHarness({ graphCut: true, restoreGateOnly: true });
+  const expected = await h.run();
+  const cache = h.context.stfGateCache;
+  const parts = JSON.parse(cache.restoreFeatherGateKey);
+  expect(parts[0]).toBe("stf-restore-feather-v3-saturation098-core098-8c-a512-r64");
+  parts[0] = "stf-restore-feather-simd-v2-saturation098";
+  cache.restoreFeatherGateKey = JSON.stringify(parts);
+  cache.restoreFeatherGate = new Float32Array(4).fill(0.123);
+  expect(await h.run()).toEqual(expected);
+  expect(await h.run()).toEqual(expected);
+  expect(h.events.filter(e => e === "restore-feather")).toHaveLength(2);
+  for (const event of ["volume-close-unedited", "graph-cut"]) {
+    expect(h.events.filter(e => e === event)).toHaveLength(1);
+  }
+});

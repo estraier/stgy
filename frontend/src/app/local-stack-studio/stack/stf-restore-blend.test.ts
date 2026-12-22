@@ -88,7 +88,7 @@ describe("STF Restore", () => {
   });
 
   test("centered feather smooths both sides of a boundary without shifting it", () => {
-    const width = 11, height = 5;
+    const width = 11, height = 86;
     const gate = new Float32Array(width * height);
     for (let y = 0; y < height; y++) {
       for (let x = 5; x < width; x++) gate[y * width + x] = 1;
@@ -105,8 +105,8 @@ describe("STF Restore", () => {
     expect(gate[2 * width + 5]).toBe(1);
   });
 
-  test("feathering preserves constant masks and does not introduce stripe seams", () => {
-    const width = 9, height = 7;
+  test("feathering suppresses unsupported masks and does not introduce stripe seams", () => {
+    const width = 9, height = 103;
     const gate = Float32Array.from({length: width * height}, (_, i) => i % width < 4 ? 0.2 : 0.9);
     const feathered = featherStfRestoreGate(gate, width, height, 2);
     for (let y = 1; y < height; y++) {
@@ -115,7 +115,7 @@ describe("STF Restore", () => {
       }
     }
     const constant = featherStfRestoreGate(new Float32Array(45).fill(0.6), 9, 5, 3);
-    for (const value of constant) expect(value).toBeCloseTo(shapeStfRestoreGateValue(0.6), 6);
+    for (const value of constant) expect(value).toBe(0);
   });
 
 
@@ -146,7 +146,7 @@ describe("STF Restore", () => {
   });
 
   test("Restore saturation happens before Gaussian, retaining full replacement in the plateau", () => {
-    const width = 21, height = 5;
+    const width = 21, height = 47;
     const gate = new Float32Array(width * height);
     for (let y = 0; y < height; y++) {
       for (let x = 10; x < width; x++) gate[y * width + x] = 0.9;
@@ -172,9 +172,10 @@ describe("STF Restore", () => {
   });
 
   test("Restore gate is sigmoid-shaped before Gaussian, with unchanged source gate", () => {
-    const width = 21, height = 3;
-    const gate = new Float32Array(width * height);
-    for (let y = 0; y < height; y++) {
+    const width = 21, height = 30;
+    const gate = new Float32Array(width * height).fill(1);
+    // Five weak rows, backed by a 525-pixel core outside the Gaussian.
+    for (let y = 0; y < 5; y++) {
       for (let x = 0; x < width; x++) gate[y * width + x] = x < 10 ? 0.6 : 0.8;
     }
     const original = gate.slice();
