@@ -5123,7 +5123,7 @@ async function mergeStfWithPostprocess(
       [manualMode, manualInfo.sessionId, manualInfo.alignmentKey, manualInfo.version];
     const shapedGateKey = JSON.stringify([closingKey, effectiveSubjectArea, plan.areaExponent, plan.sigmoid, manualKey]);
     const restoreFeatherKey = JSON.stringify([
-      "stf-restore-feather-v3-saturation098-core098-8c-a512-r64", gateKey, shapedGateKey,
+      "stf-restore-feather-v5-core098-8c-a512-chamfer34-16-96", gateKey, shapedGateKey,
       resolveStfRestoreFeatherRadius(width, height), width, height,
     ]);
     const getOrFeatherRestoreGate = async () => {

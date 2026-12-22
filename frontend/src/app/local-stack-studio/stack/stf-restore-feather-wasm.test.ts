@@ -77,4 +77,12 @@ describe("STF Restore SIMD feathering", () => {
     expect(second.backend).toBe("WASM SIMD");
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
+
+  test("Chamfer ramp through Gaussian matches JS bitwise", async () => {
+    const input = new Float32Array(144 * 80).fill(0.71);
+    for (let y = 0; y < 16; y++) input.fill(1, y * 144, y * 144 + 32);
+    const result = await featherStfRestoreGateOptimized(input, 144, 80, 3);
+    expect(result.backend).toBe("WASM SIMD");
+    expect(result.gate).toEqual(featherStfRestoreGate(input, 144, 80, 3));
+  });
 });

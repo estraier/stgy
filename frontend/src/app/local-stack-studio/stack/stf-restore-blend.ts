@@ -52,7 +52,7 @@ export function buildStfRestoreFeatherWeights(radius: number): Float64Array {
 /**
  * Shape the common gate with a 0.7-centered sigmoid, saturate at 0.98, filter unsupported islands, then feather the
  * Restore alpha (not the RGB image) with a centered, separable Gaussian.
- * Only binary support expands. The common gate is left untouched.
+ * Distance attenuation precedes feathering. The common gate is left untouched.
  * Edge pixels are replicated to avoid weakening image borders.
  */
 export function featherStfRestoreGate(

@@ -1,7 +1,12 @@
 /** Production Restore support, evaluated on saturated Float32 alpha at full resolution. */
 const CORE = Math.fround(0.98);
 const MIN_AREA = 512;
-const RADIUS = 64;
+// Chamfer 3-4 costs are in thirds of a pixel. Distances beyond 96 px are equivalent.
+const INNER = 16;
+const OUTER = 96;
+const LIMIT = 3 * OUTER;
+const WEIGHT = Float64Array.from({ length: LIMIT + 1 }, (_, d) =>
+  d <= 3 * INNER ? 1 : (OUTER - d / 3) / (OUTER - INNER));
 
 // Borrow the Gaussian horizontal pass's storage. Each horizontal run owns
 // its first word as a queue link. All other words in the run are BODY.
@@ -70,24 +75,42 @@ export function filterStfRestoreSupport(alpha: Float32Array, width: number, heig
   }
   if (!accepted) { alpha.fill(0); return; }
 
-  // Fuse horizontal support and vertical bookkeeping. For each column,
-  // latest[x] records the last row containing a core within x +/- R.
-  // No expanded image or second traversal of the queue plane is needed.
-  const latest = new Int32Array(width).fill(-RADIUS - 1);
-  const lead = Math.min(RADIUS, width);
-  for (let y = 0, next = 0; y < height; y++) {
-    for (; next < height && next <= y + RADIUS; next++) {
-      const row = next * width;
-      let last = -RADIUS - 1;
-      for (let x = 0; x < lead; x++) if (mask[row + x]) last = x;
-      let x = 0;
-      for (; x < width - RADIUS; x++) {
-        if (mask[row + x + RADIUS]) last = x + RADIUS;
-        if (last >= x - RADIUS) latest[x] = next;
-      }
-      for (; x < width && x <= last + RADIUS; x++) latest[x] = next;
+  // Overwrite the run queue with forward costs. Handle the first row separately
+  // so the full-image loops need no row division or vertical boundary checks.
+  let left = LIMIT;
+  for (let p = 0; p < width; p++) {
+    left = mask[p] ? 0 : Math.min(LIMIT, left + 3);
+    mask[p] = left;
+  }
+  for (let row = width; row < n; row += width) {
+    const end = row + width;
+    left = LIMIT;
+    for (let p = row; p < end; p++) {
+      const up = p - width;
+      left = mask[p] ? 0 : Math.min(LIMIT, left + 3, mask[up] + 3,
+        p === row ? LIMIT : mask[up - 1] + 4, p + 1 === end ? LIMIT : mask[up + 1] + 4);
+      mask[p] = left;
     }
-    const row = y * width;
-    for (let x = 0; x < width; x++) if (latest[x] < y - RADIUS) alpha[row + x] = 0;
+  }
+
+  // Finalize each distance and apply its weight in the same reverse pass.
+  // The LUT retains the experimental ramp's double precision until the Float32 store.
+  let right = LIMIT;
+  for (let p = n - 1; p >= n - width; p--) {
+    right = Math.min(mask[p], right + 3);
+    mask[p] = right;
+    alpha[p] *= WEIGHT[right];
+  }
+  for (let end = n - width; end > 0; end -= width) {
+    const row = end - width;
+    right = LIMIT;
+    for (let p = end - 1; p >= row; p--) {
+      if (!mask[p]) { right = 0; continue; }
+      const down = p + width;
+      right = Math.min(mask[p], right + 3, mask[down] + 3,
+        p === row ? LIMIT : mask[down - 1] + 4, p + 1 === end ? LIMIT : mask[down + 1] + 4);
+      mask[p] = right;
+      alpha[p] *= WEIGHT[right];
+    }
   }
 }
