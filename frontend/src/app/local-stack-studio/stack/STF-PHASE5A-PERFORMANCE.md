@@ -34,6 +34,19 @@ equivalent fill decisions. Strength is full through half the threshold and
 decreases linearly to zero at the threshold. Only the extra uplift after the
 3 × 3 step is applied back to the smoothed map.
 
+5. For fresh Closing, clone the cached normalized CoC grid into the Worker.
+   A centre contributes to a basin if its 7 × 7 neighbourhood lies inside.
+   Separable sliding maxima of component insertion ranks locate the first
+   qualifying component. Reuse the area, union-find and support sum arrays
+   for maxima, counts and sums. Ignore fewer than 30 interior samples.
+   Multiply the original lift by 1 through 90% of the grid mean and by 0
+   from 130%, interpolating linearly in between. A zero grid retains full
+   strength. Propagate statistics up the tree without inheriting a veto.
+
+The component tree, horizontal pass (including ranks), vertical pass,
+aggregation and propagation timings are disjoint parts of the Closing core.
+The example below predates this split and the Bottom CoC adjustment.
+
 Manual Off can reuse the versioned Closing payload. Check both a fresh run
 and a hit. Subject area, Area guard and Sigmoid do not affect the payload.
 Changing Gaussian or Gap guard must not reuse an incompatible correction.

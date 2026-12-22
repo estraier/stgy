@@ -1,11 +1,11 @@
 import {
-  buildStfBaseConfidenceCacheKey,
+  buildStfBaseConfidenceCacheKey, bottomCoCIdentity, compactBottomCoC,
   buildStfBaseConfidenceFromEvidence,
 } from "./stf-base-confidence";
 import {
   buildStfPreVolumeClosingLogRatioInto, buildStfPreVolumeClosingRatioInto, STF_RAW_RATIO_ALGORITHM_VERSION,
   buildStfSecondSobelInto, dilateStfSharpnessAbovePercentile, resolveStfDilatedFineRadius,
-  deriveStfFiniteMedian,
+  deriveStfFiniteMedian, gapSupportQuantiles,
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import { applyStfCoCLowTexturePenaltyInPlace, buildStfRawOverCoC2Into, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION } from "./stf-coc-rms";
@@ -39,6 +39,8 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
       (Number.isNaN(v) ? 0 : Math.exp(v)) / (reference.coc[i] + epsilon));
     normalizeStfLogRatioBufferInPlace(expected);
     const actual = buildStfBaseConfidenceFromEvidence(evidence);
+    normalizeStfLogRatioBufferInPlace(reference.coc);
+    expect(actual.bottomCoC).toEqual(reference.coc);
     expect(actual.confidence).toBe(evidence.coc);
     expect(actual.confidence).toEqual(expected);
     for (const value of actual.confidence) {
@@ -54,11 +56,11 @@ describe("STF adopted base confidence before Manual/Volume Closing", () => {
     });
     expect(actual).toEqual(buildStfBaseConfidenceFromEvidence(makeEvidence(13, 9)));
     expect(stages.filter(x => x === "P3-P97 mapping")).toHaveLength(1);
-    expect(stages).toContain("CoC P50");
-    expect(Object.keys(actual)).toEqual(["confidence"]);
-    expect(stages.indexOf("raw ratio + dilation")).toBeGreaterThan(stages.indexOf("CoC P50"));
-    expect(stages.indexOf("CoC low-texture penalty [100%]")).toBeLessThan(stages.indexOf("CoC P50"));
-    expect(stages.indexOf("CoC P50")).toBeLessThan(stages.indexOf("raw/CoC quotient"));
+    expect(stages).toContain("CoC P3/P50/P97");
+    expect(stages).toContain("Bottom CoC normalize + reduction");
+    expect(stages.indexOf("raw ratio + dilation")).toBeGreaterThan(stages.indexOf("CoC P3/P50/P97"));
+    expect(stages.indexOf("CoC low-texture penalty [100%]")).toBeLessThan(stages.indexOf("CoC P3/P50/P97"));
+    expect(stages.indexOf("CoC P3/P50/P97")).toBeLessThan(stages.indexOf("raw/CoC quotient"));
     expect(stages).toContain("raw/CoC quotient");
     expect(stages.some(x => /denoise|retention/i.test(x))).toBe(false);
   });
@@ -128,7 +130,7 @@ test("Gaussian feeds the quotient epsilon after low-texture penalty", () => {
     onTiming: stage => stages.push(stage) });
   expect(actual.confidence).toEqual(expected);
   expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeGreaterThan(stages.indexOf("CoC low-texture penalty [100%]"));
-  expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeLessThan(stages.indexOf("CoC P50"));
+  expect(stages.indexOf("CoC Gaussian 21 [JS]")).toBeLessThan(stages.indexOf("CoC P3/P50/P97"));
   // Same CoC Gaussian identity, new numerator version; old base maps cannot match.
   expect(buildStfBaseConfidenceCacheKey("real")).toBe(JSON.stringify([
     "stf-base-confidence-raw-coc-p3p97-v7", STF_RAW_RATIO_ALGORITHM_VERSION, STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
@@ -160,4 +162,27 @@ test("Production raw ratio powers only dilated fine, preserving W-sobel and the 
   normalizeStfLogRatioBufferInPlace(quotient);
   expect(buildStfBaseConfidenceFromEvidence(e).confidence).toEqual(quotient);
   expect(e.maxFBaseline).toEqual(t);
+});
+
+test("Bottom CoC fuses Float32 clipping then reduction on an uneven >2MP grid", () => {
+  const width = 2049, height = 1025;
+  const src = new Float32Array(width * height);
+  for (let i = 0; i < src.length; i++) src[i] = (i * 73 % 1021) / 1021;
+  const [lower, median, upper] = gapSupportQuantiles(src);
+  expect(median).toBe(deriveStfFiniteMedian(src));
+  const actual = compactBottomCoC(src, width, height, { lower, upper });
+  normalizeStfLogRatioBufferInPlace(src);
+  const reference = compactBottomCoC(src, width, height);
+  expect(actual.length).toBeLessThanOrEqual(2_000_000);
+  expect(Buffer.from(actual.buffer).equals(Buffer.from(reference.buffer))).toBe(true);
+  const id = { width, height, analysisKey: "a" };
+  const grid = bottomCoCIdentity(id);
+  expect(grid.width * grid.height).toBe(actual.length);
+  expect(grid.analysisKey).not.toBe(bottomCoCIdentity({ ...id, analysisKey: "b" }).analysisKey);
+  expect(grid.analysisKey).not.toBe(bottomCoCIdentity({ ...id, width: width + 1 }).analysisKey);
+});
+
+test("flat Bottom CoC matches the EXP neutral fallback", () => {
+  const src = new Float32Array(20).fill(0.25);
+  expect(compactBottomCoC(src, 4, 5, { lower: 0.25, upper: 0.25 })).toEqual(new Float32Array(20).fill(0.5));
 });

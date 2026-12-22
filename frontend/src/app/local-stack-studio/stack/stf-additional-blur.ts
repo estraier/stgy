@@ -405,11 +405,15 @@ export const STF_FLOAT32_RADIX_MIN_PIXELS = 1048576;
  * NaNs are ignored; negatives including -0 and infinities trigger the old
  * generic selector, preserving its signed-zero and validation semantics.
  * Each quantile needs at most two high-word buckets. */
-export function gapSupportQuantiles(samples: Float32Array): number[] {
+export function gapSupportQuantiles(samples: Float32Array, workspace?: Float32Array): number[] {
   const q = [0.03, 0.5, 0.97];
   const radix = trySelectStfNonnegativeFloat32Quantiles(samples, q);
   if (radix) return radix.values;
-  const copy = samples.slice();
+  if (workspace && (workspace.length !== samples.length || workspace.buffer === samples.buffer)) {
+    throw new Error("Invalid STF quantile workspace.");
+  }
+  const copy = workspace ?? samples.slice();
+  if (workspace) copy.set(samples);
   const end = copy.length - 1;
   let start = 0;
   return q.map(f => {

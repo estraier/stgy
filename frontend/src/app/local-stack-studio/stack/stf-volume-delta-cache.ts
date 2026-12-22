@@ -13,7 +13,7 @@ import type { StfAnalysisMapIdentity } from "./stf-analysis-cache";
 // positive-delta computation, full-resolution interpolation, or same-grid
 // payload changes. The base
 // analysisKey already includes all Sobel inputs and analysis parameters.
-const DELTA_ALGORITHM_VERSION = "stf-volume-window50-g4-depth01-morphclose3-v7";
+const DELTA_ALGORITHM_VERSION = "stf-volume-window50-g4-depth01-morphclose3-bottom-v8";
 const RETENTION_MS = 1_800_000;
 
 type PendingDelta = {

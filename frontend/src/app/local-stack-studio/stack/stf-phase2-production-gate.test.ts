@@ -42,6 +42,8 @@ function createHarness(options: {
   const baseConfidence = Float32Array.of(0.12, 0.34, 0.56, 0.78);
   const events: string[] = [];
   const deltaLookups: string[] = [];
+  const grid = Float32Array.of(0.25, 0.5, 0.75, 1);
+  let gridReads = 0;
   let adoptedKey = buildStfBaseConfidenceCacheKey("real-analysis-key");
   const inputPlan = {
     enabled: true,
@@ -75,8 +77,10 @@ function createHarness(options: {
       events.push("gaussian-only");
       return values;
     },
-    volumeClose: async (values: Float32Array, width: number, height: number, includeDelta: boolean,
+    applyVolumeDelta: async (values: Float32Array) => { events.push("delta-hit"); return values; },
+    volumeClose: async (values: Float32Array, width: number, height: number, bottom: Float32Array, includeDelta: boolean,
       volumePerMP: number, strength: string) => {
+      expect(bottom).toBe(grid);
       expect(strength).toBe(inputPlan.gaussian); // Worker fuses Gaussian before Closing.
       expect(volumePerMP).toBe(inputPlan.gapGuard === "weak" ? 80 : inputPlan.gapGuard === "strong" ? 320 : 160);
       events.push(includeDelta ? "volume-close-unedited" : "volume-close-manual");
@@ -237,7 +241,8 @@ function createHarness(options: {
   // In the real controller, the getter populates this same global cache. For
   // these runtime tests the shared result can also be held only by its return
   // value (the 192MB cache budget might reject it).
-  context.getOrBuildStfBaseConfidence = async () => {
+  context.getOrBuildStfBaseConfidence = async (...args: unknown[]) => {
+    if (args[9] === "bottomCoC") { gridReads++; return grid; }
     events.push("shared-base-confidence");
     return baseConfidence;
   };
@@ -253,7 +258,7 @@ function createHarness(options: {
       referenceCapture: options.actualRestore ? { key: "reference-key", index: 0 } : null,
     }),
   ) as Promise<number[]>;
-  return { run, baseConfidence, events, context, mergePlan, inputPlan, deltaLookups,
+  return { run, gridReads: () => gridReads, baseConfidence, events, context, mergePlan, inputPlan, deltaLookups,
     setAdoptedKey: (key: string) => { adoptedKey = key; } };
 }
 
@@ -480,6 +485,10 @@ test("Phase 3 cache budget counts a shared ArrayBuffer once", () => {
   const count = vm.runInContext("stfGateCacheBytes", context) as (cache: unknown) => number;
   const can = vm.runInContext("canCacheStfBuffer", context) as (cache: unknown, input: Float32Array) => boolean;
   expect(count(cache)).toBe(80);
+  const withGrid = { ...cache, bottomCoC: new Float32Array(8) };
+  expect(count(withGrid)).toBe(112);
+  expect(can(withGrid, new Float32Array(5))).toBe(true);
+  expect(can(withGrid, new Float32Array(6))).toBe(false);
   expect(can(cache, shared)).toBe(true);
   expect(can(cache, new Float32Array(5))).toBe(true);
   expect(can(cache, new Float32Array(6))).toBe(false);
@@ -525,4 +534,23 @@ test("EXP (Gap support) uses untouched base confidence and bypasses all producti
   expect(h.events).toEqual(["shared-base-confidence", "preview"]);
   expect(h.deltaLookups).toHaveLength(0);
   expect(h.baseConfidence).toEqual(original);
+});
+
+test("Bottom CoC is requested only for fresh automatic and gamma Closing", async () => {
+  const h = createHarness();
+  await h.run();
+  expect(h.gridReads()).toBe(1);
+  expect(h.deltaLookups[0]).toContain(":bottom-f32-r3-a30-90-130-v1:");
+  await h.run();
+  expect(h.gridReads()).toBe(1);
+  const hit = createHarness();
+  hit.context.restoreStfVolumeDelta = async () => new Float32Array(4);
+  await hit.run();
+  expect(hit.events).toContain("delta-hit");
+  expect(hit.gridReads()).toBe(0);
+  for (const opts of [{ gapGuard: "off" }, { manualMode: "dominant" }, { manualMode: "gamma" }] as const) {
+    const run = createHarness(opts);
+    await run.run();
+    expect(run.gridReads()).toBe("manualMode" in opts && opts.manualMode === "gamma" ? 1 : 0);
+  }
 });

@@ -4,6 +4,73 @@ import { reduceGapGrid, supportFromGrid, type GapTimings } from "./stf-gap-densi
 export const STF_VOLUME_INTERPOLATED_COST_PER_MP = 160;
 export const STF_VOLUME_INTERPOLATED_MAX_WORK_PIXELS = 2_000_000;
 const LEVEL_COUNT = 65_536;
+const BOTTOM_INSET = 3;
+const BOTTOM_MIN_AREA = 30;
+const BOTTOM_LOWER = 0.9;
+const BOTTOM_UPPER = 1.3;
+
+// For each centre, the last pixel of its square to enter the tree is the
+// first node containing the entire square (the square is 4-connected).
+// Use sorted ranks to break ties exactly as the original tree did. Only
+// the final root of each equal-level plateau makes a fill decision.
+function bottomStatistics(width: number, height: number, sorted: Uint32Array,
+  parent: Int32Array, counts: Int32Array, sums: Float64Array, horizontal: Uint32Array,
+  coc: Float32Array, timings?: GapTimings) {
+  const r = BOTTOM_INSET;
+  const start = timings ? performance.now() : 0;
+  if (coc.length !== sorted.length) throw new Error("Invalid bottom CoC guard.");
+  // Reuse the dead union-find and support buffers. Sliding maxima use a
+  // monotone queue. Only complete windows contribute.
+  let total = 0;
+  for (let k = 0; k < sorted.length; k++) {
+    total += coc[k];
+    if (!(coc[k] >= 0 && coc[k] <= 1)) throw new Error("Invalid bottom CoC sample.");
+    counts[sorted[k]] = k;
+  }
+  // The former component area buffer now holds horizontal maxima.
+  const queue = new Int32Array(Math.max(width, height));
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let head = 0, tail = 0;
+    for (let x = 0; x < width; x++) {
+      while (head < tail && queue[head] < x - 2*r) head++;
+      while (head < tail && counts[row + queue[tail-1]] <= counts[row+x]) tail--;
+      queue[tail++] = x;
+      if (x >= 2*r) horizontal[row+x-r] = counts[row+queue[head]];
+    }
+  }
+  const vertical = timings ? performance.now() : 0;
+  counts.fill(0);
+  sums.fill(0);
+  for (let x = r; x < width-r; x++) {
+    let head = 0, tail = 0;
+    for (let y = 0; y < height; y++) {
+      while (head < tail && queue[head] < y - 2*r) head++;
+      while (head < tail && horizontal[queue[tail-1]*width+x] <= horizontal[y*width+x]) tail--;
+      queue[tail++] = y;
+      if (y < 2*r) continue;
+      const node = sorted[horizontal[queue[head]*width+x]];
+      counts[node]++;
+      sums[node] += coc[(y-r)*width+x];
+    }
+  }
+  const aggregate = timings ? performance.now() : 0;
+  // Ancestors get the samples, never a child's veto.
+  for (const p of sorted) {
+    const q = parent[p];
+    if (p === q) continue;
+    counts[q] += counts[p];
+    sums[q] += sums[p];
+  }
+  if (timings) {
+    timings.bottomHorizontalMs = vertical - start;
+    timings.bottomVerticalMs = aggregate - vertical;
+    timings.bottomAggregateMs = performance.now() - aggregate;
+  }
+  const mean = total / coc.length;
+  return { lower: Math.fround(mean * BOTTOM_LOWER), upper: Math.fround(mean * BOTTOM_UPPER) };
+}
+
 
 /** Always stabilize the work grid with a 3x3 grayscale morphological Closing
  * before the rim-mean Volume Closing is evaluated. This bridges isolated
@@ -63,6 +130,8 @@ export function applyStfVolumeMorphologicalClosing3InPlace(
 export function volumeCloseGrayscaleInPlace(
   values: Float32Array, width: number, height: number, volumeThreshold: number,
   support?: Float32Array,
+  bottomCoC?: Float32Array,
+  timings?: GapTimings,
 ): void {
   const pixels = width * height;
   if (!Number.isSafeInteger(pixels) || pixels < 1 || values.length !== pixels ||
@@ -72,6 +141,7 @@ export function volumeCloseGrayscaleInPlace(
     throw new Error("STF Volume Closing parameters are invalid.");
   }
   if (volumeThreshold === 0 || pixels <= 1) return;
+  const treeStart = timings ? performance.now() : 0;
   const histogram = new Uint32Array(LEVEL_COUNT);
   const levels = new Uint16Array(pixels);
   for (let i = 0; i < pixels; i++) {
@@ -174,6 +244,12 @@ export function volumeCloseGrayscaleInPlace(
       supportSum[p] = totalSupport;
     }
   }
+  if (timings) timings.treeMs = performance.now() - treeStart;
+  // Tree construction has finished. uf, supportSum and area are dead.
+  const limits = bottomCoC
+    ? bottomStatistics(width, height, sorted, parent, uf, supportSum, area, bottomCoC, timings)
+    : null;
+  const propagation = timings ? performance.now() : 0;
   // Parents precede children in reverse sorted order. No pixel may be lowered.
   for (let i = pixels - 1; i >= 0; i--) {
     const p = sorted[i];
@@ -184,17 +260,26 @@ export function volumeCloseGrayscaleInPlace(
         values[p] = Math.max(values[p], values[parent[p]]);
         continue;
       }
+      // Modulate only the lift of this component, once per plateau.
+      let factor = 1;
+      if (limits && uf[p] >= BOTTOM_MIN_AREA) {
+        const mean = Math.fround(supportSum[p] / uf[p]);
+        // Lower endpoint takes precedence if both relative limits are zero.
+        if (mean > limits.lower) {
+          if (mean >= limits.upper) continue;
+          factor = (limits.upper - mean) / (limits.upper - limits.lower);
+        }
+      }
       // Use the mean of the ORIGINAL exterior rim only for a true rise.
       const rimMean = rimEdges[p] > 0 ? rimSum[p] / rimEdges[p] : values[parent[p]];
       const target = Math.max(values[p], values[parent[p]], rimMean);
       // 100% for cost <= T/2, zero at T, linear in between.
       const strength = Math.min(1, 2 * (1 - cost[p] / volumeThreshold));
-      values[p] += strength * (target - values[p]);
+      values[p] += factor * strength * (target - values[p]);
     }
   }
-
+  if (timings) timings.propagationMs = performance.now() - propagation;
 }
-
 
 /** The work-grid geometry is part of the persisted delta's identity. */
 export function resolveStfVolumeWorkingDimensions(
@@ -289,6 +374,7 @@ export function interpolateStfVolumeUnitRatioInPlace(
   support?: Float32Array,
   preparedGrid?: Float32Array,
   timings?: GapTimings,
+  bottomCoC?: Float32Array,
 ): { workingWidth: number; workingHeight: number; volumeThreshold: number; delta?: Float32Array } {
   const pixels = width * height;
   if (!Number.isSafeInteger(pixels) || pixels < 1 || !Number.isInteger(width) || width < 1 ||
@@ -323,12 +409,11 @@ export function interpolateStfVolumeUnitRatioInPlace(
   applyStfVolumeMorphologicalClosing3InPlace(reduced, workingWidth, workingHeight);
   const beforeClosing = reduced.slice();
   const tree = timings ? performance.now() : 0;
-  volumeCloseGrayscaleInPlace(reduced, workingWidth, workingHeight, volumeThreshold, density);
+  volumeCloseGrayscaleInPlace(reduced, workingWidth, workingHeight, volumeThreshold, density, bottomCoC, timings);
   const expand = timings ? performance.now() : 0;
   if (timings) {
     timings.reduceMs = bridge - start;
     timings.bridgeMs = tree - bridge;
-    timings.treeMs = expand - tree;
   }
   if (workingPixels === pixels) {
     for (let i = 0; i < pixels; i++) {

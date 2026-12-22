@@ -140,7 +140,7 @@ export class StfAdditionalBlurWorkerClient {
       return new Float32Array(asBuffer(r.unitRatioBuffer, "Gaussian Gate"));
     });
   }
-  volumeClose(values: Float32Array, width: number, height: number, captureDelta = false,
+  volumeClose(values: Float32Array, width: number, height: number, bottomCoC: Float32Array, captureDelta = false,
     volumePerMP = 160,
     gaussianStrength: StfGateGaussianStrength = "off",
     gaussianBackend: StfGaussianBackendChoice = "auto"): Promise<{
@@ -148,8 +148,10 @@ export class StfAdditionalBlurWorkerClient {
     info: { workingWidth: number; workingHeight: number; volumeThreshold: number };
   }> {
     const unitRatioBuffer = values.buffer as ArrayBuffer;
+    // Only the private gate is transferred. Keep the cached grid attached.
+    if (unitRatioBuffer === bottomCoC.buffer) throw new Error("Aliased STF Closing buffers.");
     return this.request("volume-close-result", {
-      type: "volume-close", width, height, unitRatioBuffer, captureDelta, volumePerMP, gaussianStrength, gaussianBackend,
+      type: "volume-close", width, height, unitRatioBuffer, bottomCoC, captureDelta, volumePerMP, gaussianStrength, gaussianBackend,
     }, [unitRatioBuffer]).then((r: StfAdditionalBlurWorkerVolumeClosingResponse) => {
       checkVersion(r.protocolVersion);
       if (captureDelta && !r.deltaBuffer) throw new Error("STF Volume Closing Worker did not return delta.");

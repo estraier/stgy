@@ -164,3 +164,38 @@ test("Border contact blocks a whole basin even at maximum support without losing
   expect(map[8 * w + 9]).toBe(0.5);
   expect(map[8]).toBe(0.5);
 });
+
+describe("Production Bottom CoC", () => {
+  // A flat rectangle leaves exactly n samples in its one-row interior.
+  function fill(n: number, inner: number, threshold = 1000) {
+    const w = n + 10, h = 11;
+    const a = new Float32Array(w*h).fill(1);
+    for (let y = 2; y < 9; y++) a.fill(0.25, y*w+2, y*w+8+n);
+    const coc = new Float32Array(w*h).fill(0.5);
+    // Balance the interior against distant pixels to keep the global mean 0.5.
+    coc.fill(1-inner, 0, n);
+    coc.fill(inner, 5*w+5, 5*w+5+n);
+    volumeCloseGrayscaleInPlace(a, w, h, threshold, undefined, coc);
+    return a[5*w+5];
+  }
+  test("3px inset, inclusive 30px minimum and linear suppression", () => {
+    expect(fill(29, 1)).toBe(1);
+    expect(fill(30, 1)).toBe(0.25);
+    expect(fill(31, 1)).toBe(0.25);
+    expect(fill(30, 0.45)).toBe(1);
+    expect(fill(30, 0.65)).toBe(0.25);
+    expect(fill(30, 0.55)).toBeCloseTo(0.625, 6);
+    expect(fill(30, 0.5)).toBeCloseTo(0.8125, 6);
+    // Volume = 36 * 7 * .75 = 189, so the ordinary strength is 50%.
+    expect(fill(30, 0.55, 252)).toBeCloseTo(0.4375, 6);
+  });
+  test("a zero global mean keeps the lift and invalid samples are rejected", () => {
+    const gate = new Float32Array(400).fill(1);
+    for (let y = 3; y < 17; y++) gate.fill(0, y*20+3, y*20+17);
+    const grid = new Float32Array(400);
+    volumeCloseGrayscaleInPlace(gate, 20, 20, 1000, undefined, grid);
+    expect(gate[210]).toBe(1);
+    grid[0] = NaN;
+    expect(() => volumeCloseGrayscaleInPlace(gate, 20, 20, 1000, undefined, grid)).toThrow();
+  });
+});

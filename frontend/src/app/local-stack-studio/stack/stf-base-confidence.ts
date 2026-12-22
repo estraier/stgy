@@ -4,13 +4,15 @@
  */
 import {
   buildStfPreVolumeClosingLogRatioInto, STF_RAW_RATIO_ALGORITHM_VERSION,
-  deriveStfFiniteMedian,
+  gapSupportQuantiles,
   normalizeStfLogRatioBufferInPlace,
 } from "./stf-additional-blur";
 import {
   applyStfCoCLowTexturePenaltyInPlace, applyStfCoCGaussianInPlace, buildStfCoCGaussianCacheKey, buildStfRawOverCoC2Into,
   STF_COC_LOW_TEXTURE_ALGORITHM_VERSION,
 } from "./stf-coc-rms";
+import { reduceGapGrid } from "./stf-gap-density";
+import { resolveStfVolumeWorkingDimensions } from "./stf-volume-closing";
 import type { StfCoCGaussianBackend } from "./stf-coc-rms";
 
 /** Only aligned real-frame analysis determines base confidence. */
@@ -18,6 +20,19 @@ export function buildStfBaseConfidenceCacheKey(realAnalysisKey: string): string 
   if (!realAnalysisKey) throw new Error("STF base confidence cache identity is invalid.");
   return JSON.stringify(["stf-base-confidence-raw-coc-p3p97-v7", STF_RAW_RATIO_ALGORITHM_VERSION,
     STF_COC_LOW_TEXTURE_ALGORITHM_VERSION, buildStfCoCGaussianCacheKey(realAnalysisKey)]);
+}
+
+export function bottomCoCIdentity<T extends { analysisKey: string; width: number; height: number }>(identity: T) {
+  const { width, height, analysisKey } = identity;
+  const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height);
+  return { ...identity, width: workingWidth, height: workingHeight,
+    analysisKey: JSON.stringify(["stf-bottom-coc-p3p97-f32-bin-v1", width, height, analysisKey]) };
+}
+
+export function compactBottomCoC(map: Float32Array, width: number, height: number,
+  bounds?: { lower: number; upper: number }) {
+  const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height);
+  return reduceGapGrid(map, width, height, workingWidth, workingHeight, bounds);
 }
 
 export type StfBaseConfidenceEvidence = {
@@ -42,6 +57,7 @@ export type StfBaseConfidenceEvidence = {
 
 export type StfBaseConfidenceResult = {
   confidence: Float32Array;
+  bottomCoC: Float32Array;
 };
 
 /** Finish independent CoC correction before raw ratio. Once the max-F
@@ -68,8 +84,12 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   evidence.onTiming?.(`CoC Gaussian 21 [${backend}]`, performance.now() - gaussianStartedAt);
 
   const medianStartedAt = evidence.onTiming ? performance.now() : 0;
-  const cocEpsilon = Math.max(1e-12, deriveStfFiniteMedian(coc, maxFBaseline) / 32);
-  evidence.onTiming?.("CoC P50", performance.now() - medianStartedAt);
+  const [lower, median, upper] = gapSupportQuantiles(coc, maxFBaseline);
+  const cocEpsilon = Math.max(1e-12, median / 32);
+  evidence.onTiming?.("CoC P3/P50/P97", performance.now() - medianStartedAt);
+  const gridStartedAt = evidence.onTiming ? performance.now() : 0;
+  const bottomCoC = compactBottomCoC(coc, width, height, { lower, upper });
+  evidence.onTiming?.("Bottom CoC normalize + reduction", performance.now() - gridStartedAt);
   // The original baseline is dead. Directly generate the second Sobel here,
   // with no fifth full-resolution map in the common multi-MP path.
   const rawStartedAt = evidence.onTiming ? performance.now() : 0;
@@ -85,5 +105,5 @@ export function buildStfBaseConfidenceFromEvidence(evidence: StfBaseConfidenceEv
   // The raw logarithm has been consumed by quotient generation. Its coarse
   // buffer can serve as the P3/P97 selection workspace (no 68-MiB copy).
   normalizeStfLogRatioBufferInPlace(confidence, evidence.onTiming, rawLogRatio);
-  return { confidence };
+  return { confidence, bottomCoC };
 }

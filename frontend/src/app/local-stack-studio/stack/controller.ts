@@ -4278,7 +4278,7 @@ let stfGateCache = null;
 function resetStfGateCache() { stfGateCache = null; }
 function stfGateCacheBytes(cache) {
   const buffers = new Set();
-  for (const value of [cache?.analysisMap, cache?.closedConfidence, cache?.manualMask,
+  for (const value of [cache?.bottomCoC, cache?.analysisMap, cache?.closedConfidence, cache?.manualMask,
     cache?.mergedSource, cache?.shapedGate, cache?.blurProtectionGate, cache?.graphCutMask,
     cache?.restoreFeatherGate]) {
     if (value?.buffer) buffers.add(value.buffer);
@@ -4292,10 +4292,13 @@ function canCacheStfBuffer(cache, buffer) {
   // A postprocessed Gate sometimes aliases its already-cached ratio buffer.
   // Counting the same ArrayBuffer twice would reject an otherwise free cache
   // entry, forcing needless Graph Cut / Sigmoid / expansion work on the next run.
-  const buffers = [cache.analysisMap, cache.closedConfidence, cache.manualMask, cache.mergedSource,
+  const buffers = [cache.bottomCoC, cache.analysisMap, cache.closedConfidence, cache.manualMask, cache.mergedSource,
     cache.shapedGate, cache.blurProtectionGate, cache.graphCutMask, cache.restoreFeatherGate];
   const alreadyOwned = buffers.some((value) => value?.buffer === buffer.buffer);
-  return stfGateCacheBytes(cache) + (alreadyOwned ? 0 : buffer.buffer.byteLength) <= STF_GATE_CACHE_MAX_BYTES;
+  // Only the dedicated <=2MP grid has its own allowance. Do not evict
+  // a full-resolution gate or lend unused grid space to other entries.
+  const gridBytes = Math.min(cache.bottomCoC?.buffer.byteLength ?? 0, 2_000_000 * 4);
+  return stfGateCacheBytes(cache) + (alreadyOwned ? 0 : buffer.buffer.byteLength) <= STF_GATE_CACHE_MAX_BYTES + gridBytes;
 }
 
 // Prioritize the session-owned diagnostic/base confidence map over derived masks.
@@ -4371,7 +4374,7 @@ function finalizeStfBasicGate(values, width, height, outputColorSpace) {
 
 // Both the ordinary Gate and EXP run the same built Worker, with the URL
 // revision changed whenever its protocol changes (rather than a stale cached JS).
-const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-gap-window-v57-20261221";
+const STF_ADDITIONAL_BLUR_WORKER_REVISION = "stf-bottom-fixed-v63-20261222";
 
 /** Centralize the identical Worker configuration used by all EXP analyses and
  * adopted base confidence. Gate shaping uses a separate lazy pool because
@@ -4514,8 +4517,9 @@ async function renderStfCoCRmsDiagnostic(
   sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan,
   width, height, outputColorSpace,
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void } | null,
+  forBottom = false,
 ) {
-  const modeName = "EXP (CoC)";
+  const modeName = forBottom ? "Bottom CoC recovery" : "EXP (CoC)";
   const startedAt = performance.now();
   const [algorithm, poolModule, coc] = await Promise.all([
     import("./stf-additional-blur"), import("./stf-additional-blur-pool"), import("./stf-coc-rms"),
@@ -4528,7 +4532,7 @@ async function renderStfCoCRmsDiagnostic(
   });
   const diagnosticKey = coc.buildStfCoCGaussianCacheKey(
     `${normalKey}:exp-coc2-signed-rms-fweight2-p3p97-v3:${coc.STF_COC_LOW_TEXTURE_ALGORITHM_VERSION}`);
-  if (!stfGateCache || stfGateCache.key !== diagnosticKey) {
+  if (!forBottom && (!stfGateCache || stfGateCache.key !== diagnosticKey)) {
     resetStfGateCache();
     stfGateCache = { key: diagnosticKey, analysisMap: null, closedConfidence: null,
       manualMask: null, manualMaskKey: null, mergedSource: null, mergedSourceWeightsKey: null,
@@ -4536,12 +4540,12 @@ async function renderStfCoCRmsDiagnostic(
       shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.analysisMap;
+  let score = forBottom ? null : stfGateCache.analysisMap;
   if (!score) {
     score = await restoreStfAnalysisMap(identity);
-    if (score) retainStfAnalysisMap(stfGateCache, score);
+    if (score && !forBottom) retainStfAnalysisMap(stfGateCache, score);
   }
-  if (score) return finalizeStfBasicGate(score, width, height, outputColorSpace);
+  if (score) return forBottom ? score : finalizeStfBasicGate(score, width, height, outputColorSpace);
 
   const gaussianBackendPending = coc.prepareStfCoCGaussianBackend();
   const jobs = buildLinearMergeStripeJobs(width, height);
@@ -4571,6 +4575,7 @@ async function renderStfCoCRmsDiagnostic(
     const gaussianBackend = coc.applyStfCoCGaussianInPlace(score, width, height, baseline, await gaussianBackendPending);
     infoTrace?.add(`STF CoC Gaussian 21 [${gaussianBackend}]`, performance.now() - gaussianStartedAt, "Merge");
     algorithm.normalizeStfLogRatioBufferInPlace(score, undefined, baseline);
+    if (forBottom) return score;
     retainStfAnalysisMap(stfGateCache, score);
     void persistStfAnalysisMap(identity, score);
   } finally {
@@ -4671,6 +4676,7 @@ async function getOrBuildStfBaseConfidence(
   width, height,
   infoTrace: { add: (label: string, durationMs: number, includedIn?: string) => void;
     performanceDetails?: string[] } | null = null,
+  artifact: "confidence" | "bottomCoC" = "confidence",
 ) {
   const modeName = "STF base confidence";
   const phaseStartedAt = performance.now();
@@ -4697,7 +4703,30 @@ async function getOrBuildStfBaseConfidence(
       shapedGate: null, shapedGateKey: null, blurProtectionGate: null, blurProtectionGateKey: null };
   }
   const identity = { sessionId, sessionCreatedAt, analysisKey: diagnosticKey, width, height };
-  let score = stfGateCache.analysisMap;
+  const owner = stfGateCache;
+  const gridIdentity = base.bottomCoCIdentity(identity);
+  // The Closing caller requests this artifact only after a delta miss.
+  // A legacy or partially written pair must not replace the live base cache.
+  if (artifact === "bottomCoC") {
+    if (owner.bottomCoC) {
+      mark("Bottom CoC [RAM hit]", phaseStartedAt);
+      return owner.bottomCoC;
+    }
+    const lookup = performance.now();
+    let grid = await restoreStfAnalysisMap(gridIdentity);
+    mark("Bottom CoC IDB lookup [" + (grid ? "hit" : "miss") + "]", lookup);
+    if (!grid) {
+      const recovery = performance.now();
+      const normalized = await renderStfCoCRmsDiagnostic(sessionId, sessionCreatedAt,
+        alignmentPlan, matrices, inputInfos, mergePlan, width, height, null, infoTrace, true);
+      grid = base.compactBottomCoC(normalized, width, height);
+      void persistStfAnalysisMap(gridIdentity, grid);
+      mark("Bottom CoC recovery", recovery);
+    }
+    owner.bottomCoC = grid;
+    return grid;
+  }
+  let score = owner.analysisMap;
   if (score) {
     mark("base confidence [RAM hit]", phaseStartedAt);
     return score;
@@ -4706,7 +4735,7 @@ async function getOrBuildStfBaseConfidence(
   score = await restoreStfAnalysisMap(identity);
   mark(`base confidence IDB lookup [${score ? "hit" : "miss"}]`, idbStartedAt);
   if (score) {
-    retainStfAnalysisMap(stfGateCache, score);
+    retainStfAnalysisMap(owner, score);
     mark("base confidence total [IDB hit]", phaseStartedAt);
     return score;
   }
@@ -4782,9 +4811,11 @@ async function getOrBuildStfBaseConfidence(
     });
     score = composed.confidence;
     if (infoTrace) infoTrace.performanceDetails?.push(
-      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch. CoC penalty runs first (generic fallback may allocate scratch while Fine/Coarse are live); CoC Gaussian 21, P50 and second Sobel reuse dead max-F baseline. Independent raw P80 uses exact radix + horizontal row ring twice for normal multi-MP radii 1–4; the weighted numerator and logarithmic ratio are fused; dead Coarse serves final P3-P97 scratch. Unusual inputs retain the existing fallback. Excludes caches, Worker scratch, Gaussian WASM linear memory.`);
-    retainStfAnalysisMap(stfGateCache, score);
+      `Sobel/CoC: 4 Float32 evidence maps = ${(width * height * 16 / 1048576).toFixed(1)} MiB; large nonnegative CoC/confidence percentiles use bounded exact radix scratch. CoC penalty runs first (generic fallback may allocate scratch while Fine/Coarse are live); CoC Gaussian 21, quantile fallback and second Sobel reuse dead max-F baseline. Independent raw P80 uses exact radix + horizontal row ring twice for normal multi-MP radii 1–4; the weighted numerator and logarithmic ratio are fused; dead Coarse serves final P3-P97 scratch. Unusual inputs retain the existing fallback. Bottom CoC grid = ${(composed.bottomCoC.byteLength / 1048576).toFixed(2)} MiB. Excludes other caches, Worker scratch, Gaussian WASM linear memory.`);
+    retainStfAnalysisMap(owner, score);
+    owner.bottomCoC = composed.bottomCoC;
     void persistStfAnalysisMap(identity, score);
+    void persistStfAnalysisMap(gridIdentity, composed.bottomCoC);
     mark("raw/CoC + P3-P97 [fresh]", composeStartedAt);
     mark("base confidence total [fresh]", phaseStartedAt);
   } finally {
@@ -4878,7 +4909,9 @@ async function mergeStfWithPostprocess(
   // Gaussian/USM changes the very input to Volume Closing, including the
   // stored positive delta. Never reuse a delta or downstream graph-cut mask
   // computed for another Gaussian setting or for the pre-Phase-3 algorithm.
-  const closingKey = `${gateKey}:gaussian-before-closing-usm75-v1:${plan.gaussian}:volume-window50-g4-depth01-v1:gap-guard:${volumePerMP}`;
+  const loadBottomCoC = () => getOrBuildStfBaseConfidence(
+    sessionId, sessionCreatedAt, alignmentPlan, matrices, inputInfos, mergePlan, width, height, infoTrace, "bottomCoC");
+  const closingKey = `${gateKey}:gaussian-before-closing-usm75-v1:${plan.gaussian}:volume-window50-g4-depth01-v1:bottom-f32-r3-a30-90-130-v1:gap-guard:${volumePerMP}`;
   if (cache.volumeGuardKey !== closingKey) {
     cache.volumeGuardKey = closingKey;
     cache.closedConfidence = null;
@@ -4971,7 +5004,11 @@ async function mergeStfWithPostprocess(
       for (const [stage, ms] of [
         ["Support reduction", metrics.supportReduceMs], ["Window mean", metrics.windowMs],
         ["Support normalization", metrics.normalizeMs], ["Closing reduction", metrics.reduceMs],
-        ["3x3 Closing", metrics.bridgeMs], ["Component tree", metrics.treeMs], ["Delta expansion", metrics.expandMs],
+        ["3x3 Closing", metrics.bridgeMs], ["Component tree", metrics.treeMs],
+        ["Bottom ranks + horizontal maximum", metrics.bottomHorizontalMs],
+        ["Bottom vertical maximum", metrics.bottomVerticalMs],
+        ["Bottom component aggregation", metrics.bottomAggregateMs],
+        ["Closing propagation", metrics.propagationMs], ["Delta expansion", metrics.expandMs],
       ] as const) {
         if (ms !== undefined) infoTrace.add(`${prefix} ${stage}`, ms, "Merge");
       }
@@ -5005,6 +5042,7 @@ async function mergeStfWithPostprocess(
     const closingStartedAt = performance.now();
     if (volumePerMP === 0) return gaussianBeforeClosing(plan.gaussian === "off" ? values : values.slice());
     const cachedDelta = await restoreStfVolumeDelta(volumeDeltaIdentity);
+    const bottomCoC = cachedDelta ? null : await loadBottomCoC();
     const p = await ensurePool();
     if (cachedDelta) {
       const callStartedAt = infoTrace ? performance.now() : 0;
@@ -5020,7 +5058,7 @@ async function mergeStfWithPostprocess(
     // The worker transfers only the <=2MP positive difference in addition to
     // the ordinary closed map. Keep base confidence untransferred and reusable.
     const callStartedAt = infoTrace ? performance.now() : 0;
-    const closed = await p.volumeClose(values.slice(), width, height, true, volumePerMP, plan.gaussian);
+    const closed = await p.volumeClose(values.slice(), width, height, bottomCoC!, true, volumePerMP, plan.gaussian);
     if (infoTrace) recordPhase5AWorker(`Closing [fresh, ${plan.gaussian}]`, closed.timings,
       performance.now() - callStartedAt);
     if (closed.delta) {
@@ -5064,11 +5102,12 @@ async function mergeStfWithPostprocess(
       if (volumePerMP === 0) {
         activeRatio = await gaussianBeforeClosing(adjusted);
       } else {
+        const bottomCoC = await loadBottomCoC();
         const p = await ensurePool();
         setProgress("STF applying Volume Closing to Manual gamma...");
         const manualClosingStartedAt = performance.now();
         const callStartedAt = infoTrace ? performance.now() : 0;
-        const closed = await p.volumeClose(adjusted, width, height, false, volumePerMP, plan.gaussian);
+        const closed = await p.volumeClose(adjusted, width, height, bottomCoC, false, volumePerMP, plan.gaussian);
         activeRatio = closed.values;
         if (infoTrace) recordPhase5AWorker(`Closing [Manual fresh, ${plan.gaussian}]`, closed.timings,
           performance.now() - callStartedAt);

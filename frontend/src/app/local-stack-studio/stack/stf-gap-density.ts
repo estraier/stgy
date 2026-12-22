@@ -1,12 +1,23 @@
 import { applyStfGateScaledLog, createStfGateScaledLog, gapSupportQuantiles } from "./stf-additional-blur";
 
 export type GapTimings = Partial<Record<"supportReduceMs" | "windowMs" | "normalizeMs" |
+  "bottomHorizontalMs" | "bottomVerticalMs" | "bottomAggregateMs" | "propagationMs" |
   "reduceMs" | "bridgeMs" | "treeMs" | "expandMs", number>>;
 
 // Bin in source order. Each output row needs only W double accumulators.
 // The source interval mapping to column i starts at ceil(i*w/W).
-export function reduceGapGrid(src: Float32Array, w: number, h: number, W: number, H: number) {
-  if (w === W && h === H) return src.slice();
+export function reduceGapGrid(src: Float32Array, w: number, h: number, W: number, H: number,
+  bounds?: { lower: number; upper: number }) {
+  const lower = bounds?.lower ?? 0;
+  const range = (bounds?.upper ?? 1) - lower;
+  const normalize = (v: number) => Math.fround(Math.max(0, Math.min(1, (v - lower) / range)));
+  if (bounds && !(range > 1e-12)) return new Float32Array(W * H).fill(0.5);
+  if (w === W && h === H) {
+    if (!bounds) return src.slice();
+    const result = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i++) result[i] = normalize(src[i]);
+    return result;
+  }
   const grid = new Float32Array(W * H);
   const bins = new Uint32Array(w), widths = new Uint32Array(W);
   for (let x = 0; x < w; x++) bins[x] = Math.floor(x * W / w);
@@ -18,7 +29,12 @@ export function reduceGapGrid(src: Float32Array, w: number, h: number, W: number
     sums.fill(0);
     for (; y < end; y++) {
       const row = y * w;
-      for (let x = 0; x < w; x++) sums[bins[x]] += src[row + x];
+      if (bounds) {
+        // Match storing normalized samples in Float32 before Float64 accumulation.
+        for (let x = 0; x < w; x++) sums[bins[x]] += normalize(src[row + x]);
+      } else {
+        for (let x = 0; x < w; x++) sums[bins[x]] += src[row + x];
+      }
     }
     for (let x = 0; x < W; x++) grid[j * W + x] = sums[x] / (rows * widths[x]);
   }

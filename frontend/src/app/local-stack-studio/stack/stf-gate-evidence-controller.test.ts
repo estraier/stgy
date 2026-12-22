@@ -132,7 +132,13 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP and producti
   }
   const oldSize = disk.size;
   const a = await run();
-  expect(disk.size).toBe(oldSize + 1); // Only base confidence is persisted.
+  const loadGrid = () => vm.runInContext(
+    "getOrBuildStfBaseConfidence('session',123,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height,null,'bottomCoC')",
+    context) as Promise<Float32Array>;
+  const gridKey = base.bottomCoCIdentity({ width, height, analysisKey: base.buildStfBaseConfidenceCacheKey(alignmentKey) }).analysisKey;
+  expect(disk.size).toBe(oldSize + 2);
+  expect(disk.get(gridKey)).toEqual(expectedPreview);
+  expect(await loadGrid()).toBe(context.stfGateCache.bottomCoC);
   expect(a).toEqual(expected);
   expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
   expect(await run(0.4)).toBe(a);
@@ -140,12 +146,21 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP and producti
   expect(await run(0.5,true)).toBe(a);
   expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
   context.stfGateCache = null;
-  expect(await run()).toEqual(a); // IDB only
+  const restored = await run();
+  expect(restored).toEqual(a);
+  expect(context.stfGateCache.bottomCoC == null).toBe(true);
+  expect(await loadGrid()).toEqual(expectedPreview);
   expect(events).toEqual(["dense-max-F","full-Sobel-CoC"]);
   const preview = await vm.runInContext(
     "renderStfCoCRmsDiagnostic('session',123,{},[],[{fNumber:2},{fNumber:4}],mergePlan,width,height,'srgb',null)",context);
   expect(preview).toEqual(expectedPreview);
   expect(events).toEqual(["dense-max-F","full-Sobel-CoC","dense-max-F","CoC-only"]);
+  context.stfGateCache = null;
+  const active = await run();
+  disk.delete(gridKey);
+  expect(await loadGrid()).toEqual(expectedPreview); // EXP map recovery
+  expect(await run()).toBe(active);
+  expect(disk.get(gridKey)).toEqual(expectedPreview);
   alignmentKey = "aligned-B";
   expect(await run()).toEqual(expected);
   expect(events.slice(-2)).toEqual(["dense-max-F","full-Sobel-CoC"]);
@@ -154,4 +169,10 @@ test.each(["JS", "WASM"] as const)("Fixed CoC Gaussian 21 [%s]: EXP and producti
   expect(preparations).toBe(3); // no prepare on RAM/IDB hits
   expect(wasmRuns).toBe(backendName === "WASM" ? 3 : 0);
   expect(disk.has(base.buildStfBaseConfidenceCacheKey("aligned-A"))).toBe(true);
+  disk.clear();
+  context.stfGateCache.bottomCoC = null;
+  const before = context.stfGateCache.analysisMap;
+  expect(await loadGrid()).toEqual(expectedPreview);
+  expect(events.slice(-2)).toEqual(["dense-max-F","CoC-only"]);
+  expect(await run()).toBe(before);
 });

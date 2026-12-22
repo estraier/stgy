@@ -273,6 +273,10 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       const timings = phase5AMetrics(values.byteLength);
       // Sample the unblurred confidence before the in-place Gaussian.
       const { workingWidth, workingHeight } = resolveStfVolumeWorkingDimensions(width, height);
+      if (!(message.bottomCoC instanceof Float32Array) ||
+          message.bottomCoC.length !== workingWidth * workingHeight) {
+        throw new Error("Invalid STF Bottom CoC geometry.");
+      }
       const reuseGrid = (message.gaussianStrength ?? "off") === "off";
       const grid = reduceGapGrid(values, width, height, workingWidth, workingHeight);
       timings.supportReduceMs = performance.now() - phase5AStartedAt;
@@ -284,7 +288,7 @@ workerScope.onmessage = async (event: MessageEvent<StfAdditionalBlurWorkerReques
       }
       const closingStartedAt = performance.now();
       const { delta, ...info } = interpolateStfVolumeUnitRatioInPlace(values, width, height,
-        undefined, message.volumePerMP, Boolean(message.captureDelta), support, reuseGrid ? grid : undefined, timings);
+        undefined, message.volumePerMP, Boolean(message.captureDelta), support, reuseGrid ? grid : undefined, timings, message.bottomCoC);
       timings.closingMs = performance.now() - closingStartedAt;
       const deltaBuffer = delta?.buffer as ArrayBuffer | undefined;
       timings.deltaBytes = deltaBuffer?.byteLength ?? 0;

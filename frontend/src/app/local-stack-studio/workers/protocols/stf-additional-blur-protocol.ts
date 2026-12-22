@@ -2,7 +2,7 @@
 import type { GapTimings } from "../../stack/stf-gap-density";
 import type { StfGateGaussianStrength } from "../../stack/stf-gate-gaussian";
 import type { StfGaussianBackendChoice } from "../../stack/stf-gate-gaussian-wasm";
-export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-gap-window-v57-20261221";
+export const STF_ADDITIONAL_BLUR_PROTOCOL_VERSION = "stf-bottom-fixed-v63-20261222";
 
 export type StfAdditionalBlurWorkerAlignmentPlan = {
   normalizationMode: "feature-match" | "center-crop" | "center-fit" | "center-fill" | "top-left-fill";
@@ -34,7 +34,7 @@ export type StfAdditionalBlurWorkerRequest =
   | { type: "gate-gaussian"; requestId: number; width: number; height: number;
       unitRatioBuffer: ArrayBuffer; gaussianStrength: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "volume-close"; requestId: number; width: number; height: number;
-      unitRatioBuffer: ArrayBuffer; captureDelta?: boolean;
+      unitRatioBuffer: ArrayBuffer; bottomCoC: Float32Array; captureDelta?: boolean;
       volumePerMP: number;
       gaussianStrength?: StfGateGaussianStrength; gaussianBackend?: StfGaussianBackendChoice }
   | { type: "volume-apply-delta"; requestId: number; width: number; height: number;

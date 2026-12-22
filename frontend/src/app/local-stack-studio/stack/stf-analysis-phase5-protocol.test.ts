@@ -112,7 +112,12 @@ test("real Worker and Client agree on dense baseline and evidence-only transfers
   const originalWorker = globalThis.Worker;
   class LocalWorker {
     onmessage?: (event: { data: unknown }) => void;
-    postMessage(message: WireMessage) {
+    postMessage(message: WireMessage, transfer: ArrayBuffer[] = []) {
+      if (message.type === "volume-close") {
+        expect(transfer).toHaveLength(1);
+        expect(transfer[0]).toBe(message.unitRatioBuffer);
+        expect(transfer[0]).not.toBe((message.bottomCoC as Float32Array).buffer);
+      }
       void h.send(message).then((response) => this.onmessage?.({ data: response }));
     }
     terminate() {}
@@ -144,11 +149,16 @@ test("real Worker and Client agree on dense baseline and evidence-only transfers
     expect(fused.coarseSamples.length).toBeGreaterThan(0);
     expect(fused.fine.some(v => v > 0)).toBe(true);
     const gate = Float32Array.from({ length: width * height }, (_, i) => (i % 17) / 16);
-    const fresh = await client.volumeClose(gate.slice(), width, height, true, 160, "off");
+    const grid = new Float32Array(width * height).fill(0.5);
+    const fresh = await client.volumeClose(gate.slice(), width, height, grid, true, 160, "off");
+    expect(grid.byteLength).toBe(width * height * 4);
+    expect(fresh.timings?.bottomAggregateMs).toBeGreaterThanOrEqual(0);
+    expect(fresh.timings?.propagationMs).toBeGreaterThanOrEqual(0);
     expect(fresh.timings?.windowMs).toBeGreaterThanOrEqual(0);
     expect(h.messages.at(-1)!.transferCount).toBe(2);
     const restored = await client.applyVolumeDelta(gate.slice(), width, height, fresh.delta!, "off");
     expect(restored).toEqual(fresh.values);
+    await expect(client.volumeClose(gate.slice(), width, height, new Float32Array(1))).rejects.toThrow(/Bottom CoC/);
     const before = h.reads.length;
     await expect(client.analyzeRawCoC2Stripe(job, 0)).rejects.toThrow("noise floor is invalid");
     expect(h.reads.length).toBe(before);
