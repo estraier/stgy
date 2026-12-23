@@ -466,6 +466,64 @@ export async function writeCanonicalLinearImage(
 }
 
 
+export function encodeAppliedInput(linear: Float32Array, width: number, height: number): Uint16Array<ArrayBuffer> {
+  validateCanonicalImageShape("Apply", width, height, linear.length);
+  const stored = new Uint16Array(linear.length);
+  for (let i = 0; i < linear.length; i++) {
+    stored[i] = encodeStoredRgb16Channel(normalizeCanonicalLinearSample(linear[i]), "gamma20", CANONICAL_LINEAR_RANGE_MAX);
+  }
+  return stored;
+}
+
+// Commit pixels, dimensions, tone statistics and revision together. Queue one
+// chunk per IDB callback so structured clones do not pile up for large TIFFs.
+async function replaceImage(session: PreparedCanonicalSession, record: CanonicalImageRecord,
+  pixels: Uint16Array, signature: string): Promise<void> {
+  const { imageIndex, rowsPerChunk, width, height, chunkCount } = record;
+  const old = session.images[imageIndex];
+  const revision = session.dataRevision + 1;
+  if (!old?.complete) throw new Error("The input is no longer available.");
+  record.complete = true;
+  await new Promise<void>((resolve, reject) => {
+    const tx = session.db.transaction([SESSION_STORE, IMAGE_STORE, CHUNK_STORE], "readwrite");
+    const owners = tx.objectStore(SESSION_STORE);
+    const chunks = tx.objectStore(CHUNK_STORE);
+    let failure: unknown;
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(quotaError(failure || tx.error || new Error("Input changed during Apply.")));
+    const request = owners.get(session.id);
+    let index = 0;
+    function next() {
+      try {
+        if (index === chunkCount) {
+          for (; index < old.chunkCount; index++) chunks.delete(chunkKey(session.id, imageIndex, index));
+          tx.objectStore(IMAGE_STORE).put({ ...record, key: imageKey(session.id, imageIndex) });
+          owners.put({ ...request.result, dataRevision: revision, lastAccessAt: Date.now() });
+          return;
+        }
+        const chunkIndex = index++;
+        const startRow = chunkIndex * rowsPerChunk;
+        const rowCount = Math.min(rowsPerChunk, height - startRow);
+        const buffer = pixels.slice(startRow * width * 3, (startRow + rowCount) * width * 3).buffer;
+        chunks.put({ key: chunkKey(session.id, imageIndex, chunkIndex), sessionId: session.id,
+          imageIndex, chunkIndex, startRow, rowCount, buffer } satisfies CanonicalChunkRecord).onsuccess = next;
+      } catch (error) {
+        failure = error;
+        tx.abort();
+      }
+    }
+    request.onsuccess = () => {
+      const owner = request.result as CanonicalSessionRecord | undefined;
+      if (!owner?.complete || owner.dataRevision !== revision - 1) return tx.abort();
+      next();
+    };
+  });
+  session.chunkCache.clear();
+  session.images[imageIndex] = record;
+  session.dataRevision = revision;
+  session.filesSignature = signature;
+}
+
 export async function writeCanonicalStoredImage(
   session: PreparedCanonicalSession,
   imageIndex: number,
@@ -475,6 +533,7 @@ export async function writeCanonicalStoredImage(
   height: number,
   storedImage: Uint16Array,
   onProgress?: (message: string) => void,
+  replacementSignature?: string,
 ): Promise<CanonicalImageRecord> {
   if (!(storedImage instanceof Uint16Array)) {
     throw new Error(`Canonical input ${file.name} has an invalid stored RGB buffer.`);
@@ -495,6 +554,10 @@ export async function writeCanonicalStoredImage(
     toneStatistics: computeCanonicalToneStatisticsFromStoredRgb16(storedImage, width, height),
     complete: false,
   };
+  if (replacementSignature !== undefined) {
+    await replaceImage(session, record, storedImage, replacementSignature);
+    return record;
+  }
   await idbPut(session.db, IMAGE_STORE, { ...record, key: imageKey(session.id, imageIndex) });
 
   for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {

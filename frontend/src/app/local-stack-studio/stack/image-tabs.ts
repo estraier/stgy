@@ -24,6 +24,7 @@ export function createImageTabs<T>(
     const tab = list.children[index] as HTMLElement;
     for (const button of Array.from(list.children) as HTMLElement[]) {
       button.setAttribute("aria-selected", String(button === tab));
+      (button as HTMLElement).style.opacity = button === tab ? "1" : "0.5";
       button.tabIndex = button === tab ? 0 : -1;
     }
     panel.setAttribute("aria-labelledby", tab.id);
@@ -53,6 +54,14 @@ export function createImageTabs<T>(
     });
   }
 
+  function setStatus(index: number, edited = false, applied = false) {
+    const button = list.children[index] as HTMLButtonElement;
+    const name = index === files.length ? "Result" : files[index].name;
+    button.style.color = edited ? "#b91c1c" : applied ? "#1d4ed8" : "#000000";
+    button.title = name + (edited ? " (edited)" : applied ? " (applied)" : "");
+    button.setAttribute("aria-label", button.title);
+  }
+
   function addTab(label: string, title: string) {
     const index = list.children.length;
     const button = document.createElement("button");
@@ -62,7 +71,7 @@ export function createImageTabs<T>(
     button.setAttribute("aria-controls", panel.id);
     button.title = title;
     button.textContent = label;
-    button.className = "min-w-9 shrink-0 rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 aria-selected:bg-gray-800 aria-selected:text-white" +
+    button.className = "min-w-9 shrink-0 rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium hover:bg-gray-200" +
       (index === files.length ? " ml-2" : "");
     button.onclick = () => {
       if (active !== index || (!source.hidden && resultState !== "pending")) select(index);
@@ -77,6 +86,7 @@ export function createImageTabs<T>(
       (list.children[next] as HTMLElement).focus({ preventScroll: true });
     };
     list.append(button);
+    setStatus(index);
   }
 
   function reset(next: File[]) {
@@ -94,12 +104,10 @@ export function createImageTabs<T>(
 
   return {
     reset,
-    markEdited(edited: boolean) {
+    markEdited(edited: boolean, applied = false) {
       const isResult = active === files.length;
       if (active < 0 || (isResult && resultState !== "ready")) return;
-      const button = list.children[active] as HTMLButtonElement;
-      button.textContent = (isResult ? "Result" : String(active + 1)) + (edited ? " •" : "");
-      button.title = (isResult ? "Result" : files[active].name) + (edited ? " (edited)" : "");
+      setStatus(active, edited, applied && !isResult);
     },
     reload() {
       if (active >= 0 && active < files.length) select(active);
@@ -109,8 +117,7 @@ export function createImageTabs<T>(
       if (resultState === "absent") addTab("Result", "Result");
       resultState = "pending";
       select(files.length);
-      const button = list.children[files.length] as HTMLButtonElement;
-      button.textContent = button.title = "Result";
+      setStatus(files.length);
     },
     finish(success: boolean) {
       if (resultState !== "pending") return;

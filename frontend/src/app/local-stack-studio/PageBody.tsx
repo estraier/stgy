@@ -632,6 +632,11 @@ export default function PageBody() {
                         className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50">
                         Reset
                       </button>
+                      <button id="input-apply" type="button" hidden
+                        title="Use this image for Reset and future processing until inputs are reloaded. The original file is unchanged."
+                        className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50">
+                        Apply
+                      </button>
                       <div className="ml-auto flex flex-wrap items-center gap-2.5">
                         <select id="output-format" aria-label="Output format" className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
                           <option value="jpeg">JPEG</option>

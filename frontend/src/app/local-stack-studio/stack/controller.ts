@@ -74,7 +74,7 @@ import {
   applyExposureAndRolloffInPlace,
 } from "./linear-merge";
 import {
-  canonicalFilesSignature,
+  canonicalFilesSignature, encodeAppliedInput, type CanonicalInputInfo,
   completeCanonicalSession,
   createCanonicalSession,
   materializeCanonicalLinearImage,
@@ -279,6 +279,7 @@ const usagePanel = getElement("usage-panel");
 let processClickedThisSession = false;
 // Each selection has independent display state. Only the active image owns render caches.
 // Original File objects, Canonical storage and merge settings never receive display edits.
+const inputApply = getElement("input-apply");
 const imageReset = getElement("input-reset");
 const inputPreviews = new InputPreviewCache();
 const inputViews = new Map<File, InputView>();
@@ -290,6 +291,7 @@ const imageTabs = createImageTabs(loadInputPreview, showInputView, leaveImageVie
 });
 
 type InputView = {
+  info?: CanonicalInputInfo;
   tone: number[];
   edit?: { bytes: Blob; width: number; height: number };
   encoded?: typeof lastEncodedOutput;
@@ -307,8 +309,10 @@ function displayAdjusted() {
 function updateImageMark() {
   if (!currentStackResult) return;
   const edited = displayAdjusted() || Boolean(activeFile ? inputViews.get(activeFile)?.edit : resultView?.original);
+  inputApply.hidden = !activeFile || !edited;
+  inputApply.disabled = processingActive || inputApply.hidden;
   imageReset.disabled = processingActive || !edited || (!activeFile && Boolean(resultView?.resetting));
-  imageTabs.markEdited(edited);
+  imageTabs.markEdited(edited, Boolean(activeFile && inputPreparation?.applied.has(activeFile)));
 }
 
 function leaveImageView() {
@@ -322,6 +326,7 @@ function leaveImageView() {
     clearResult();
   }
   activeFile = null;
+  inputApply.hidden = true;
   imageReset.hidden = true;
 }
 
@@ -355,6 +360,7 @@ function showImageView(view, result) {
 function showInputView(file, { info, result }) {
   activeFile = file;
   const state = inputViews.get(file) ?? { tone: [] };
+  state.info = info;
   inputViews.set(file, state);
   showImageView({
     ...state, files: [file], metadata: info.preservedMetadata ?? null, colorSpace: chooseOutputColorSpace([info]),
@@ -517,26 +523,62 @@ function reportInputPreparation(entry, message) {
 function startInputPreparation(selectedFiles) {
   const previous = inputPreparation;
   previous?.abortController.abort();
+  if (previous?.previewOnly) queueOldSessionDeletion(previous.previewOnly);
   const generation = ++inputSelectionGeneration;
   inputPreparation = null;
   if (!selectedFiles.length) return;
   const entry = {
     generation, files: selectedFiles, abortController: new AbortController(),
     metadataPromise: null, promise: null, error: null,
-    sources: new Map(), previewReady: null,
+    sources: new Map(), applied: new Map(), previewReady: null,
   };
   inputPreparation = entry;
   const report = (message) => reportInputPreparation(entry, message);
-  entry.metadataPromise = (async () => {
-    // Do not run two expensive Canonical conversions concurrently after a
-    // rapid file selection change. The previous queue is signalled to stop.
+  const ordered = naturalSortFiles(selectedFiles);
+  const first = entry.first = ordered[0];
+  const signal = entry.abortController.signal;
+  entry.firstInfo = (async () => {
     if (previous?.promise) await previous.promise;
     if (!isCurrentInputPreparation(entry)) return null;
-    return readInputInfos(selectedFiles, null, report, entry.abortController.signal);
+    return (await readInputInfos([first], null, report, signal))[0];
+  })();
+
+  // Open one owner and write slot zero before the remaining headers are
+  // required. Workers may append to it until the full batch is sealed.
+  const firstReady = (async () => {
+    const info = await entry.firstInfo;
+    if (!info || !isCurrentInputPreparation(entry)) return null;
+    await finishPendingOldSessionDeletion();
+    if (!isCurrentInputPreparation(entry)) return null;
+    await cleanupLssTemporaryCacheOnNewSession();
+    if (!isCurrentInputPreparation(entry) || ordered.length === 1) return null;
+    return ensureCanonicalSession([first], [info], null, false, -1, report, signal,
+      (session, index) => {
+        if (!isCurrentInputPreparation(entry)) return;
+        entry.sources.set(first, { session, index });
+        entry.previewReady?.(first);
+      }, { deferCompletion: true });
+  })();
+
+  entry.metadataPromise = (async () => {
+    const info = await entry.firstInfo;
+    if (!info || !isCurrentInputPreparation(entry)) return null;
+    if (ordered.length === 1) return [info];
+    // Do not run LibRaw header probes alongside the first RAW development.
+    if (info.isRaw) await firstReady.catch(() => null);
+    if (!isCurrentInputPreparation(entry)) return null;
+    const remaining = await readInputInfos(ordered.slice(1), null, report, signal);
+    const byFile = new Map(ordered.map((file, i) => [file, i ? remaining[i - 1] : info]));
+    return selectedFiles.map(file => byFile.get(file));
   })();
   entry.promise = (async () => {
+    let prefix = null;
     try {
-      const allInfos = await entry.metadataPromise;
+      const [early, metadata] = await Promise.allSettled([firstReady, entry.metadataPromise]);
+      if (early.status === "rejected") throw early.reason;
+      prefix = early.value;
+      if (metadata.status === "rejected") throw metadata.reason;
+      const allInfos = metadata.value;
       if (!allInfos || !isCurrentInputPreparation(entry)) return null;
       let filteredFiles = selectedFiles;
       let filteredInfos = allInfos;
@@ -552,15 +594,19 @@ function startInputPreparation(selectedFiles) {
       const files = naturalSortFiles(filteredFiles);
       const infos = files.map((file) => infoByFile.get(file));
       report("Preparing canonical images...");
-      await finishPendingOldSessionDeletion();
-      if (!isCurrentInputPreparation(entry)) return null;
-      await cleanupLssTemporaryCacheOnNewSession();
-      if (!isCurrentInputPreparation(entry)) return null;
+      // STF keeps the first occurrence in selection order, which can
+      // exclude tab 1. Its pixels must not occupy a different file's slot.
+      if (prefix && files[0] !== first) {
+        entry.previewOnly = prefix;
+        prefix = null;
+      }
+      const seed = prefix;
+      prefix = null; // ensureCanonicalSession owns rollback from this point.
       const session = await ensureCanonicalSession(files, infos, currentCanonicalSession,
         files.length > 1, -1, report, entry.abortController.signal, (session, index) => {
           entry.sources.set(files[index], { session, index });
           entry.previewReady?.(files[index]);
-        });
+        }, { seed });
       if (!isCurrentInputPreparation(entry)) {
         if (session !== currentCanonicalSession) queueOldSessionDeletion(session);
         return null;
@@ -579,6 +625,7 @@ function startInputPreparation(selectedFiles) {
       }
       return null;
     } finally {
+      if (prefix) queueOldSessionDeletion(prefix);
       // Any RAW input byte buffers retained by metadata probing may be freed
       // after the Canonical queue has finished or been cancelled.
       for (const file of selectedFiles) {
@@ -600,13 +647,16 @@ async function readSelectedInputInfos(selectedFiles, orderedFiles, priorityFile 
   catch {
     // A speculative metadata read may fail transiently; Process and Manual
     // Edit can retry rather than inheriting a permanently rejected Promise.
-    return readInputInfos(orderedFiles, priorityFile);
+    allInfos = null;
   }
-  if (!allInfos) return readInputInfos(orderedFiles, priorityFile);
+  if (!allInfos) {
+    const retry = await readInputInfos(orderedFiles, priorityFile);
+    return retry.map((info, i) => entry.applied.get(orderedFiles[i])?.info ?? info);
+  }
   const infoByFile = new Map(selectedFiles.map((file, index) => [file, allInfos[index]]));
   return orderedFiles.map((file) => {
     if (!infoByFile.has(file)) throw new Error("Input metadata file identity mismatch.");
-    return infoByFile.get(file);
+    return entry.applied.get(file)?.info ?? infoByFile.get(file);
   });
 }
 
@@ -1092,6 +1142,7 @@ function chooseStfManualPreviewReferenceIndex(inputInfos) {
 
 /** Show an unaligned input immediately; only the background is later replaced. */
 async function showQuickStfManualPreview(file, generation) {
+  if (inputPreparation?.applied.has(file)) return;
   let bitmap = null;
   try {
     bitmap = await loadStfManualQuickBitmap(file);
@@ -1472,9 +1523,10 @@ outputSize.disabled = true;
 async function loadInputPreview(file: File, signal: AbortSignal) {
   const entry = inputPreparation;
   const index = entry.files.indexOf(file);
-  const infos = await entry.metadataPromise.catch(() => null);
+  const known = file === entry.first ? await entry.firstInfo.catch(() => null)
+    : (await entry.metadataPromise.catch(() => null))?.[index];
   signal.throwIfAborted();
-  const info = infos?.[index] ?? await extractInputInfo(file);
+  const info = entry.applied.get(file)?.info ?? known ?? await extractInputInfo(file);
   signal.throwIfAborted();
   const edit = inputViews.get(file)?.edit;
   let samples = inputPreviews.get(file);
@@ -1621,6 +1673,74 @@ async function resetProcessResult() {
   }
 }
 
+listen(inputApply, "click", async () => {
+  const file = activeFile;
+  const entry = inputPreparation;
+  const view = inputViews.get(file);
+  if (!file || !entry || !view || !currentStackResult || processingActive ||
+      !(view.edit || displayAdjusted())) return;
+  if (manualGateBackgroundPreparing || editButton.disabled || downloadButton.disabled) {
+    showError(new Error("Wait for the current operation to finish before applying."));
+    return;
+  }
+  const pane = getElement("image-pane");
+  const { width, height } = currentStackResult;
+  const info = { ...view.info, width, height };
+  clearError();
+  pane.inert = true;
+  inputApply.textContent = "Applying…";
+  setProcessing(true);
+  try {
+    setProgress("Preparing input for Apply…");
+    await entry.promise;
+    if (!isCurrentInputPreparation(entry)) return;
+    setProgress("Applying edits to input…");
+    await waitForBusyPaint();
+    if (!isCurrentInputPreparation(entry)) return;
+    const cache = await ensureFullSizeRenderCache();
+    if (!isCurrentInputPreparation(entry)) return;
+    const pixels = encodeAppliedInput(cache.adjustedLinear, width, height);
+    // A session-only copy survives STF deduplication and mode changes.
+    // No File or original selection metadata is modified.
+    const bytes = new Blob([pixels]);
+    const source = entry.sources.get(file);
+    const session = currentCanonicalSession;
+    if (session && source?.session === session) {
+      const index = source.index;
+      const metadata = session.inputMetadata.slice();
+      metadata[index] = info;
+      await writeCanonicalStoredImage(session, index, file, info, width, height, pixels,
+        undefined, canonicalFilesSignature(session.inputOrder, metadata));
+      if (!isCurrentInputPreparation(entry)) return;
+      session.inputMetadata = metadata;
+      session.alignmentTransformCache?.clear();
+      for (const key of session.alignmentFrameCache?.keys() ?? []) {
+        if (key.match(/:(\d+)(?::refinement-8mp|:coarse-\d+px)?$/)?.[1] === String(index)) {
+          session.alignmentFrameCache.delete(key);
+        }
+      }
+    } else {
+      entry.sources.delete(file);
+    }
+    entry.applied.set(file, { info, bytes });
+    inputPreviews.delete(file);
+    inputViews.delete(file);
+    resetStfGateCache();
+    resetStfProcessCaches();
+    manualGateAlignmentKey = manualGatePreparedSessionId = manualGatePendingAlignedPreview = null;
+    stfManualEditor.clearAlignedReference();
+    if (stfManualEditor.isSet) stfManualGate.value = "off";
+    imageTabs.markEdited(false, true);
+    imageTabs.reload();
+  } catch (error) {
+    if (isCurrentInputPreparation(entry)) showError(error);
+  } finally {
+    pane.inert = false;
+    inputApply.textContent = "Apply";
+    setProcessing(false);
+  }
+});
+
 listen(imageReset, "click", () => {
   if (processingActive) return;
   if (!activeFile) {
@@ -1629,7 +1749,7 @@ listen(imageReset, "click", () => {
   }
   inputPreviews.delete(activeFile);
   inputViews.delete(activeFile);
-  imageTabs.markEdited(false);
+  imageTabs.markEdited(false, inputPreparation.applied.has(activeFile));
   imageTabs.reload();
 });
 // Selecting the exact same files emits `cancel` in modern file inputs. It is
@@ -7325,7 +7445,7 @@ function iccBytesToSearchText(bytes) {
 }
 
 async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false,
-  priorityImageIndex = -1, report = setProgress, signal = null, onImageReady = null) {
+  priorityImageIndex = -1, report = setProgress, signal = null, onImageReady = null, { seed = null, deferCompletion = false } = {}) {
   if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
   const signature = canonicalFilesSignature(files, inputInfos);
   if (
@@ -7355,13 +7475,34 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
     await deleteLssSession(existingSession);
   }
   if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
-  const session = await createCanonicalSession(files, inputInfos,
+  const session = seed ?? await createCanonicalSession(files, inputInfos,
     existingSession ? { dataRevision: existingSession.dataRevision + 1 } : undefined);
   try {
-    const tasks = files.map((file, imageIndex) => ({ imageIndex, file, inputInfo: inputInfos[imageIndex] }));
+    // A different STF subset or a retry can recreate the session. Never
+    // redevelop applied inputs from the files in that case.
+    if (seed && (seed.inputOrder[0] !== files[0] || !seed.images[0]?.complete)) {
+      throw new Error("Unexpected first Canonical input.");
+    }
+    session.filesSignature = signature;
+    session.inputOrder = files.slice();
+    session.inputMetadata = inputInfos.slice();
+    const tasks = [];
+    for (let i = seed ? 1 : 0; i < files.length; i++) {
+      const file = files[i];
+      const applied = inputPreparation?.applied.get(file);
+      if (!applied) {
+        tasks.push({ imageIndex: i, file, inputInfo: inputInfos[i] });
+        continue;
+      }
+      const pixels = new Uint16Array(await applied.bytes.arrayBuffer());
+      signal?.throwIfAborted();
+      await writeCanonicalStoredImage(session, i, file, applied.info, applied.info.width,
+        applied.info.height, pixels, report);
+      onImageReady?.(session, i);
+    }
     // Manual gate Edit gives the selected reference image first access to the
     // Canonical worker queue, without changing any output image indices.
-    if (priorityImageIndex >= 0 && priorityImageIndex < tasks.length) {
+    if (priorityImageIndex >= 0 && priorityImageIndex < files.length) {
       tasks.sort((a, b) =>
         (a.imageIndex === priorityImageIndex ? -1 : b.imageIndex === priorityImageIndex ? 1 : a.imageIndex - b.imageIndex));
     }
@@ -7398,11 +7539,11 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
       onComplete: (task, record, completedCount) => {
         session.images[task.imageIndex] = record;
         onImageReady?.(session, task.imageIndex);
-        report(`Preparing input images... ${completedCount}/${files.length} complete.`);
+        report(`Preparing input images... ${completedCount + files.length - tasks.length}/${files.length} complete.`);
       },
     });
     if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
-    await completeCanonicalSession(session);
+    if (!deferCompletion) await completeCanonicalSession(session);
     if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
     return session;
   } catch (error) {
@@ -7856,6 +7997,7 @@ return () => {
   // Invalidate in-flight INPUT preparation before releasing its owner.
   inputSelectionGeneration++;
   inputPreparation?.abortController.abort();
+  if (inputPreparation?.previewOnly) queueOldSessionDeletion(inputPreparation.previewOnly);
   inputPreparation = null;
   if (manualGateToneFrame) cancelAnimationFrame(manualGateToneFrame);
   manualGateToneFrame = 0;

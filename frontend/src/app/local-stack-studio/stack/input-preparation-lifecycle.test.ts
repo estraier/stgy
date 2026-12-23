@@ -63,15 +63,21 @@ function setup() {
     finishPendingOldSessionDeletion: async () => {},
     cleanupLssTemporaryCacheOnNewSession: async () => {},
     ensureCanonicalSession: async (files: Array<{ name: string }>, _infos: unknown[], existing: { id: string } | null,
-      _tone: boolean, _priority: number, _report: unknown, signal?: AbortSignal) => {
+      _tone: boolean, _priority: number, _report: unknown, signal?: AbortSignal,
+      ready?: (session: unknown, index: number) => void, options?: { seed?: typeof sessions[number] }) => {
       canonicalCalls.push(files.map((file) => file.name));
       if (firstCanonicalGate) await firstCanonicalGate.promise;
       if (signal?.aborted) throw new Error("cancelled");
       if (controls.failCanonicalOnce) { controls.failCanonicalOnce = false; throw new Error("failed once"); }
       if (existing && sessions.find((s) => s.id === existing.id)?.files.every((file, i) => file === files[i]) &&
           sessions.find((s) => s.id === existing.id)?.files.length === files.length) return existing;
+      if (options?.seed) {
+        options.seed.files = [...files];
+        return options.seed;
+      }
       const session = { id: `canonical-${sessions.length}`, files: [...files] };
       sessions.push(session);
+      ready?.(session, 0);
       return session;
     },
     resetStfGateCache: () => {}, resetStfProcessCaches: () => {},
@@ -109,11 +115,11 @@ test("INPUT starts metadata and Canonical preparation without Process and Proces
   await state.preparation().metadataPromise;
   const pending = state.use(files, files.slice().reverse(), [{}, {}]);
   await Promise.resolve();
-  expect(state.metaCalls).toEqual([["b.tif", "a.tif"]]);
+  expect(state.metaCalls).toEqual([["a.tif"], ["b.tif"]]);
   state.releaseCanonical();
   const session = await pending;
   await state.preparation().promise;
-  expect(state.canonicalCalls).toEqual([["a.tif", "b.tif"], ["a.tif", "b.tif"]]);
+  expect(state.canonicalCalls).toEqual([["a.tif"], ["a.tif", "b.tif"], ["a.tif", "b.tif"]]);
   expect(session).toBe(state.context.currentCanonicalSession);
   expect(state.sessions).toHaveLength(1); // second ensure is only a cache hit
   expect(state.context.fileCount.textContent).toBe("2 files selected");
@@ -126,8 +132,8 @@ test("STF deduplicates apertures before speculative Canonical conversion", async
     { name: "a.tif", fNumber: 4 }];
   state.start(files);
   await state.preparation().promise;
-  expect(state.canonicalCalls).toEqual([["a.tif", "z.tif"]]);
-  expect(state.metaCalls).toHaveLength(1);
+  expect(state.canonicalCalls).toEqual([["a.tif"], ["a.tif", "z.tif"]]);
+  expect(state.metaCalls.flat()).toEqual(["a.tif", "b.tif", "z.tif"]);
 });
 
 test("stale selection does not publish old Canonical results", async () => {
@@ -168,8 +174,8 @@ test("a mode-dependent Canonical subset is rebuilt without re-reading source met
     files: unknown[], order: unknown[]) => Promise<unknown[]>)(files, files);
   expect(infos).toHaveLength(2);
   await state.use(files, [files[0]], [infos[0]]);
-  expect(state.canonicalCalls).toEqual([["a.tif", "b.tif"], ["a.tif"]]);
-  expect(state.metaCalls).toHaveLength(1);
+  expect(state.canonicalCalls).toEqual([["a.tif"], ["a.tif", "b.tif"], ["a.tif"]]);
+  expect(state.metaCalls.flat()).toEqual(["a.tif", "b.tif"]);
 });
 
 
@@ -218,4 +224,51 @@ test("once Process begins, speculative input progress is displayed in Process", 
     (entry: unknown, message: string) => void)(state.context.inputPreparation, "Preparing input images 1/1");
   expect(state.context.progressMessage).toBe("Preparing input images 1/1");
   await entry.promise;
+});
+
+test("applied dimensions follow file identity across reordered inputs and expire on reload", async () => {
+  const state = setup();
+  const files = [{ name: "b.tif", fNumber: 4 }, { name: "a.tif", fNumber: 2 }];
+  state.start(files);
+  await state.preparation().promise;
+  const info = { width: 20, height: 10, fNumber: 4 };
+  state.context.inputPreparation.applied.set(files[0], { info });
+  const read = vm.runInContext("readSelectedInputInfos", state.context);
+  expect(await read(files, [...files].reverse())).toEqual([{ fNumber: 2, isRaw: false }, info]);
+  state.start(files);
+  await state.preparation().promise;
+  expect((await read(files, files))[0]).toEqual({ fNumber: 4, isRaw: false });
+});
+
+test("tab one becomes readable while later metadata is still pending", async () => {
+  const state = setup();
+  const files = [{ name: "10.tif" }, { name: "2.tif" }];
+  const release = deferred<void>();
+  const ready = deferred<void>();
+  const read = state.context.readInputInfos;
+  state.context.readInputInfos = async (batch: typeof files) => {
+    if (batch.includes(files[0])) await release.promise;
+    return read(batch);
+  };
+  state.start(files);
+  const entry = state.context.inputPreparation;
+  entry.previewReady = (file: unknown) => { if (file === files[1]) ready.resolve(); };
+  await ready.promise;
+  expect(entry.sources.get(files[1]).index).toBe(0);
+  expect(entry.sources.has(files[0])).toBe(false);
+  release.resolve();
+  await entry.promise;
+  expect(state.context.currentCanonicalSession).toBe(entry.sources.get(files[1]).session);
+});
+
+test("a duplicate displayed first never replaces the STF selection-order winner", async () => {
+  const state = setup();
+  state.controls.mode = "stf";
+  const files = [{ name: "b.tif", fNumber: 2 }, { name: "a.tif", fNumber: 2 }];
+  state.start(files);
+  await state.preparation().promise;
+  expect(state.context.currentCanonicalSession.files).toEqual([files[0]]);
+  expect(state.context.inputPreparation.previewOnly.files).toEqual([files[1]]);
+  state.start([]);
+  expect(state.retired).toContain("canonical-0");
 });

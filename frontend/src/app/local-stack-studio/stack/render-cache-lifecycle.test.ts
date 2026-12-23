@@ -277,7 +277,7 @@ function resetFixture() {
   const ctx = mount(["commitResultEdit", "resetProcessResult", "updateImageMark"], {
     Blob, Uint16Array, resultView: view, currentStackResult: result, currentInfoReport: report,
     processingActive: false, activeFile: null, getFullSizeRenderCacheKey: () => "first",
-    displayAdjusted: () => false, imageReset: {}, imageTabs: { markEdited: jest.fn() },
+    displayAdjusted: () => false, inputPreparation: null, inputApply: {}, imageReset: {}, imageTabs: { markEdited: jest.fn() },
     clearResult: jest.fn(), showImageView: jest.fn(), showError: jest.fn(),
     finalizeStoredGamma2Result: jest.fn((gamma2ProPhotoRgb16, width, height) =>
       ({ gamma2ProPhotoRgb16, width, height })),
@@ -331,4 +331,23 @@ test("a late reset cannot overwrite another tab or a new Process", async () => {
     expect(view.original).toBeDefined();
     expect(view.resetting).toBe(false);
   }
+});
+
+test("Apply is only available for pending input changes, never for a Result edit", () => {
+  const { ctx } = resetFixture();
+  ctx.activeFile = {};
+  ctx.inputViews = new Map();
+  ctx.updateImageMark();
+  expect(ctx.inputApply.hidden).toBe(true);
+  ctx.displayAdjusted = () => true;
+  ctx.updateImageMark();
+  expect(ctx.inputApply.hidden).toBe(false);
+  ctx.displayAdjusted = () => false;
+  ctx.inputViews.set(ctx.activeFile, { edit: {} });
+  ctx.updateImageMark();
+  expect(ctx.inputApply.hidden).toBe(false);
+  ctx.activeFile = null;
+  ctx.commitResultEdit(ctx.resultView, { width: 2, height: 1 });
+  ctx.updateImageMark();
+  expect(ctx.inputApply.hidden).toBe(true);
 });

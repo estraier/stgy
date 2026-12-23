@@ -59,7 +59,7 @@ test("late paints cannot overwrite a new tab, file selection or disposed pane", 
 test("input edit markers stay on their own tab and reset cancels the active load", () => {
   const { tabs, buttons, jobs } = setup();
   tabs.markEdited(true);
-  expect(buttons()[0].textContent).toBe("1 •");
+  expect(buttons()[0].textContent).toBe("1");
   buttons()[1].click();
   expect(buttons()[1].textContent).toBe("2");
   buttons()[0].click();
@@ -74,11 +74,12 @@ test("Result marker belongs to the completed run and clears on reset or reproces
   tabs.begin();
   tabs.finish(true);
   tabs.markEdited(true);
-  expect(active()).toBe("Result •");
+  expect(active()).toBe("Result");
+  expect(buttons()[2].style.color).toBe("rgb(185, 28, 28)");
   buttons()[0].click();
   expect(active()).toBe("1");
   buttons()[2].click();
-  expect(active()).toBe("Result •");
+  expect(active()).toBe("Result");
   tabs.markEdited(false);
   expect(active()).toBe("Result");
   tabs.markEdited(true);
@@ -86,4 +87,23 @@ test("Result marker belongs to the completed run and clears on reset or reproces
   tabs.begin();
   expect(active()).toBe("Result");
   expect(buttons()[2].title).toBe("Result");
+});
+
+test("selection only affects opacity and Apply colors survive tab changes", () => {
+  const { tabs, buttons } = setup();
+  const [first, second] = buttons();
+  expect(first.style.opacity).toBe("1");
+  expect(second.style.opacity).toBe("0.5");
+  expect(first.style.color).toBe("rgb(0, 0, 0)");
+  tabs.markEdited(false, true);
+  expect(first.style.color).toBe("rgb(29, 78, 216)");
+  second.click();
+  expect(first.style.opacity).toBe("0.5");
+  expect(second.style.opacity).toBe("1");
+  first.click();
+  tabs.markEdited(true, true);
+  expect(first.style.color).toBe("rgb(185, 28, 28)");
+  tabs.markEdited(false, true);
+  expect(first.style.color).toBe("rgb(29, 78, 216)");
+  expect(first.textContent).toBe("1");
 });

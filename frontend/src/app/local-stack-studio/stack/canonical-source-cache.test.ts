@@ -4,6 +4,8 @@ import {
   CANONICAL_UPPER_ROUNDING_TOLERANCE,
   CanonicalChunkCache,
   canonicalFilesSignature,
+  encodeAppliedInput,
+  getCanonicalLinearDecodeLut,
   normalizeCanonicalLinearSample,
   readCanonicalLinearRows,
   readCanonicalLinearRowsLowMemory,
@@ -113,4 +115,15 @@ describe("readCanonicalLinearRowsLowMemory", () => {
     await expect(readCanonicalLinearRowsLowMemory(session, 0, -1, 1)).rejects.toThrow("out of bounds");
     await expect(readCanonicalLinearRowsLowMemory(session, 0, 2, 2)).rejects.toThrow("out of bounds");
   });
+});
+
+test("Apply uses canonical gamma-2 RGB16 including the linear range above white", () => {
+  const source = new Float32Array([0, 0.25, 1, 1.5, 2, 4]);
+  const encoded = encodeAppliedInput(source, 2, 1);
+  const lut = getCanonicalLinearDecodeLut();
+  for (let i = 0; i < source.length; i++) {
+    expect(Math.abs(lut[encoded[i]] - source[i])).toBeLessThan(0.00007);
+  }
+  expect(() => encodeAppliedInput(source, 1, 1)).toThrow();
+  expect(() => encodeAppliedInput(new Float32Array([0, NaN, 1]), 1, 1)).toThrow();
 });
