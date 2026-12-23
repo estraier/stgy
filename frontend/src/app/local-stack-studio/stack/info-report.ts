@@ -14,6 +14,10 @@ export type StackInfoInput = {
 export type StackInfoTiming = { label: string; durationMs: number; includedIn?: string };
 export type StackInfoSetting = { label: string; value: string };
 export type LocalStackStudioInfoReport = {
+  inputOnly: true;
+  inputs: [StackInfoInput];
+} | {
+  inputOnly?: false;
   inputs: StackInfoInput[];
   settings: StackInfoSetting[];
   mergeMode: string;
@@ -81,6 +85,7 @@ export function formatStackInfoText(report: LocalStackStudioInfoReport): string 
     ].filter(Boolean);
     if (exposure.length) lines.push(`    ${exposure.join(" · ")}`);
   }
+  if (report.inputOnly) return lines.join("\n");
   lines.push("", "Output:",
     `  Result: ${formatStackDimensions(report.resultWidth, report.resultHeight)}`,
     `  Selected export: ${report.outputFormat}, ${formatStackDimensions(report.outputWidth, report.outputHeight)}, ${report.outputBitsPerChannel} bits/channel`,

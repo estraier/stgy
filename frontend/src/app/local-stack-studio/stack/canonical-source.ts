@@ -656,8 +656,9 @@ export async function readCanonicalLinearRows(session: CanonicalReadableSession,
  * readCanonicalLinearRows because both use the same decode LUT.
  */
 export async function readCanonicalLinearRowsLowMemory(
-  session: CanonicalReadableSession, imageIndex: number, startRow: number, rowCount: number,
+  session: CanonicalReadableSession, imageIndex: number, startRow: number, rowCount: number, signal?: AbortSignal,
 ): Promise<Float32Array> {
+  signal?.throwIfAborted();
   const meta = session.images[imageIndex];
   if (!meta?.complete) throw new Error(`Canonical input cache is incomplete for image ${imageIndex + 1}.`);
   if (!Number.isInteger(startRow) || !Number.isInteger(rowCount) || startRow < 0 || rowCount < 0 || startRow + rowCount > meta.height) {
@@ -673,6 +674,7 @@ export async function readCanonicalLinearRowsLowMemory(
     const chunkStart = chunkIndex * meta.rowsPerChunk;
     const chunkRows = Math.min(meta.rowsPerChunk, meta.height - chunkStart);
     const chunk = await readChunk(session, imageIndex, chunkIndex);
+    signal?.throwIfAborted();
     if (chunk.length !== chunkRows * rowElements) throw new Error(`Canonical input cache is incomplete for ${meta.fileName}.`);
     const copyStartRow = Math.max(startRow, chunkStart);
     const copyEndRow = Math.min(startRow + rowCount, chunkStart + chunkRows);

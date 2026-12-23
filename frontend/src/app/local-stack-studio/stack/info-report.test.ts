@@ -79,3 +79,16 @@ describe("user-facing stack info", () => {
     expect(content).toContain("Fine WASM 28 calls");
   });
 });
+
+test("copied input tab reports only original metadata", () => {
+  const text = formatStackInfoText({
+    inputOnly: true,
+    inputs: [{
+      fileName: "test.tif", bytes: 1024, format: "TIF", width: 100, height: 80,
+      bitsPerChannel: 16, fNumber: 2.8, exposureTime: 0.001, iso: 200,
+    }],
+  });
+  expect(text).toContain("test.tif");
+  expect(text).toContain("ISO 200");
+  expect(text).not.toMatch(/Output:|Processing:|Total processing|Memory and storage/);
+});

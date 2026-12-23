@@ -2,6 +2,9 @@
 // @ts-nocheck
 // Local Stack Studio controller. The algorithms are preserved from the standalone tool,
 // but runtime/image primitives are imported from STGY shared modules.
+import { createImageTabs } from "./image-tabs";
+import { InputPreviewCache } from "./input-preview-cache";
+import { sampleEditedPreview, loadEditedLinear, sampleInputPreview } from "./input-preview";
 import * as UTIF from "utif";
 import {
   convertLinearProPhotoToOutputRgbInto,
@@ -75,6 +78,7 @@ import {
   completeCanonicalSession,
   createCanonicalSession,
   materializeCanonicalLinearImage,
+  readCanonicalLinearRowsLowMemory,
   writeCanonicalStoredImage,
 } from "./canonical-source";
 import { AlignedImageReader } from "./aligned-reader";
@@ -273,6 +277,95 @@ const errorPanel = getElement("error-panel");
 const resultPanel = getElement("result-panel");
 const usagePanel = getElement("usage-panel");
 let processClickedThisSession = false;
+// Each selection has independent display state. Only the active image owns render caches.
+// Original File objects, Canonical storage and merge settings never receive display edits.
+const imageReset = getElement("input-reset");
+const inputPreviews = new InputPreviewCache();
+const inputViews = new Map<File, InputView>();
+let activeFile: File | null = null;
+let resultView = null;
+let preferredSize = "full";
+const imageTabs = createImageTabs(loadInputPreview, showInputView, leaveImageView, () => {
+  if (resultView) showImageView(resultView, resultView.result);
+});
+
+type InputView = {
+  tone: number[];
+  edit?: { bytes: Blob; width: number; height: number };
+  encoded?: typeof lastEncodedOutput;
+};
+
+function toneValues() {
+  return [currentPreviewExposureEv, currentPreviewShadow, currentPreviewHighlight, currentPreviewLogarithm,
+    currentPreviewSigmoid, currentPreviewClahe, currentPreviewVibrance, currentPreviewSaturation];
+}
+
+function displayAdjusted() {
+  return toneValues().some(value => value !== 0);
+}
+
+function updateImageMark() {
+  if (!currentStackResult) return;
+  const edited = displayAdjusted() || Boolean(activeFile ? inputViews.get(activeFile)?.edit : resultView?.original);
+  imageReset.disabled = processingActive || !edited || (!activeFile && Boolean(resultView?.resetting));
+  imageTabs.markEdited(edited);
+}
+
+function leaveImageView() {
+  if (currentStackResult) {
+    const view = activeFile ? inputViews.get(activeFile) : resultView;
+    if (view) {
+      view.tone = toneValues();
+      view.encoded = lastEncodedOutput?.toneKey === getFullSizeRenderCacheKey() ? lastEncodedOutput : null;
+      if (!activeFile) view.result = currentStackResult;
+    }
+    clearResult();
+  }
+  activeFile = null;
+  imageReset.hidden = true;
+}
+
+function showImageView(view, result) {
+  currentStackResult = result;
+  currentStackResultRevision++;
+  currentPreviewColorSpace = view.colorSpace;
+  currentOutputMetadata = view.metadata;
+  currentInputFiles = view.files;
+  currentInfoReport = view.report;
+  if (view.tone.length) {
+    [currentPreviewExposureEv, currentPreviewShadow, currentPreviewHighlight, currentPreviewLogarithm,
+      currentPreviewSigmoid, currentPreviewClahe, currentPreviewVibrance, currentPreviewSaturation] = view.tone;
+    [previewExposure, previewShadow, previewHighlight, previewLogarithm, previewSigmoid,
+      previewClahe, previewVibrance, previewSaturation].forEach((slider, i) => slider.value = String(view.tone[i]));
+  }
+  lastEncodedOutput = view.encoded ? { ...view.encoded, toneKey: getFullSizeRenderCacheKey() } : null;
+  updateToneControlLabels();
+  updateOutputSizeOptions();
+  previewImage.setAttribute("aria-label", activeFile ? activeFile.name : "Stacked image preview");
+  imageReset.hidden = false;
+  renderPreviewForCurrentTone();
+  if (processingActive) {
+    for (const control of [previewExposure, previewShadow, previewHighlight, previewLogarithm,
+      previewSigmoid, previewClahe, previewVibrance, previewSaturation]) control.disabled = true;
+  }
+  outputFormat.disabled = outputSize.disabled = downloadButton.disabled = editButton.disabled = processingActive;
+  infoButton.disabled = processingActive || !currentInfoReport;
+}
+
+function showInputView(file, { info, result }) {
+  activeFile = file;
+  const state = inputViews.get(file) ?? { tone: [] };
+  inputViews.set(file, state);
+  showImageView({
+    ...state, files: [file], metadata: info.preservedMetadata ?? null, colorSpace: chooseOutputColorSpace([info]),
+    report: { inputOnly: true, inputs: [{
+      fileName: file.name, bytes: file.size, format: formatSourceFile(file, info),
+      width: info.width, height: info.height, bitsPerChannel: info.bitsPerChannel ?? null,
+      fNumber: info.fNumber ?? null, exposureTime: info.exposureTime ?? null, iso: info.iso ?? null,
+    }] },
+  }, result);
+}
+
 const previewImage = getElement("preview-image");
 let manualGateVersion = 0;
 // Keep the aligned preview until an in-progress stroke finishes. Canvas
@@ -337,11 +430,11 @@ function resetStfManualGateEditor() {
 }
 function updateUsagePanelVisibility() {
   usagePanel.classList.toggle("hidden", processClickedThisSession ||
-    !stfManualEditorPanel.classList.contains("hidden") ||
-    !resultPanel.classList.contains("hidden"));
+    !stfManualEditorPanel.classList.contains("hidden"));
 }
 function showStfManualEditor(show: boolean) {
   stfManualEditorPanel.classList.toggle("hidden", !show);
+  getElement("image-pane").classList.toggle("hidden", show);
   if (show) resultPanel.classList.add("hidden");
   else if (currentStackResult) resultPanel.classList.remove("hidden");
   updateUsagePanelVisibility();
@@ -430,6 +523,7 @@ function startInputPreparation(selectedFiles) {
   const entry = {
     generation, files: selectedFiles, abortController: new AbortController(),
     metadataPromise: null, promise: null, error: null,
+    sources: new Map(), previewReady: null,
   };
   inputPreparation = entry;
   const report = (message) => reportInputPreparation(entry, message);
@@ -463,7 +557,10 @@ function startInputPreparation(selectedFiles) {
       await cleanupLssTemporaryCacheOnNewSession();
       if (!isCurrentInputPreparation(entry)) return null;
       const session = await ensureCanonicalSession(files, infos, currentCanonicalSession,
-        files.length > 1, -1, report, entry.abortController.signal);
+        files.length > 1, -1, report, entry.abortController.signal, (session, index) => {
+          entry.sources.set(files[index], { session, index });
+          entry.previewReady?.(files[index]);
+        });
       if (!isCurrentInputPreparation(entry)) {
         if (session !== currentCanonicalSession) queueOldSessionDeletion(session);
         return null;
@@ -524,7 +621,11 @@ async function getPreparedCanonicalSession(selectedFiles, files, infos, requireT
   }
   const existing = currentCanonicalSession;
   const session = await ensureCanonicalSession(files, infos, existing, requireToneStatistics, priorityImageIndex);
-  if (entry && isCurrentInputPreparation(entry) && entry.error) entry.error = null;
+  if (entry && isCurrentInputPreparation(entry)) {
+    entry.error = null;
+    entry.sources.clear();
+    files.forEach((file, index) => entry.sources.set(file, { session, index }));
+  }
   return session;
 }
 
@@ -651,6 +752,7 @@ function formatSourceFile(file: File, info: { isRaw?: boolean }): string {
 
 function buildCurrentInfoReport(): LocalStackStudioInfoReport | null {
   if (!currentInfoReport || !currentStackResult) return null;
+  if (currentInfoReport.inputOnly) return currentInfoReport;
   const output = getSelectedOutputDimensions(currentStackResult.width, currentStackResult.height);
   const formatted = infoOutputFormat();
   const matchingOutput = lastEncodedOutput &&
@@ -1367,7 +1469,82 @@ editButton.disabled = true;
 infoButton.disabled = true;
 outputSize.disabled = true;
 
+async function loadInputPreview(file: File, signal: AbortSignal) {
+  const entry = inputPreparation;
+  const index = entry.files.indexOf(file);
+  const infos = await entry.metadataPromise.catch(() => null);
+  signal.throwIfAborted();
+  const info = infos?.[index] ?? await extractInputInfo(file);
+  signal.throwIfAborted();
+  const edit = inputViews.get(file)?.edit;
+  let samples = inputPreviews.get(file);
+  if (!samples && !edit) {
+    if (!entry.sources.has(file)) {
+      // One visible tab owns the wake-up. Completion also wakes skipped STF files.
+      await new Promise<void>(resolve => {
+        entry.previewReady = ready => { if (ready === file) resolve(); };
+        signal.addEventListener("abort", () => resolve(), { once: true });
+        void entry.promise.then(() => resolve());
+      });
+    }
+    signal.throwIfAborted();
+    entry.previewReady = null;
+    const preview = await withInputSource(entry, file, info, signal, (session, i) =>
+      sampleInputPreview(session, i, PREVIEW_TARGET_PIXELS, signal));
+    signal.throwIfAborted();
+    samples = { previewWidth: preview.width, previewHeight: preview.height,
+      previewLinearProPhotoRgb: preview.data, analysisLinearProPhotoRgb: buildInputAnalysis(preview) };
+  } else if (!samples) {
+    samples = await sampleEditedPreview(edit, getStoredGamma2LinearLookup(),
+      PREVIEW_TARGET_PIXELS, TONE_ANALYSIS_TARGET_PIXELS, signal);
+    signal.throwIfAborted();
+  }
+  if (!processingActive) inputPreviews.put(file, samples);
+  return { info, result: {
+    ...samples, width: edit?.width ?? info.width, height: edit?.height ?? info.height,
+    previewRgba8: new Uint8ClampedArray(samples.previewWidth * samples.previewHeight * 4),
+    loadLinear: edit ? (abort: AbortSignal) => loadEditedLinear(edit, getStoredGamma2LinearLookup(), abort)
+      : (abort: AbortSignal) => withInputSource(entry, file, info, abort, (session, i) =>
+        readCanonicalLinearRowsLowMemory(session, i, 0, session.images[i].height, abort)),
+  } };
+}
+
+function buildInputAnalysis(preview) {
+  const scale = Math.min(1, Math.sqrt(TONE_ANALYSIS_TARGET_PIXELS / (preview.width * preview.height)));
+  if (scale === 1) return preview.data;
+  return resizeLinearProPhotoBilinear(preview.data, preview.width, preview.height,
+    Math.max(1, Math.round(preview.width * scale)), Math.max(1, Math.round(preview.height * scale)));
+}
+
+async function withInputSource(entry, file, info, signal, read) {
+  signal.throwIfAborted();
+  const source = entry.sources.get(file);
+  if (source && !entry.error) {
+    try {
+      return await read(source.session, source.index);
+    } catch (error) {
+      signal.throwIfAborted();
+      // A mode change may have retired the previous Canonical session.
+      if (source.session === currentCanonicalSession) throw error;
+    }
+  }
+  // An omitted duplicate or a failed batch must not replace the merge's session.
+  let temporary;
+  try {
+    temporary = await ensureCanonicalSession([file], [info], null, false, -1, () => {}, signal);
+    return await read(temporary, 0);
+  } finally {
+    if (temporary) queueOldSessionDeletion(temporary);
+    if (info.isRaw) releaseRawInputBytes(file);
+  }
+}
+
 function onInputFileSelection() {
+  inputPreviews.clear();
+  inputViews.clear();
+  activeFile = null;
+  resultView = null;
+  clearError();
   resetStfManualGateEditor();
   // A new selection is a new owner, even if the filenames are identical.
   // Do not leave the old preview, full-resolution buffers, zoom JPEG, or
@@ -1391,9 +1568,70 @@ function onInputFileSelection() {
   updateStfReferenceFrameOptions(count, true);
   updateStfPostprocessOptionsVisibility();
   mergeMode.disabled = false;
-  startInputPreparation(Array.from(inputFiles.files || []));
+  processClickedThisSession = false;
+  updateUsagePanelVisibility();
+  const selection = Array.from(inputFiles.files || []);
+  startInputPreparation(selection);
+  imageTabs.reset(naturalSortFiles(selection));
 }
 listen(inputFiles, "change", onInputFileSelection);
+listen(outputSize, "change", () => { preferredSize = outputSize.value; });
+// Snapshot the unadjusted Process buffer only once, when the first Edit commits.
+function commitResultEdit(view, updated) {
+  if (!view.original) {
+    const { gamma2ProPhotoRgb16, width, height } = view.result;
+    view.original = { bytes: new Blob([gamma2ProPhotoRgb16]), width, height, report: view.report };
+    if (view.report) {
+      view.report = { ...view.report, warnings: [...view.report.warnings,
+        "The output was edited after stacking; processing time refers to the original Process run."] };
+    }
+  }
+  view.result = updated;
+  currentInfoReport = view.report;
+}
+
+async function resetProcessResult() {
+  const view = resultView;
+  if (!view || view.resetting || activeFile || processingActive || !currentStackResult) return;
+  const key = getFullSizeRenderCacheKey();
+  const isCurrent = () => resultView === view && !activeFile && key === getFullSizeRenderCacheKey();
+  view.resetting = true;
+  updateImageMark();
+  try {
+    let restored = view.result;
+    if (view.original) {
+      const { bytes, width, height } = view.original;
+      const buffer = await bytes.arrayBuffer();
+      // A tab switch, another edit, or a new Process invalidates this read.
+      if (!isCurrent()) return;
+      restored = finalizeStoredGamma2Result(new Uint16Array(buffer), width, height, view.colorSpace, true);
+      view.report = view.original.report;
+    }
+    clearResult();
+    view.original = null;
+    view.result = restored;
+    view.tone = [];
+    view.encoded = null;
+    showImageView(view, restored);
+  } catch (error) {
+    if (resultView === view && !activeFile) showError(error);
+  } finally {
+    view.resetting = false;
+    if (resultView === view && !activeFile) updateImageMark();
+  }
+}
+
+listen(imageReset, "click", () => {
+  if (processingActive) return;
+  if (!activeFile) {
+    void resetProcessResult();
+    return;
+  }
+  inputPreviews.delete(activeFile);
+  inputViews.delete(activeFile);
+  imageTabs.markEdited(false);
+  imageTabs.reload();
+});
 // Selecting the exact same files emits `cancel` in modern file inputs. It is
 // nevertheless a new selection operation for session ownership purposes.
 listen(inputFiles, "cancel", () => {
@@ -1503,7 +1741,9 @@ listen(processButton, "click", async () => {
     updateStfPostprocessOptionsVisibility();
   }
   clearError();
-  clearResult();
+  imageTabs.begin();
+  inputPreviews.clear();
+  resultView = null;
   setProcessing(true);
   const startedAt = performance.now();
   const timings: StackInfoTiming[] = [];
@@ -1595,7 +1835,7 @@ listen(processButton, "click", async () => {
     trace.add("Input metadata", performance.now() - metadataStartedAt);
     const inputStartedAt = performance.now();
     const { mergeStackMetadata } = await loadExifMetadataModule();
-    currentOutputMetadata = mergeStackMetadata(inputInfos.map((info) => info.preservedMetadata ?? null));
+    const mergedMetadata = mergeStackMetadata(inputInfos.map((info) => info.preservedMetadata ?? null));
     const requireStfToneStatistics = files.length > 1 && selectedMergeMode === "stf";
     // INPUT starts Canonical preparation as soon as the selection changes.
     // Process and Manual Edit must await that SAME preparation instead of
@@ -1708,43 +1948,22 @@ listen(processButton, "click", async () => {
     const alignmentPlan = effectiveMergeMode === "panorama"
       ? null
       : buildAlignmentPlan(files, inputInfos, alignmentMode.value, effectiveMergeMode);
-    currentPreviewColorSpace = chooseOutputColorSpace(inputInfos);
+    const mergedColorSpace = chooseOutputColorSpace(inputInfos);
 
-    currentStackResult = await alignAndMergeFilesWithOpenCv(
+    const merged = await alignAndMergeFilesWithOpenCv(
       files,
       inputInfos,
       mergePlan,
       alignmentPlan,
-      currentPreviewColorSpace,
+      mergedColorSpace,
       currentCanonicalSession,
       trace,
     );
-    currentStackResultRevision += 1;
-    clearFullSizeRenderCache();
-    clearPreviewRenderCaches();
-    currentInputFiles = files.slice();
-    currentPreviewExposureEv = 0;
-    currentPreviewShadow = 0;
-    currentPreviewHighlight = 0;
-    currentPreviewLogarithm = 0;
-    currentPreviewSigmoid = 0;
-    currentPreviewClahe = 0;
-    currentPreviewVibrance = 0;
-    currentPreviewSaturation = 0;
-    previewExposure.value = "0";
-    previewShadow.value = "0";
-    previewHighlight.value = "0";
-    previewLogarithm.value = "0";
-    previewSigmoid.value = "0";
-    previewClahe.value = "0";
-    previewVibrance.value = "0";
-    previewSaturation.value = "0";
-    updateToneControlLabels();
-    updateOutputSizeOptions();
+    resultView = { result: merged, colorSpace: mergedColorSpace, files: files.slice(),
+      metadata: mergedMetadata, tone: [], report: null, encoded: null };
     const previewDisplayStartedAt = performance.now();
-    renderPreviewForCurrentTone();
+    imageTabs.finish(true);
     trace.add("Preview preparation and display", trace.previewMs + performance.now() - previewDisplayStartedAt);
-    setResultPanelVisible(true);
     const referenceIndex = alignmentPlan && files.length > 1 && isFeatureMatchAlignmentMode(alignmentPlan.effectiveMode)
       ? chooseAlignmentReferenceIndex(inputInfos, effectiveMergeMode, alignmentPlan.effectiveMode) : null;
     const actualAlignment = files.length === 1 ? "Not required (single input)" : alignmentPlan?.effectiveMode ?? "Not applicable";
@@ -1771,7 +1990,7 @@ listen(processButton, "click", async () => {
     // mode. The fine-grained P0/P5 Worker diagnostics remain available only
     // when explicitly requested for performance investigations.
     const detailedInfo = new URLSearchParams(window.location.search).get("lssInfoDetail") === "1";
-    currentInfoReport = {
+    resultView.report = {
       inputs: infoInputs,
       settings: [
         ...(effectiveMergeMode !== selectedMergeMode ? [{ label: "Actual merge", value: effectiveMergeMode === "average" ? "Blend" : effectiveMergeMode }] : []),
@@ -1786,12 +2005,12 @@ listen(processButton, "click", async () => {
       totalMs: performance.now() - startedAt,
       timings: detailedInfo ? timings : summarizeStackInfoTimings(timings, effectiveMergeMode),
       performanceDetails: detailedInfo ? trace.performanceDetails : [],
-      resultWidth: currentStackResult.width,
-      resultHeight: currentStackResult.height,
-      outputColorSpace: formatColorSpaceName(currentPreviewColorSpace),
+      resultWidth: merged.width,
+      resultHeight: merged.height,
+      outputColorSpace: formatColorSpaceName(mergedColorSpace),
       outputFormat: "",
-      outputWidth: currentStackResult.width,
-      outputHeight: currentStackResult.height,
+      outputWidth: merged.width,
+      outputHeight: merged.height,
       outputBitsPerChannel: 8,
       encodedBytes: null,
       retainedOutputBufferBytes: 0,
@@ -1801,9 +2020,10 @@ listen(processButton, "click", async () => {
       pageJsHeapBytes: null,
       warnings: trace.warnings,
     };
-    infoButton.disabled = false;
+    if (currentStackResult === merged) currentInfoReport = resultView.report;
     setProgress("Done.");
   } catch (error) {
+    imageTabs.finish(false);
     showError(error);
   } finally {
     activeInfoTrace = null;
@@ -1866,17 +2086,25 @@ listen(editButton, "click", async () => {
           ) {
             throw new Error("The image editor returned an invalid image buffer.");
           }
-          currentStackResult = finalizeStoredGamma2Result(
-            new Uint16Array(editedImage.data),
+          const updated = finalizeStoredGamma2Result(
+            activeFile ? editedImage.data : new Uint16Array(editedImage.data),
             editedImage.width,
             editedImage.height,
             currentPreviewColorSpace,
           );
+          if (activeFile) {
+            const edit = { bytes: new Blob([updated.gamma2ProPhotoRgb16]),
+              width: updated.width, height: updated.height };
+            inputViews.get(activeFile).edit = edit;
+            inputPreviews.put(activeFile, updated);
+            updated.loadLinear = (abort: AbortSignal) => loadEditedLinear(edit, getStoredGamma2LinearLookup(), abort);
+            delete updated.gamma2ProPhotoRgb16;
+          } else {
+            commitResultEdit(resultView, updated);
+          }
+          currentStackResult = updated;
           currentStackResultRevision += 1;
           lastEncodedOutput = null;
-          if (currentInfoReport && !currentInfoReport.warnings.includes("The output was edited after stacking; processing time refers to the original Process run.")) {
-            currentInfoReport.warnings.push("The output was edited after stacking; processing time refers to the original Process run.");
-          }
           clearFullSizeRenderCache();
           clearPreviewRenderCaches();
           resetAllToneControls();
@@ -2155,6 +2383,7 @@ function resetToneControl(name) {
 }
 
 function schedulePreviewRender() {
+  updateImageMark();
   if (previewRenderScheduled) return;
   previewRenderScheduled = true;
   const resultRevision = currentStackResultRevision;
@@ -2172,7 +2401,9 @@ function schedulePreviewRender() {
 
 function renderPreviewForCurrentTone() {
   if (!currentStackResult) return;
-  const adjustedLinear = getCurrentPreviewAdjustedLinear();
+  updateImageMark();
+  const adjustedLinear = activeFile && !displayAdjusted()
+    ? currentStackResult.previewLinearProPhotoRgb : getCurrentPreviewAdjustedLinear();
   renderLinearDataToCanvas(
     previewImage,
     adjustedLinear,
@@ -2572,9 +2803,11 @@ async function buildFullSizeRenderCache(stackResult, key, resultRevision, signal
     toneLutSize: TONE_GAMMA20_GAIN_LUT_FINAL_SIZE,
   };
 
+  const original = stackResult.loadLinear;
+  const neutral = original && !displayAdjusted();
   let adjustedLinear = null;
   if (
-    typeof Worker === "function" &&
+    !original && typeof Worker === "function" &&
     typeof SharedArrayBuffer === "function" &&
     globalThis.crossOriginIsolated === true
   ) {
@@ -2593,7 +2826,9 @@ async function buildFullSizeRenderCache(stackResult, key, resultRevision, signal
   if (signal.aborted) throw new Error("Full-size render invalidated.");
 
   if (!adjustedLinear) {
-    const sourceLinear = decodeStoredGamma2ToLinear(stackResult.gamma2ProPhotoRgb16);
+    const sourceLinear = original ? await original(signal) : decodeStoredGamma2ToLinear(stackResult.gamma2ProPhotoRgb16);
+    if (signal.aborted) throw new Error("Full-size render invalidated.");
+    if (neutral) return { key, adjustedLinear: sourceLinear, jpegBlob: null };
     adjustedLinear = adjustStackLinearData(
       sourceLinear,
       stackResult.width,
@@ -2963,7 +3198,7 @@ function downloadBlob(blob, fileName, requestGeneration = null, sourceRevision =
 }
 
 function updateOutputSizeOptions() {
-  const previousValue = outputSize.value || "full";
+  const previousValue = preferredSize;
   const sourcePixels = currentStackResult
     ? currentStackResult.width * currentStackResult.height
     : 0;
@@ -3009,7 +3244,7 @@ function buildOutputFileName(files, format) {
   const selectedPrefix = commonPrefix.length >= 3 ? commonPrefix : firstName;
   const withoutExtension = removeFileExtension(selectedPrefix);
   const cleanedPrefix = withoutExtension.replace(/[-_]+$/, "");
-  const stem = `${cleanedPrefix}-merged`;
+  const stem = activeFile ? `${removeFileExtension(firstName)}-edited` : `${cleanedPrefix}-merged`;
   const extension = format === "jpeg" ? ".jpg" : format === "webp" ? ".webp" : ".tif";
   return `${stem}${extension}`;
 }
@@ -6249,12 +6484,12 @@ function finalizeStoredResult(source, width, height, outputColorSpace, applyFina
   return finalizeStoredGamma2Result(gamma2ProPhotoRgb16, width, height, outputColorSpace);
 }
 
-function finalizeStoredGamma2Result(gamma2ProPhotoRgb16, width, height, outputColorSpace) {
+function finalizeStoredGamma2Result(gamma2ProPhotoRgb16, width, height, outputColorSpace, inputView = false) {
   const previewStartedAt = activeInfoTrace ? performance.now() : 0;
   if (!(gamma2ProPhotoRgb16 instanceof Uint16Array) || gamma2ProPhotoRgb16.length !== width * height * 3) {
     throw new Error("Stored gamma-2 result has an invalid Uint16 RGB buffer.");
   }
-  setProgress(`Preparing ${formatColorSpaceName(outputColorSpace)} preview buffer...`);
+  if (!inputView) setProgress(`Preparing ${formatColorSpaceName(outputColorSpace)} preview buffer...`);
   // Keep the full-resolution stack in its compact Uint16 gamma-2 representation.
   // Preview/analysis/rolloff only need sparse or downsampled reads, so decoding the
   // entire image to Float32 here would create a large temporary buffer that is
@@ -6271,7 +6506,7 @@ function finalizeStoredGamma2Result(gamma2ProPhotoRgb16, width, height, outputCo
     height,
     TONE_ANALYSIS_TARGET_PIXELS,
   );
-  if (activeInfoTrace) activeInfoTrace.previewMs += performance.now() - previewStartedAt;
+  if (!inputView && activeInfoTrace) activeInfoTrace.previewMs += performance.now() - previewStartedAt;
   return {
     width,
     height,
@@ -7090,7 +7325,7 @@ function iccBytesToSearchText(bytes) {
 }
 
 async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false,
-  priorityImageIndex = -1, report = setProgress, signal = null) {
+  priorityImageIndex = -1, report = setProgress, signal = null, onImageReady = null) {
   if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
   const signature = canonicalFilesSignature(files, inputInfos);
   if (
@@ -7162,6 +7397,7 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
       onStart: (task) => report(`${task.inputInfo.isRaw ? "Developing RAW" : "Reading image"} ${task.imageIndex + 1}/${files.length} for canonical cache...`),
       onComplete: (task, record, completedCount) => {
         session.images[task.imageIndex] = record;
+        onImageReady?.(session, task.imageIndex);
         report(`Preparing input images... ${completedCount}/${files.length} complete.`);
       },
     });
@@ -7368,6 +7604,7 @@ function formatColorSpaceName(colorSpace) {
 
 function setProcessing(processing) {
   processingActive = processing;
+  updateImageMark();
   inputFiles.disabled = processing;
   mergeMode.disabled = processing;
   hdrSubmode.disabled = processing;
@@ -7612,6 +7849,10 @@ function readTiffValue(view, tiffStart, byteLength, type, count, valueOffset, li
 }
 
 return () => {
+  imageTabs.dispose();
+  inputPreviews.clear();
+  inputViews.clear();
+  resultView = null;
   // Invalidate in-flight INPUT preparation before releasing its owner.
   inputSelectionGeneration++;
   inputPreparation?.abortController.abort();

@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as vm from "node:vm";
 import * as ts from "typescript";
+import { sampleEditedPreview, loadEditedLinear } from "./input-preview";
 
 const controller = ts.createSourceFile("controller.ts", readFileSync(join(__dirname, "controller.ts"), "utf8"),
   ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
@@ -55,11 +56,18 @@ test("changing file selection immediately clears the old result before retiring 
     },
     updateStfReferenceFrameOptions: () => {},
     updateStfPostprocessOptionsVisibility: () => {},
+    clearError: () => {},
+    processClickedThisSession: true,
+    inputPreviews: new Map(), inputViews: new Map(), activeFile: null, resultView: null,
+    updateUsagePanelVisibility: () => {},
+    naturalSortFiles: (files: File[]) => files,
+    imageTabs: { reset: (files: File[]) => order.push("tabs:" + files[0].name) },
     startInputPreparation: () => order.push("start input preparation"),
   };
   const context = mount(["onInputFileSelection"], deps);
   vm.runInContext("onInputFileSelection()", context);
-  expect(order).toEqual(["manual gate", "clear rendered output", "gate cache", "source cache", "delete prior session", "start input preparation"]);
+  expect(order).toEqual(["manual gate", "clear rendered output", "gate cache", "source cache", "delete prior session", "start input preparation", "tabs:new.tif"]);
+  expect(context.processClickedThisSession).toBe(false);
   expect(context.currentCanonicalSession).toBeNull();
   expect(deps.fileCount.textContent).toBe("1 file selected");
 });
@@ -193,6 +201,7 @@ test("queued preview callbacks are ignored if input selection changes the result
   const frames: Array<() => void> = [];
   const draw = jest.fn();
   const context = mount(["schedulePreviewRender"], {
+    updateImageMark: jest.fn(),
     previewRenderScheduled: false,
     currentStackResultRevision: 2,
     window: { requestAnimationFrame: (callback: () => void) => { frames.push(callback); } },
@@ -236,4 +245,90 @@ test("aborted full-resolution worker render never falls back to expensive synchr
   abortController.abort();
   await expect(pending).rejects.toThrow("Old worker stopped");
   expect(fallbackDecode).not.toHaveBeenCalled();
+});
+
+test("strip reads match full editor decode and both original samplers across seams", async () => {
+  const context = mount(["getStoredGamma2LinearLookup", "decodeStoredGamma2ToLinear",
+    "buildPreviewLinearProPhotoFromStoredGamma2ForTargetPixels", "buildPreviewLinearProPhotoFromStoredGamma2"],
+  { storedGamma2LinearLookup: null, RESULT_BUFFER_MAX_UINT16: 65535, RESULT_BUFFER_GAMMA: 2,
+    Float32Array, Uint16Array, Math });
+  const width = 1024, height = 1400;
+  const pixels = Uint16Array.from({ length: width * height * 3 }, (_, i) => (i * 7717) % 65536);
+  const edit = { width, height, bytes: new Blob([pixels]) };
+  const signal = new AbortController().signal;
+  const lut = context.getStoredGamma2LinearLookup();
+  const result = await sampleEditedPreview(edit, lut, 1000000, 65536, signal);
+  const sample = context.buildPreviewLinearProPhotoFromStoredGamma2ForTargetPixels;
+  const equal = (a: Float32Array, b: Float32Array) =>
+    expect(Buffer.from(a.buffer as ArrayBuffer).equals(Buffer.from(b.buffer as ArrayBuffer))).toBe(true);
+  equal(result.previewLinearProPhotoRgb, sample(pixels, width, height, 1000000).data);
+  equal(result.analysisLinearProPhotoRgb, sample(pixels, width, height, 65536).data);
+  equal(await loadEditedLinear(edit, lut, signal), context.decodeStoredGamma2ToLinear(pixels));
+  const abort = new AbortController();
+  const task = sampleEditedPreview(edit, lut, 1000000, 65536, abort.signal);
+  abort.abort();
+  await expect(task).rejects.toThrow();
+});
+
+function resetFixture() {
+  const result = { gamma2ProPhotoRgb16: new Uint16Array([0, 321, 65535]), width: 1, height: 1 };
+  const report = { warnings: ["original"] };
+  const view = { result, tone: [1], encoded: { bytes: 100 }, report, colorSpace: "display-p3" };
+  const ctx = mount(["commitResultEdit", "resetProcessResult", "updateImageMark"], {
+    Blob, Uint16Array, resultView: view, currentStackResult: result, currentInfoReport: report,
+    processingActive: false, activeFile: null, getFullSizeRenderCacheKey: () => "first",
+    displayAdjusted: () => false, imageReset: {}, imageTabs: { markEdited: jest.fn() },
+    clearResult: jest.fn(), showImageView: jest.fn(), showError: jest.fn(),
+    finalizeStoredGamma2Result: jest.fn((gamma2ProPhotoRgb16, width, height) =>
+      ({ gamma2ProPhotoRgb16, width, height })),
+  });
+  return { ctx, result, report };
+}
+
+test("Result reset restores the initial pixels, dimensions and Info after multiple edits", async () => {
+  const { ctx, result, report } = resetFixture();
+  const view = ctx.resultView;
+  ctx.commitResultEdit(view, { width: 2, height: 2 });
+  const snapshot = view.original;
+  ctx.commitResultEdit(view, { width: 3, height: 3 });
+  expect(view.original).toBe(snapshot);
+  expect(view.report.warnings).toHaveLength(2);
+  ctx.updateImageMark();
+  expect(ctx.imageReset.disabled).toBe(false);
+  await ctx.resetProcessResult();
+  expect(view.result).toEqual(result);
+  expect(view.report).toBe(report);
+  expect(view.report.warnings).toEqual(["original"]);
+  expect(view.original).toBeNull();
+  expect(view.tone).toEqual([]);
+  expect(view.encoded).toBeNull();
+  expect(ctx.imageReset.disabled).toBe(true);
+  expect(ctx.showImageView).toHaveBeenCalledWith(view, result);
+});
+
+test("slider-only reset reuses the original result without decoding", async () => {
+  const { ctx, result } = resetFixture();
+  ctx.displayAdjusted = () => true;
+  ctx.updateImageMark();
+  expect(ctx.imageReset.disabled).toBe(false);
+  await ctx.resetProcessResult();
+  expect(ctx.resultView.result).toBe(result);
+  expect(ctx.resultView.tone).toEqual([]);
+  expect(ctx.finalizeStoredGamma2Result).not.toHaveBeenCalled();
+});
+
+test("a late reset cannot overwrite another tab or a new Process", async () => {
+  for (const changeTab of [true, false]) {
+    const { ctx } = resetFixture();
+    const view = ctx.resultView;
+    ctx.commitResultEdit(view, { width: 2, height: 2 });
+    const pending = ctx.resetProcessResult();
+    if (changeTab) ctx.activeFile = {};
+    else ctx.resultView = {};
+    await pending;
+    expect(ctx.clearResult).not.toHaveBeenCalled();
+    expect(ctx.showImageView).not.toHaveBeenCalled();
+    expect(view.original).toBeDefined();
+    expect(view.resetting).toBe(false);
+  }
 });

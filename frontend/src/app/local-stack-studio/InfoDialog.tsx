@@ -68,10 +68,10 @@ export default function InfoDialog({ report, onClose }: Props) {
         <button ref={closeRef} onClick={onClose} aria-label="Close image information" className="rounded-md px-3 py-1.5 text-xl text-gray-500 hover:bg-gray-100">×</button>
       </div>
       <div className="space-y-4 overflow-y-auto p-4 sm:p-5">
-        <div className="grid grid-cols-2 gap-3">
+        {!report.inputOnly && <div className="grid grid-cols-2 gap-3">
           <div className="rounded-lg bg-gray-50 p-3"><div className="text-xs text-gray-500">Input</div><div className="text-xl font-semibold">{report.inputs.length} {report.inputs.length === 1 ? "image" : "images"}</div></div>
           <div className="rounded-lg bg-gray-50 p-3"><div className="text-xs text-gray-500">Total processing time</div><div className="text-xl font-semibold tabular-nums">{formatStackDuration(report.totalMs)}</div></div>
-        </div>
+        </div>}
         <Section title="Input images">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs sm:text-sm">
@@ -83,6 +83,7 @@ export default function InfoDialog({ report, onClose }: Props) {
             </table>
           </div>
         </Section>
+        {!report.inputOnly && <>
         <Section title="Output image">
           <dl className="divide-y divide-gray-100">
             <InfoRow label="Result dimensions" value={formatStackDimensions(report.resultWidth, report.resultHeight)}/>
@@ -125,6 +126,7 @@ export default function InfoDialog({ report, onClose }: Props) {
           </dl>
         </Section>
         {report.warnings.length > 0 && <Section title="Notes"><ul className="list-inside list-disc text-sm text-gray-600">{report.warnings.map((item, i) => <li key={i}>{item}</li>)}</ul></Section>}
+        </>}
       </div>
       <div className="flex shrink-0 justify-end gap-2 border-t border-gray-200 px-5 py-3">
         {copyError && <span role="alert" className="self-center text-xs text-red-700">Copy failed. Check clipboard permission.</span>}

@@ -582,61 +582,78 @@ export default function PageBody() {
             </div>
           </section>
 
-          <section id="result-panel" className="mt-6 hidden">
-            <div className="flex min-h-48 items-center justify-center rounded-xl border border-gray-200 bg-gray-100 p-3 shadow-inner">
-              <canvas
-                id="preview-image"
-                className="block max-h-[70vh] max-w-full cursor-zoom-in"
-                aria-label="Stacked image preview"
-              />
-            </div>
-
-            <div data-studio-controls="" className="mt-4 grid gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
-              <ToneControl id="preview-exposure" label="Exposure" min="-5" max="5" step="0.1" value="0" valueId="preview-exposure-value" valueText="0 EV" />
-              <ToneControl id="preview-logarithm" label="Midtone" min="-20" max="20" step="0.1" value="0" valueId="preview-logarithm-value" valueText="0" />
-              <ToneControl id="preview-sigmoid" label="Contrast" min="-10" max="10" step="0.1" value="0" valueId="preview-sigmoid-value" valueText="0" />
-              <ToneControl id="preview-shadow" label="Shadow" min="-100" max="100" step="1" value="0" valueId="preview-shadow-value" valueText="0" />
-              <ToneControl id="preview-highlight" label="Highlight" min="-100" max="100" step="1" value="0" valueId="preview-highlight-value" valueText="0" />
-              <ToneControl id="preview-clahe" label="Clarity" min="-100" max="100" step="1" value="0" valueId="preview-clahe-value" valueText="0" />
-              <ToneControl id="preview-saturation" label="Saturation" min="-100" max="100" step="1" value="0" valueId="preview-saturation-value" valueText="0" />
-              <ToneControl id="preview-vibrance" label="Vibrance" min="-100" max="100" step="1" value="0" valueId="preview-vibrance-value" valueText="0" />
-
-              <div className="mt-1 flex flex-wrap items-center justify-between gap-3">
-                <button
-                  id="edit-button"
-                  type="button"
-                  className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50"
-                >
-                  <span id="edit-button-spinner" className="hidden h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-gray-700" aria-hidden="true" />
-                  <span>Edit</span>
-                </button>
-                <button
-                  id="info-button"
-                  type="button"
-                  disabled
-                  className="inline-flex items-center rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50"
-                >
-                  Info
-                </button>
-                <div className="ml-auto flex flex-wrap items-center gap-2.5">
-                  <select id="output-format" aria-label="Output format" className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
-                    <option value="jpeg">JPEG</option>
-                    <option value="webp">WebP</option>
-                    <option value="tiff8">TIFF-8</option>
-                    <option value="tiff16">TIFF-16</option>
-                  </select>
-                  <select id="output-size" aria-label="Output size" className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
-                    <option value="full">Full-Size</option>
-                  </select>
-                  <button
-                    id="download-button"
-                    type="button"
-                    className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50"
-                  >
-                    <span id="download-button-spinner" className="hidden h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-gray-700" aria-hidden="true" />
-                    <span id="download-button-label">Download</span>
-                  </button>
+          <section id="image-pane" hidden className="mt-6" aria-label="Images">
+            <div id="image-tabs" role="tablist" aria-label="Inputs and result" data-studio-controls=""
+              className="flex gap-1 overflow-x-auto overscroll-x-contain py-1" />
+            <div id="image-tab-panel" role="tabpanel">
+              <div id="input-preview-panel">
+                <div className="flex min-h-48 items-center justify-center rounded-xl border border-gray-200 bg-gray-100 p-3 shadow-inner">
+                  <span id="input-preview-message" role="status" className="text-sm text-gray-600" />
                 </div>
+              </div>
+              <div id="result-slot" hidden>
+                <section id="result-panel" className="hidden">
+                  <div className="flex min-h-48 items-center justify-center rounded-xl border border-gray-200 bg-gray-100 p-3 shadow-inner">
+                    <canvas
+                      id="preview-image"
+                      className="block max-h-[70vh] max-w-full cursor-zoom-in"
+                      aria-label="Image preview"
+                    />
+                  </div>
+
+                  <div data-studio-controls="" className="mt-4 grid gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                    <ToneControl id="preview-exposure" label="Exposure" min="-5" max="5" step="0.1" value="0" valueId="preview-exposure-value" valueText="0 EV" />
+                    <ToneControl id="preview-logarithm" label="Midtone" min="-20" max="20" step="0.1" value="0" valueId="preview-logarithm-value" valueText="0" />
+                    <ToneControl id="preview-sigmoid" label="Contrast" min="-10" max="10" step="0.1" value="0" valueId="preview-sigmoid-value" valueText="0" />
+                    <ToneControl id="preview-shadow" label="Shadow" min="-100" max="100" step="1" value="0" valueId="preview-shadow-value" valueText="0" />
+                    <ToneControl id="preview-highlight" label="Highlight" min="-100" max="100" step="1" value="0" valueId="preview-highlight-value" valueText="0" />
+                    <ToneControl id="preview-clahe" label="Clarity" min="-100" max="100" step="1" value="0" valueId="preview-clahe-value" valueText="0" />
+                    <ToneControl id="preview-saturation" label="Saturation" min="-100" max="100" step="1" value="0" valueId="preview-saturation-value" valueText="0" />
+                    <ToneControl id="preview-vibrance" label="Vibrance" min="-100" max="100" step="1" value="0" valueId="preview-vibrance-value" valueText="0" />
+
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-3">
+                      <button
+                        id="edit-button"
+                        type="button"
+                        className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50"
+                      >
+                        <span id="edit-button-spinner" className="hidden h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-gray-700" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                      <button
+                        id="info-button"
+                        type="button"
+                        disabled
+                        className="inline-flex items-center rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50"
+                      >
+                        Info
+                      </button>
+                      <button id="input-reset" type="button" hidden
+                        className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50">
+                        Reset
+                      </button>
+                      <div className="ml-auto flex flex-wrap items-center gap-2.5">
+                        <select id="output-format" aria-label="Output format" className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
+                          <option value="jpeg">JPEG</option>
+                          <option value="webp">WebP</option>
+                          <option value="tiff8">TIFF-8</option>
+                          <option value="tiff16">TIFF-16</option>
+                        </select>
+                        <select id="output-size" aria-label="Output size" className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 shadow-sm">
+                          <option value="full">Full-Size</option>
+                        </select>
+                        <button
+                          id="download-button"
+                          type="button"
+                          className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-900 shadow-sm hover:bg-gray-100 disabled:opacity-50"
+                        >
+                          <span id="download-button-spinner" className="hidden h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-gray-700" aria-hidden="true" />
+                          <span id="download-button-label">Download</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
               </div>
             </div>
           </section>
