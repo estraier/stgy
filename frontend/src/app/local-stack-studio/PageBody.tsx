@@ -1,5 +1,7 @@
 "use client";
 
+import { useLocalStudioGestures } from "@/hooks/useLocalStudioGestures";
+
 import { useCallback, useEffect, useState, type DragEvent } from "react";
 import { Contrast, Eraser, Sun } from "lucide-react";
 import {
@@ -44,6 +46,7 @@ function dataTransferContainsFiles(dataTransfer: DataTransfer): boolean {
 }
 
 export default function PageBody() {
+  useLocalStudioGestures();
   const [editRequest, setEditRequest] = useState<LocalStackStudioEditRequest | null>(null);
   const [infoReport, setInfoReport] = useState<LocalStackStudioInfoReport | null>(null);
   const [helpHref, setHelpHref] = useState("/pub/0000000000010052");
@@ -149,7 +152,7 @@ export default function PageBody() {
         </div>
 
         <div className="p-4 sm:p-6">
-          <div className="flex flex-col gap-4 rounded-xl border border-gray-200 bg-gray-50 p-4 sm:flex-row sm:flex-wrap sm:items-end">
+          <div data-studio-controls="" className="flex flex-col gap-4 rounded-xl border border-gray-200 bg-gray-50 p-4 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="min-w-0 sm:min-w-80">
               <div className="mb-1.5 text-xs font-medium uppercase tracking-wide text-gray-500">Input</div>
               <div className="flex flex-wrap items-center gap-2.5">
@@ -535,7 +538,7 @@ export default function PageBody() {
           <section id="error-panel" className="mt-5 hidden rounded-xl border border-red-200 bg-red-50 px-4 py-3 leading-5 text-red-800" role="alert" />
 
           <section id="stf-manual-editor" className="mt-5 hidden rounded-xl border border-gray-200 bg-white p-3 sm:p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div data-studio-controls="" className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-semibold text-gray-900">Manual gate editor</div>
               <div className="flex flex-wrap items-center gap-1.5 select-none" role="toolbar" aria-label="Manual gate brush controls">
                 <button id="stf-manual-plus" type="button" title="Protect (+)" aria-label="Protect (+)" className="rounded border border-red-300 bg-red-50 px-3 py-1 text-red-700">＋</button>
@@ -563,7 +566,7 @@ export default function PageBody() {
               <canvas id="stf-manual-background" className="block h-auto w-full" aria-label="Aligned STF reference image" />
               <canvas id="stf-manual-overlay" className="absolute inset-0 block h-full w-full touch-none cursor-crosshair" aria-label="Draw manual protection strokes" />
             </div>
-            <div className="mx-auto mt-3 flex w-full max-w-4xl items-center gap-3 sm:gap-5" role="group" aria-label="Manual gate reference display adjustments">
+            <div data-studio-controls="" className="mx-auto mt-3 flex w-full max-w-4xl items-center gap-3 sm:gap-5" role="group" aria-label="Manual gate reference display adjustments">
               <label className="flex min-w-0 flex-1 items-center gap-2" title="Exposure (display and future Smart brush only)">
                 <Sun size={19} strokeWidth={1.8} className="shrink-0 text-gray-600" aria-hidden="true" />
                 <input id="stf-manual-exposure" type="range" min="-4" max="4" step="0.1" defaultValue="0"
@@ -588,7 +591,7 @@ export default function PageBody() {
               />
             </div>
 
-            <div className="mt-4 grid gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+            <div data-studio-controls="" className="mt-4 grid gap-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
               <ToneControl id="preview-exposure" label="Exposure" min="-5" max="5" step="0.1" value="0" valueId="preview-exposure-value" valueText="0 EV" />
               <ToneControl id="preview-logarithm" label="Midtone" min="-20" max="20" step="0.1" value="0" valueId="preview-logarithm-value" valueText="0" />
               <ToneControl id="preview-sigmoid" label="Contrast" min="-10" max="10" step="0.1" value="0" valueId="preview-sigmoid-value" valueText="0" />

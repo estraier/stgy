@@ -237,3 +237,21 @@ body {
   outline: 2px solid rgb(255 255 255 / 80%);
   outline-offset: 2px;
 }
+
+/* Keep vertical scrolling and touch zoom available in the two local studios. */
+html.stgy-local-studio,
+html.stgy-local-studio body {
+  overscroll-behavior-x: none;
+}
+
+[data-studio-controls],
+.stgy-local-studio [data-image-editor] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Manual gate status can also contain errors. Keep editable overlays selectable. */
+.stgy-local-studio :is([role="alert"], [role="status"], [data-studio-copy], textarea, input, [contenteditable="true"]) {
+  -webkit-user-select: text;
+  user-select: text;
+}

@@ -1,5 +1,7 @@
 "use client";
 
+import { useLocalStudioGestures } from "@/hooks/useLocalStudioGestures";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ImageEditDialog,
@@ -190,6 +192,7 @@ async function readImageSize(file: File): Promise<{ width: number; height: numbe
 }
 
 export default function LocalImageStudio() {
+  useLocalStudioGestures();
   const inputRef = useRef<HTMLInputElement>(null);
   const fileSelectionRef = useRef(new LatestFileSelection());
   const resultUrlRef = useRef<string | null>(null);
@@ -773,7 +776,7 @@ export default function LocalImageStudio() {
             className="hidden"
           />
 
-          <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+          <div data-studio-controls="" className="rounded-xl border border-gray-200 bg-gray-50 p-4">
             <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end">
               <div>
                 <div className="mb-1.5 text-xs font-medium uppercase tracking-wide text-gray-500">Input</div>
@@ -903,7 +906,7 @@ export default function LocalImageStudio() {
           )}
 
           {processing && <div className="mt-4 text-sm text-gray-600">Processing…</div>}
-          {error && <div className="mt-4 text-sm text-red-600">{error}</div>}
+          {error && <div role="alert" className="mt-4 text-sm text-red-600">{error}</div>}
 
           {result && (
             <section className="mt-6">
@@ -928,7 +931,7 @@ export default function LocalImageStudio() {
                   draggable={false}
                 />
               </div>
-              <div className="mt-2 flex items-center gap-3 text-sm text-gray-700">
+              <div data-studio-controls="" className="mt-2 flex items-center gap-3 text-sm text-gray-700">
                 <div className="min-w-0">
                   {OUTPUT_FORMAT_OPTIONS.find((option) => option.value === result.format)?.label ?? result.format}
                   {" • "}

@@ -62,7 +62,7 @@ export default function InfoDialog({ report, onClose }: Props) {
   };
 
   return <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/65 p-3 sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <div role="dialog" aria-modal="true" aria-labelledby="stack-info-title" className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
+    <div data-studio-copy="" role="dialog" aria-modal="true" aria-labelledby="stack-info-title" className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl">
       <div className="flex shrink-0 items-center justify-between gap-4 border-b border-gray-200 px-5 py-4">
         <h2 id="stack-info-title" className="text-lg font-semibold text-gray-950">Image information</h2>
         <button ref={closeRef} onClick={onClose} aria-label="Close image information" className="rounded-md px-3 py-1.5 text-xl text-gray-500 hover:bg-gray-100">×</button>
@@ -127,7 +127,7 @@ export default function InfoDialog({ report, onClose }: Props) {
         {report.warnings.length > 0 && <Section title="Notes"><ul className="list-inside list-disc text-sm text-gray-600">{report.warnings.map((item, i) => <li key={i}>{item}</li>)}</ul></Section>}
       </div>
       <div className="flex shrink-0 justify-end gap-2 border-t border-gray-200 px-5 py-3">
-        {copyError && <span className="self-center text-xs text-red-700">Copy failed. Check clipboard permission.</span>}
+        {copyError && <span role="alert" className="self-center text-xs text-red-700">Copy failed. Check clipboard permission.</span>}
         <button type="button" onClick={() => void copy()} className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium hover:bg-gray-50">{copied ? "Copied" : "Copy information"}</button>
         <button type="button" onClick={onClose} className="rounded-lg bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800">Close</button>
       </div>

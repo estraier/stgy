@@ -17072,6 +17072,7 @@ export function ImageEditDialog({
       }}
     >
       <div
+        data-image-editor=""
         className="bg-white rounded shadow max-w-[95vw] max-h-[95dvh] overflow-y-auto w-[min(1400px,95vw)] p-4 [zoom:var(--editor-ui-zoom)] [@media(max-height:1399px)]:max-h-[calc(100dvh-4px)] [@media(max-width:999px)]:max-w-[calc(100vw-4px)] [@media(max-width:999px)]:w-[min(1400px,calc(100vw-4px))]"
         style={{
           "--editor-ui-zoom": editorUiZoom,
