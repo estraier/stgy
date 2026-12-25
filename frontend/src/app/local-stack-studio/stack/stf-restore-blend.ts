@@ -29,7 +29,7 @@ export function resolveStfRestoreFeatherRadius(width: number, height: number): n
   if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
     throw new Error("STF Restore dimensions are invalid.");
   }
-  return Math.max(1, Math.round(Math.hypot(width, height) * 0.003));
+  return Math.max(1, Math.round(Math.hypot(width, height) * 0.005));
 }
 
 /** Keep Gaussian weights and normalization bit-identical for JS and SIMD backends. */

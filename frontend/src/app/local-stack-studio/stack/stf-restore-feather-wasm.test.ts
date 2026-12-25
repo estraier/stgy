@@ -65,8 +65,8 @@ describe("STF Restore SIMD feathering", () => {
     expect(zero.gate).toEqual(featherStfRestoreGate(constant, 23, 11, 0));
   });
 
-  test("rejects invalid geometry; automatic radius is unchanged", async () => {
-    expect(resolveStfRestoreFeatherRadius(5184, 3456)).toBe(19);
+  test("rejects invalid geometry; automatic radius uses 0.5% of the diagonal", async () => {
+    expect(resolveStfRestoreFeatherRadius(5184, 3456)).toBe(31);
     await expect(featherStfRestoreGateOptimized(new Float32Array(4), 2, 3, 1)).rejects.toThrow();
   });
 

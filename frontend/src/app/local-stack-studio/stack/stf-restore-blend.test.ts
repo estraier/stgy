@@ -80,9 +80,9 @@ describe("STF Restore", () => {
   });
 
   test("feather radius uses image diagonal rather than the shorter side", () => {
-    expect(resolveStfRestoreFeatherRadius(3000, 4000)).toBe(15);
-    expect(resolveStfRestoreFeatherRadius(4000, 3000)).toBe(15);
-    expect(resolveStfRestoreFeatherRadius(4000, 4000)).toBe(17);
+    expect(resolveStfRestoreFeatherRadius(3000, 4000)).toBe(25);
+    expect(resolveStfRestoreFeatherRadius(4000, 3000)).toBe(25);
+    expect(resolveStfRestoreFeatherRadius(4000, 4000)).toBe(28);
     expect(resolveStfRestoreFeatherRadius(1, 1)).toBe(1);
     expect(() => resolveStfRestoreFeatherRadius(0, 4000)).toThrow();
   });
