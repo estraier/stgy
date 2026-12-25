@@ -46,3 +46,42 @@ export class InputPreviewCache {
     this.used = 0;
   }
 }
+
+// Retain only the canvas bytes, never the result (which owns loadLinear).
+type DisplayFrame = { width: number; height: number; rgba: Uint8ClampedArray };
+
+export class InputDisplayCache {
+  private frames = new Map<File, DisplayFrame>();
+  private used = 0;
+
+  constructor(private readonly budget = 64 * 1024 * 1024) {}
+
+  get(file: File) {
+    const frame = this.frames.get(file);
+    if (frame) {
+      this.frames.delete(file);
+      this.frames.set(file, frame);
+    }
+    return frame;
+  }
+
+  put(file: File, width: number, height: number, rgba: Uint8ClampedArray) {
+    this.delete(file);
+    const bytes = rgba.buffer.byteLength;
+    if (!bytes || bytes > this.budget || rgba.length !== width * height * 4) return;
+    while (this.used + bytes > this.budget) this.delete(this.frames.keys().next().value!);
+    this.frames.set(file, { width, height, rgba });
+    this.used += bytes;
+  }
+
+  delete(file: File) {
+    const frame = this.frames.get(file);
+    if (frame) this.used -= frame.rgba.buffer.byteLength;
+    this.frames.delete(file);
+  }
+
+  clear() {
+    this.frames.clear();
+    this.used = 0;
+  }
+}

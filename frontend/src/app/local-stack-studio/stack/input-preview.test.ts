@@ -1,7 +1,7 @@
 import { InputPreviewCache } from "./input-preview-cache";
 import { readCanonicalLinearRowsLowMemory } from "./canonical-source";
-import { sampleInputPreview } from "./input-preview";
-import { getCanonicalLinearDecodeLut, type CanonicalReadableSession } from "./canonical-source";
+import { sampleInputPreview, sampleDecodedPreview } from "./input-preview";
+import { encodeAppliedInput, getCanonicalLinearDecodeLut, type CanonicalReadableSession } from "./canonical-source";
 
 function fixture(width: number, height: number, rowsPerChunk: number) {
   let row = 0;
@@ -70,4 +70,20 @@ test("preview LRU accounts for shared buffers and excludes render resources", ()
   cache.put(a, result);
   cache.clear();
   expect(cache.get(a)).toBeUndefined();
+});
+
+test.each([100, 1000, 1000000])("early RAW and linear previews equal stored previews at target %i", async target => {
+  const width = 47, height = 39;
+  const source = Float32Array.from({ length: width * height * 3 }, (_, i) => (i * 37 % 256) / 64);
+  const stored = encodeAppliedInput(source, width, height);
+  const { session, get } = fixture(width, height, 3);
+  let offset = 0;
+  get.mockImplementation(() => {
+    const start = offset;
+    offset += width * 3 * 3;
+    return stored.slice(start, offset);
+  });
+  const expected = await sampleInputPreview(session, 0, target, new AbortController().signal);
+  expect(sampleDecodedPreview(source, width, height, target)).toEqual(expected);
+  expect(sampleDecodedPreview(stored, width, height, target)).toEqual(expected);
 });

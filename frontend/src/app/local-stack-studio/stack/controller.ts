@@ -3,8 +3,8 @@
 // Local Stack Studio controller. The algorithms are preserved from the standalone tool,
 // but runtime/image primitives are imported from STGY shared modules.
 import { createImageTabs } from "./image-tabs";
-import { InputPreviewCache } from "./input-preview-cache";
-import { sampleEditedPreview, loadEditedLinear, sampleInputPreview } from "./input-preview";
+import { InputPreviewCache, InputDisplayCache } from "./input-preview-cache";
+import { sampleDecodedPreview, sampleEditedPreview, loadEditedLinear, sampleInputPreview } from "./input-preview";
 import * as UTIF from "utif";
 import {
   convertLinearProPhotoToOutputRgbInto,
@@ -282,6 +282,7 @@ let processClickedThisSession = false;
 const inputApply = getElement("input-apply");
 const imageReset = getElement("input-reset");
 const inputPreviews = new InputPreviewCache();
+const inputDisplays = new InputDisplayCache();
 const inputViews = new Map<File, InputView>();
 let activeFile: File | null = null;
 let resultView = null;
@@ -322,15 +323,27 @@ function leaveImageView() {
       view.tone = toneValues();
       view.encoded = lastEncodedOutput?.toneKey === getFullSizeRenderCacheKey() ? lastEncodedOutput : null;
       if (!activeFile) view.result = currentStackResult;
+      else {
+        // Transfer ownership on departure only. Never cache a pending slider frame.
+        const { previewWidth, previewHeight, previewRgba8, paintedTone } = currentStackResult;
+        if (paintedTone && view.tone.every((value, i) => value === paintedTone[i])) {
+          inputDisplays.put(activeFile, previewWidth, previewHeight, previewRgba8);
+        } else inputDisplays.delete(activeFile);
+      }
     }
     clearResult();
+  } else if (resultPanel.inert) {
+    // A cached frame may be visible while its editable samples are still loading.
+    resultPanel.inert = false;
+    setResultPanelVisible(false);
   }
   activeFile = null;
   inputApply.hidden = true;
   imageReset.hidden = true;
 }
 
-function showImageView(view, result) {
+function showImageView(view, result, alreadyPainted = false) {
+  resultPanel.inert = false;
   currentStackResult = result;
   currentStackResultRevision++;
   currentPreviewColorSpace = view.colorSpace;
@@ -348,7 +361,7 @@ function showImageView(view, result) {
   updateOutputSizeOptions();
   previewImage.setAttribute("aria-label", activeFile ? activeFile.name : "Stacked image preview");
   imageReset.hidden = false;
-  renderPreviewForCurrentTone();
+  renderPreviewForCurrentTone(alreadyPainted);
   if (processingActive) {
     for (const control of [previewExposure, previewShadow, previewHighlight, previewLogarithm,
       previewSigmoid, previewClahe, previewVibrance, previewSaturation]) control.disabled = true;
@@ -357,7 +370,7 @@ function showImageView(view, result) {
   infoButton.disabled = processingActive || !currentInfoReport;
 }
 
-function showInputView(file, { info, result }) {
+function showInputView(file, { info, result, alreadyPainted }) {
   activeFile = file;
   const state = inputViews.get(file) ?? { tone: [] };
   state.info = info;
@@ -369,7 +382,7 @@ function showInputView(file, { info, result }) {
       width: info.width, height: info.height, bitsPerChannel: info.bitsPerChannel ?? null,
       fNumber: info.fNumber ?? null, exposureTime: info.exposureTime ?? null, iso: info.iso ?? null,
     }] },
-  }, result);
+  }, result, alreadyPainted);
 }
 
 const previewImage = getElement("preview-image");
@@ -543,9 +556,25 @@ function startInputPreparation(selectedFiles) {
     return (await readInputInfos([first], null, report, signal))[0];
   })();
 
+  const firstPreview = {
+    pixels: PREVIEW_TARGET_PIXELS,
+    async show(preview) {
+      if (!isCurrentInputPreparation(entry)) return;
+      entry.directPreview = preview;
+      const visible = entry.previewReady?.(first);
+      if (!visible || document.hidden) return;
+      // Let the waiting tab paint before admitting the image writer.
+      // A backgrounded page may stop issuing animation frames.
+      await new Promise<void>(resolve => {
+        const timeout = window.setTimeout(resolve, 250);
+        void waitForBusyPaint().then(() => { window.clearTimeout(timeout); resolve(); });
+      });
+    },
+  };
+
   // Open one owner and write slot zero before the remaining headers are
   // required. Workers may append to it until the full batch is sealed.
-  const firstReady = (async () => {
+  const firstReady = entry.firstWrite = (async () => {
     const info = await entry.firstInfo;
     if (!info || !isCurrentInputPreparation(entry)) return null;
     await finishPendingOldSessionDeletion();
@@ -557,15 +586,15 @@ function startInputPreparation(selectedFiles) {
         if (!isCurrentInputPreparation(entry)) return;
         entry.sources.set(first, { session, index });
         entry.previewReady?.(first);
-      }, { deferCompletion: true });
+      }, { deferCompletion: true, firstPreview });
   })();
 
   entry.metadataPromise = (async () => {
     const info = await entry.firstInfo;
     if (!info || !isCurrentInputPreparation(entry)) return null;
     if (ordered.length === 1) return [info];
-    // Do not run LibRaw header probes alongside the first RAW development.
-    if (info.isRaw) await firstReady.catch(() => null);
+    // Keep all other file reads out of the first decode, paint and write.
+    await firstReady.catch(() => null);
     if (!isCurrentInputPreparation(entry)) return null;
     const remaining = await readInputInfos(ordered.slice(1), null, report, signal);
     const byFile = new Map(ordered.map((file, i) => [file, i ? remaining[i - 1] : info]));
@@ -606,7 +635,7 @@ function startInputPreparation(selectedFiles) {
         files.length > 1, -1, report, entry.abortController.signal, (session, index) => {
           entry.sources.set(files[index], { session, index });
           entry.previewReady?.(files[index]);
-        }, { seed });
+        }, { seed, firstPreview: ordered.length === 1 ? firstPreview : undefined });
       if (!isCurrentInputPreparation(entry)) {
         if (session !== currentCanonicalSession) queueOldSessionDeletion(session);
         return null;
@@ -625,6 +654,8 @@ function startInputPreparation(selectedFiles) {
       }
       return null;
     } finally {
+      entry.directPreview = null;
+      entry.firstWrite = null;
       if (prefix) queueOldSessionDeletion(prefix);
       // Any RAW input byte buffers retained by metadata probing may be freed
       // after the Canonical queue has finished or been cancelled.
@@ -732,7 +763,7 @@ let currentPreviewSigmoid = 0;
 let currentPreviewClahe = 0;
 let currentPreviewVibrance = 0;
 let currentPreviewSaturation = 0;
-let previewRenderScheduled = false;
+let previewRenderScheduled: false | number = false;
 let currentZoomViewUrl = null;
 let currentStackResultRevision = 0;
 let fullSizeRenderCache = null;
@@ -1520,8 +1551,21 @@ editButton.disabled = true;
 infoButton.disabled = true;
 outputSize.disabled = true;
 
-async function loadInputPreview(file: File, signal: AbortSignal) {
+async function loadInputPreview(file: File, signal: AbortSignal, reveal: () => void) {
   const entry = inputPreparation;
+  const frame = inputDisplays.get(file);
+  let samples = inputPreviews.get(file);
+  if (frame) {
+    putPreviewPixels(previewImage, frame.rgba, frame.width, frame.height, PREVIEW_COLOR_SPACE);
+    previewImage.setAttribute("aria-label", file.name);
+    resultPanel.inert = true;
+    setResultPanelVisible(true);
+    reveal();
+    if (!samples) {
+      await waitForBusyPaint();
+      signal.throwIfAborted();
+    }
+  }
   const index = entry.files.indexOf(file);
   const known = file === entry.first ? await entry.firstInfo.catch(() => null)
     : (await entry.metadataPromise.catch(() => null))?.[index];
@@ -1529,19 +1573,23 @@ async function loadInputPreview(file: File, signal: AbortSignal) {
   const info = entry.applied.get(file)?.info ?? known ?? await extractInputInfo(file);
   signal.throwIfAborted();
   const edit = inputViews.get(file)?.edit;
-  let samples = inputPreviews.get(file);
   if (!samples && !edit) {
-    if (!entry.sources.has(file)) {
+    if (!entry.sources.has(file) && !(file === entry.first && entry.directPreview)) {
       // One visible tab owns the wake-up. Completion also wakes skipped STF files.
       await new Promise<void>(resolve => {
-        entry.previewReady = ready => { if (ready === file) resolve(); };
+        entry.previewReady = ready => {
+          if (ready !== file || signal.aborted) return false;
+          resolve();
+          return true;
+        };
         signal.addEventListener("abort", () => resolve(), { once: true });
         void entry.promise.then(() => resolve());
       });
     }
     signal.throwIfAborted();
     entry.previewReady = null;
-    const preview = await withInputSource(entry, file, info, signal, (session, i) =>
+    const direct = file === entry.first && !entry.applied.has(file) ? entry.directPreview : null;
+    const preview = direct ?? await withInputSource(entry, file, info, signal, (session, i) =>
       sampleInputPreview(session, i, PREVIEW_TARGET_PIXELS, signal));
     signal.throwIfAborted();
     samples = { previewWidth: preview.width, previewHeight: preview.height,
@@ -1552,9 +1600,10 @@ async function loadInputPreview(file: File, signal: AbortSignal) {
     signal.throwIfAborted();
   }
   if (!processingActive) inputPreviews.put(file, samples);
-  return { info, result: {
+  const alreadyPainted = frame && frame.width === samples.previewWidth && frame.height === samples.previewHeight;
+  return { info, alreadyPainted, result: {
     ...samples, width: edit?.width ?? info.width, height: edit?.height ?? info.height,
-    previewRgba8: new Uint8ClampedArray(samples.previewWidth * samples.previewHeight * 4),
+    previewRgba8: alreadyPainted ? frame.rgba : new Uint8ClampedArray(samples.previewWidth * samples.previewHeight * 4),
     loadLinear: edit ? (abort: AbortSignal) => loadEditedLinear(edit, getStoredGamma2LinearLookup(), abort)
       : (abort: AbortSignal) => withInputSource(entry, file, info, abort, (session, i) =>
         readCanonicalLinearRowsLowMemory(session, i, 0, session.images[i].height, abort)),
@@ -1570,6 +1619,11 @@ function buildInputAnalysis(preview) {
 
 async function withInputSource(entry, file, info, signal, read) {
   signal.throwIfAborted();
+  // Zoom, Edit and export still need the full-resolution original.
+  if (file === entry.first && entry.directPreview && !entry.sources.has(file)) {
+    await (entry.files.length === 1 ? entry.promise : entry.firstWrite);
+    signal.throwIfAborted();
+  }
   const source = entry.sources.get(file);
   if (source && !entry.error) {
     try {
@@ -1593,6 +1647,7 @@ async function withInputSource(entry, file, info, signal, read) {
 
 function onInputFileSelection() {
   inputPreviews.clear();
+  inputDisplays.clear();
   inputViews.clear();
   activeFile = null;
   resultView = null;
@@ -1723,6 +1778,7 @@ listen(inputApply, "click", async () => {
       entry.sources.delete(file);
     }
     entry.applied.set(file, { info, bytes });
+    inputDisplays.delete(file);
     inputPreviews.delete(file);
     inputViews.delete(file);
     resetStfGateCache();
@@ -1747,6 +1803,7 @@ listen(imageReset, "click", () => {
     void resetProcessResult();
     return;
   }
+  inputDisplays.delete(activeFile);
   inputPreviews.delete(activeFile);
   inputViews.delete(activeFile);
   imageTabs.markEdited(false, inputPreparation.applied.has(activeFile));
@@ -2215,6 +2272,7 @@ listen(editButton, "click", async () => {
           if (activeFile) {
             const edit = { bytes: new Blob([updated.gamma2ProPhotoRgb16]),
               width: updated.width, height: updated.height };
+            inputDisplays.delete(activeFile);
             inputViews.get(activeFile).edit = edit;
             inputPreviews.put(activeFile, updated);
             updated.loadLinear = (abort: AbortSignal) => loadEditedLinear(edit, getStoredGamma2LinearLookup(), abort);
@@ -2504,10 +2562,11 @@ function resetToneControl(name) {
 
 function schedulePreviewRender() {
   updateImageMark();
-  if (previewRenderScheduled) return;
-  previewRenderScheduled = true;
   const resultRevision = currentStackResultRevision;
+  if (previewRenderScheduled === resultRevision) return;
+  previewRenderScheduled = resultRevision;
   window.requestAnimationFrame(() => {
+    if (previewRenderScheduled !== resultRevision) return;
     previewRenderScheduled = false;
     // A queued callback from the old selection must not repaint the new one.
     if (resultRevision !== currentStackResultRevision) return;
@@ -2519,19 +2578,23 @@ function schedulePreviewRender() {
   });
 }
 
-function renderPreviewForCurrentTone() {
+function renderPreviewForCurrentTone(alreadyPainted = false) {
   if (!currentStackResult) return;
   updateImageMark();
-  const adjustedLinear = activeFile && !displayAdjusted()
-    ? currentStackResult.previewLinearProPhotoRgb : getCurrentPreviewAdjustedLinear();
-  renderLinearDataToCanvas(
-    previewImage,
-    adjustedLinear,
-    currentStackResult.previewWidth,
-    currentStackResult.previewHeight,
-    PREVIEW_COLOR_SPACE,
-    currentStackResult.previewRgba8,
-  );
+  if (!alreadyPainted) {
+    currentStackResult.paintedTone = null;
+    const adjustedLinear = activeFile && !displayAdjusted()
+      ? currentStackResult.previewLinearProPhotoRgb : getCurrentPreviewAdjustedLinear();
+    renderLinearDataToCanvas(
+      previewImage,
+      adjustedLinear,
+      currentStackResult.previewWidth,
+      currentStackResult.previewHeight,
+      PREVIEW_COLOR_SPACE,
+      currentStackResult.previewRgba8,
+    );
+  }
+  if (activeFile) currentStackResult.paintedTone = toneValues();
   previewExposure.disabled = false;
   previewShadow.disabled = false;
   previewHighlight.disabled = false;
@@ -3119,6 +3182,10 @@ function renderLinearDataToCanvas(
     output[outputIndex + 3] = 255;
   }
 
+  putPreviewPixels(canvas, output, width, height, outputColorSpace);
+}
+
+function putPreviewPixels(canvas, output, width, height, outputColorSpace) {
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
   let context = canvas.getContext("2d", { colorSpace: outputColorSpace, willReadFrequently: false });
@@ -7445,7 +7512,7 @@ function iccBytesToSearchText(bytes) {
 }
 
 async function ensureCanonicalSession(files, inputInfos, existingSession, requireToneStatistics = false,
-  priorityImageIndex = -1, report = setProgress, signal = null, onImageReady = null, { seed = null, deferCompletion = false } = {}) {
+  priorityImageIndex = -1, report = setProgress, signal = null, onImageReady = null, { seed = null, deferCompletion = false, firstPreview = undefined } = {}) {
   if (signal?.aborted) throw new Error("Canonical input preparation was cancelled.");
   const signature = canonicalFilesSignature(files, inputInfos);
   if (
@@ -7506,14 +7573,14 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
       tasks.sort((a, b) =>
         (a.imageIndex === priorityImageIndex ? -1 : b.imageIndex === priorityImageIndex ? 1 : a.imageIndex - b.imageIndex));
     }
-    const workerUrl = new URL("/generated/local-stack-studio/canonical-input.worker.js", window.location.origin);
+    const workerUrl = new URL("/generated/local-stack-studio/canonical-input.worker.js?v=preview1", window.location.origin);
     await runCanonicalInputTaskQueue({
       tasks,
       sessionId: session.id,
       workerCount: resolveCanonicalInputWorkerCount(files.length, navigator.hardwareConcurrency),
       memoryBudgetBytes: resolveCanonicalInputMemoryBudget(navigator.deviceMemory),
       signal,
-      createExecutor: () => new CanonicalInputWorkerClient(workerUrl, report),
+      createExecutor: () => new CanonicalInputWorkerClient(workerUrl, report, firstPreview),
       runRaw: async (task) => {
         // Preserve the existing RAW / LibRaw / LensFun processing exactly.
         // LibRaw's internal threads and LensFun's worker pool already run in
@@ -7524,6 +7591,11 @@ async function ensureCanonicalSession(files, inputInfos, existingSession, requir
           task.inputInfo?.lensCorrection || null,
           report,
         );
+        if (firstPreview && !signal?.aborted) {
+          await firstPreview.show(sampleDecodedPreview(decoded.canonicalStoredRgb16,
+            decoded.width, decoded.height, firstPreview.pixels));
+          signal?.throwIfAborted();
+        }
         return await writeCanonicalStoredImage(
           session,
           task.imageIndex,
@@ -7992,6 +8064,7 @@ function readTiffValue(view, tiffStart, byteLength, type, count, valueOffset, li
 return () => {
   imageTabs.dispose();
   inputPreviews.clear();
+  inputDisplays.clear();
   inputViews.clear();
   resultView = null;
   // Invalidate in-flight INPUT preparation before releasing its owner.

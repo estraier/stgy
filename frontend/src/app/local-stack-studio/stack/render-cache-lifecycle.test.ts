@@ -58,7 +58,7 @@ test("changing file selection immediately clears the old result before retiring 
     updateStfPostprocessOptionsVisibility: () => {},
     clearError: () => {},
     processClickedThisSession: true,
-    inputPreviews: new Map(), inputViews: new Map(), activeFile: null, resultView: null,
+    inputPreviews: new Map(), inputDisplays: new Map(), inputViews: new Map(), activeFile: null, resultView: null,
     updateUsagePanelVisibility: () => {},
     naturalSortFiles: (files: File[]) => files,
     imageTabs: { reset: (files: File[]) => order.push("tabs:" + files[0].name) },
@@ -350,4 +350,44 @@ test("Apply is only available for pending input changes, never for a Result edit
   ctx.commitResultEdit(ctx.resultView, { width: 2, height: 1 });
   ctx.updateImageMark();
   expect(ctx.inputApply.hidden).toBe(true);
+});
+
+test("a pending slider frame on another tab cannot suppress the new tab's render", () => {
+  const frames: Array<() => void> = [];
+  const draw = jest.fn();
+  const ctx = mount(["schedulePreviewRender"], {
+    updateImageMark: jest.fn(), previewRenderScheduled: false, currentStackResultRevision: 2,
+    window: { requestAnimationFrame: (cb: () => void) => frames.push(cb) },
+    renderPreviewForCurrentTone: draw,
+  });
+  ctx.schedulePreviewRender();
+  ctx.currentStackResultRevision++;
+  ctx.schedulePreviewRender();
+  ctx.schedulePreviewRender();
+  expect(frames).toHaveLength(2);
+  frames.forEach(cb => cb());
+  expect(draw).toHaveBeenCalledTimes(1);
+});
+
+test("cached pixels appear before sample reads and rapid tab changes cancel restoration", async () => {
+  const file = { name: "first.tif" };
+  const rgba = new Uint8ClampedArray(4);
+  const reveal = jest.fn();
+  const read = jest.fn();
+  const paint = jest.fn();
+  const ctx = mount(["loadInputPreview"], {
+    inputPreparation: { files: [file], first: file, firstInfo: Promise.resolve({}) },
+    inputDisplays: new Map([[file, { width: 1, height: 1, rgba }]]),
+    inputPreviews: new Map(), previewImage: { setAttribute: jest.fn() },
+    resultPanel: {}, PREVIEW_COLOR_SPACE: "srgb", putPreviewPixels: paint,
+    setResultPanelVisible: jest.fn(), waitForBusyPaint: () => Promise.resolve(),
+    withInputSource: read,
+  });
+  const abort = new AbortController();
+  const job = ctx.loadInputPreview(file, abort.signal, reveal);
+  expect(paint).toHaveBeenCalledWith(ctx.previewImage, rgba, 1, 1, "srgb");
+  expect(reveal).toHaveBeenCalledTimes(1);
+  abort.abort();
+  await expect(job).rejects.toMatchObject({ name: "AbortError" });
+  expect(read).not.toHaveBeenCalled();
 });

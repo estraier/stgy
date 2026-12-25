@@ -1,14 +1,12 @@
-import { getCanonicalLinearDecodeLut, readCanonicalStoredRows, type CanonicalReadableSession } from "./canonical-source";
+import { encodeStoredRgb16Channel } from "@/image/rgb16-storage";
+import { CANONICAL_LINEAR_RANGE_MAX, normalizeCanonicalLinearSample, getCanonicalLinearDecodeLut, readCanonicalStoredRows, type CanonicalReadableSession } from "./canonical-source";
 
 // Sample unaligned linear RGB at the same pixel centers as the Result preview.
 // Read one stored chunk at a time, retaining the previous last row at seams.
 export async function sampleInputPreview(session: CanonicalReadableSession, index: number,
   target: number, signal: AbortSignal) {
   const { width, height, rowsPerChunk } = session.images[index];
-  const longest = Math.max(width, height);
-  const scale = Math.min(1, Math.max(1, Math.round(longest * Math.sqrt(target / (width * height)))) / longest);
-  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
-  const data = new Float32Array(w * h * 3);
+  const { width: w, height: h, data } = previewBuffer(width, height, target);
   const lut = getCanonicalLinearDecodeLut();
   const stride = width * 3;
   let y = 0;
@@ -114,4 +112,45 @@ export async function sampleEditedPreview(edit: StoredEdit, lut: Float32Array,
   });
   return { previewWidth: preview.w, previewHeight: preview.h, previewLinearProPhotoRgb: preview.data,
     analysisLinearProPhotoRgb: analysis.data };
+}
+
+export type DirectPreview = { width: number; height: number; data: Float32Array<ArrayBuffer> };
+
+function previewBuffer(width: number, height: number, target: number): DirectPreview {
+  const longest = Math.max(width, height);
+  const scale = Math.min(1, Math.max(1, Math.round(longest * Math.sqrt(target / (width * height)))) / longest);
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  const data = new Float32Array(w * h * 3);
+  return { width: w, height: h, data };
+}
+
+// Sample just the four pixels per output location. Quantize linear sources
+// exactly as writeCanonicalLinearImage does; RAW is already in stored form.
+export function sampleDecodedPreview(source: Float32Array | Uint16Array,
+  width: number, height: number, target: number): DirectPreview {
+  const result = previewBuffer(width, height, target);
+  const { width: w, height: h, data } = result;
+  const lut = getCanonicalLinearDecodeLut();
+  const read = source instanceof Uint16Array
+    ? (i: number) => lut[source[i]]
+    : (i: number) => lut[encodeStoredRgb16Channel(normalizeCanonicalLinearSample(source[i]),
+        "gamma20", CANONICAL_LINEAR_RANGE_MAX)];
+  for (let y = 0; y < h; y++) {
+    const sy = (y + 0.5) * (height / h) - 0.5;
+    const top = Math.floor(sy), bottom = Math.min(height - 1, top + 1);
+    const fy = sy - top;
+    for (let x = 0; x < w; x++) {
+      const sx = (x + 0.5) * (width / w) - 0.5;
+      const left = Math.floor(sx), right = Math.min(width - 1, left + 1);
+      const fx = sx - left;
+      for (let c = 0; c < 3; c++) {
+        const a = (top * width + left) * 3 + c, b = (bottom * width + left) * 3 + c;
+        const dx = (right - left) * 3;
+        data[(y * w + x) * 3 + c] =
+          (read(a) * (1 - fx) + read(a + dx) * fx) * (1 - fy) +
+          (read(b) * (1 - fx) + read(b + dx) * fx) * fy;
+      }
+    }
+  }
+  return result;
 }

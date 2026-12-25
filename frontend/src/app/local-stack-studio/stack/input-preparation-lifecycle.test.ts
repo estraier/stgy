@@ -38,6 +38,7 @@ function setup() {
   const controls = { mode: "average", failCanonicalOnce: false, failMetadataOnce: false };
   let firstCanonicalGate: ReturnType<typeof deferred<void>> | null = null;
   const context = vm.createContext({
+    PREVIEW_TARGET_PIXELS: 1_000_000,
     inputSelectionGeneration: 0,
     inputPreparation: null,
     currentCanonicalSession: null,
@@ -112,12 +113,13 @@ test("INPUT starts metadata and Canonical preparation without Process and Proces
   state.blockCanonical();
   const files = [{ name: "b.tif" }, { name: "a.tif" }];
   state.start(files);
-  await state.preparation().metadataPromise;
+  await state.context.inputPreparation.firstInfo;
   const pending = state.use(files, files.slice().reverse(), [{}, {}]);
   await Promise.resolve();
-  expect(state.metaCalls).toEqual([["a.tif"], ["b.tif"]]);
+  expect(state.metaCalls).toEqual([["a.tif"]]);
   state.releaseCanonical();
   const session = await pending;
+  expect(state.metaCalls).toEqual([["a.tif"], ["b.tif"]]);
   await state.preparation().promise;
   expect(state.canonicalCalls).toEqual([["a.tif"], ["a.tif", "b.tif"], ["a.tif", "b.tif"]]);
   expect(session).toBe(state.context.currentCanonicalSession);

@@ -8,7 +8,7 @@ locale: en-US
 content:<<____EOF____
 # Using Local Stack Studio
 
-This is the help page for Local Stack Studio. It explains how to select images, align and merge them, use the settings of each Merge method (including STF Postprocess and Manual gate), adjust tone, and save the result.
+Learn how to review and edit individual images, align and merge them, adjust STF Postprocess and Manual gate settings, and download your images.
 
 <!TOC!>
 
@@ -16,7 +16,7 @@ This is the help page for Local Stack Studio. It explains how to select images, 
 
 Local Stack Studio (LSS) is a web application for combining multiple photographs into a single image. You can reduce noise using several shots of the same subject, create HDR images from photographs with different exposures, or perform Focus Stacking on photographs focused at different distances. It also provides simple averaging, median merging, aperture-weighted merging, Panorama stitching for a wider field of view, and Tile modes that arrange several images vertically or horizontally.
 
-LSS prepares input images, performs alignment and merging, adjusts tone, and generates final images in the browser. After merging, you can make quick Tone adjustments, or click “Edit” to open the [same image editor as Local Image Studio](/posts/0000000000010051) for cropping, white balance, more detailed tone and color adjustments, filters, text, and other editing.
+LSS prepares input images, performs alignment and merging, adjusts tone, and generates final images in the browser. On both input and result tabs, you can make quick Tone adjustments, or click “Edit” to open the [same image editor as Local Image Studio](/posts/0000000000010051) for cropping, white balance, more detailed tone and color adjustments, filters, text, and other editing.
 
 Results are not saved automatically when you close the page. Save any image you need with “Download” before leaving. Processing many high-resolution images can use a large amount of memory and browser temporary storage.
 
@@ -24,19 +24,33 @@ Results are not saved automatically when you close the page. Save any image you 
 
 ## Basic usage
 
-Open [Local Stack Studio](/local-stack-studio). The page shows “Input”, “Merge”, and “Alignment”. Click “Choose files” to select images, or drag and drop them onto the page. Selecting files also starts input preparation in the background: LSS reads image information, develops RAW images where necessary, and prepares reusable image data. This preparation has no separate status message in the Input field, and you can keep adjusting settings while it runs.
+Open [Local Stack Studio](/local-stack-studio) and click “Choose files” under “Input”, or drag images onto the page. Numbered tabs appear below “Usage”. LSS gives the first image priority and displays tab 1 as soon as its preview is ready, while the other images are still being prepared.
 
-Choose a Merge method and its Options, then an Alignment method. “Auto” normally selects a suitable alignment for the chosen Merge. Click “Process” to align and merge the images. If background input preparation is still running, Process waits for the same work rather than starting it again.
+Select a number to inspect the image before alignment and merging. You can edit each input separately. **Click “Apply” on each input tab whose edits you want to use in the merge.**
 
-When processing finishes, LSS displays a preview and eight Tone sliders: Exposure, Midtone, Contrast, Shadow, Highlight, Clarity, Saturation, and Vibrance. Adjust these as needed, or click “Edit” to open the detailed image editor.
+Choose a “Merge” method and an “Alignment” setting. “Auto” works well in most cases. Click “Process” to switch to the “Result” tab. LSS reuses prepared input data and displays the merged image when processing finishes. Switch between the numbered tabs and “Result” to compare the images.
 
-Finally, select JPEG, WebP, TIFF-8, or TIFF-16 and an available output size: Full-size, 16MP, 8MP, 4MP, 2MP, or 1MP. Click “Download” to generate and save the image on your device.
+Select the tab you want to save, choose the output format and size, and click “Download”. You can edit and download a single input without clicking “Apply” or “Process”.
 
 ## Input images
 
 LSS can read JPEG, PNG, WebP, TIFF, and many digital-camera RAW formats. Supported RAW formats include common formats such as DNG, CR2, CR3, NEF, ARW, RW2, ORF, RAF, PEF, SRW, and X3F. RAW images are automatically developed inside LSS, so you normally do not need to convert them to JPEG or TIFF in another application first.
 
 When you select multiple files, LSS sorts them in natural filename order before processing. For example, ``image2`` comes before ``image10``. Tile uses this order directly as the layout order, and the same ordering also makes burst sequences and Focus Stacking sets easier to follow.
+
+### Input tabs and Result
+
+Tab numbers follow the natural filename order. The selected tab has a darker background. Input numbers start in black, turn red when you adjust the sliders or use “Edit”, and turn blue when you click “Apply”. Further edits turn the number red again. Each tab retains its own edits when you switch tabs.
+
+Click “Info” on an input tab to check that file’s dimensions and available camera settings. On “Result”, you can also inspect the inputs used in the merge, output details, processing settings, and timings.
+
+### Apply and Reset
+
+If only the third image is too dark, open tab 3, adjust Exposure, and click “Apply”. The next time you click “Process”, LSS uses the brighter image. If the number is red when you click “Process”, LSS uses the last applied version or the original input if you have never applied changes. “Apply” uses the full resolution regardless of the download size. Click “Process” again to update an existing result.
+
+On an input tab, “Reset” discards pending edits and returns to the last applied version or, if there is none, the image as loaded. **“Apply” leaves the original file on your device unchanged.** To recover the original after applying edits, select the files again. This clears edits on all tabs and the merged result, so download any images you want to keep first.
+
+On “Result”, “Reset” undoes edits made after the last merge and restores the image produced by “Process”. It leaves input edits intact. Running “Process” again replaces the result.
 
 Images with different dimensions can still be processed, but the selected Alignment may crop, rescale, or add margins to them. Merging is most stable when the photographs were taken under similar conditions and with the same angle of view.
 
@@ -68,6 +82,8 @@ With one input, both HDR submodes create three dark, medium, and bright material
 
 “STF” (aperture-weighted stacking) combines images taken at different f-numbers. It uses the aperture information and a circle-of-confusion-based weighting profile rather than ordinary equal-weight blending. When f-numbers are unavailable, leave Frame generation Off: the real-image merge falls back to equal weights. Different real frames with usable f-numbers should represent distinct aperture settings.
 
+If several files have exactly the same EXIF f-number, STF uses only the first one in the original selection order, before sorting by filename. The other files remain available on their input tabs.
+
 #### Photographing STF source images
 
 If your camera offers aperture bracketing, which takes a burst of photographs at different f-numbers, that is the most reliable way to capture material for STF. Choose relatively small steps, such as 1/3, 1/2, or 2/3 stop, and take a bracket of around seven frames. Smaller aperture steps produce smaller steps in the bokeh gradient, while more frames widen the transition range and strengthen the pseudo-STF effect.
@@ -86,17 +102,27 @@ I recommend a seven-frame exposure bracket with 2/3-stop increments. Before taki
 
 “Postprocess” is None by default. Choose `Blur (weak/medium/strong)` to add graded background blur while protecting the detected main subject. `Restore` uses a selected real image to restore the protected, sharp subject area; **Restore alone does not add blur**. `Restore+B(w)`, `Restore+B(m)`, and `Restore+B(s)` combine subject restoration with weak, medium, or strong blur. `Gate (blur)` and `Gate (restore)` display the corresponding protection masks for checking boundaries, rather than a normally rendered photograph.
 
-For regular Postprocess modes such as Blur, Restore, and Gate, “Subject area” controls the assumed proportion of the principal subject; the default is 30%. Open “Tune” for “Gaussian”, “Gap guard”, “Area guard”, “Sigmoid”, and “Manual gate”. Gaussian smooths the confidence map, Gap guard fills small gaps, and Area guard adjusts area-based protection; each offers Off, Weak, Medium, and Strong (default Medium). Sigmoid controls mask shaping (Off, 25%, 50%, 75%, 100%, 150%, 200%, 250%, 300%; default 75%). It first moves the median confidence toward 0.5 in proportion to the selected strength, up to 100%; above 100%, only the sigmoid slope increases. For Restore variants with multiple inputs, “Reference frame” appears in Tune: use Auto or choose `1 (widest)` through the last frame `(narrowest)`. If an eye is closed or the automatically chosen reference is otherwise unsuitable, select another real frame.
+Use “Gate (blur)” to check which areas are protected from additional blur. White indicates stronger protection. In “Gate (restore)”, white indicates a higher proportion of the reference image. Restore looks for connected regions of at least 512 pixels with a replacement fraction of 0.98 or higher. It keeps the fraction unchanged within 16 pixels of these regions, tapers it to zero at 96 pixels, then smooths the boundary. This limits restoration of small isolated spots in the background.
+
+“Subject area” estimates how much of the frame the subject occupies. Choose 10% to 90% in five-point steps. The default is 30%. Increase it if too little of the subject is protected or decrease it if protection extends into the background.
+
+Under “Tune”, “Gaussian” smooths speckles in the confidence map, “Gap guard” fills holes inside the subject, and “Area guard” boosts confidence where protected pixels cluster. Each offers Off, Weak, Medium, and Strong, with Medium as the default. Gap guard favors holes surrounded by sharp detail. High values of the circle of confusion mask (CoC) inside a hole reduce filling to help preserve background visible through gaps between branches.
+
+“Sigmoid” controls how strongly the mask separates protected and unprotected areas. The default is 70%. Choose Off, 10% through 100% in ten-point steps, 150%, 200%, 250%, or 300%. Up to 100%, the adjustment moves median confidence toward 0.5 and adjusts the curve’s slope. Above 100%, only the slope increases.
+
+For Restore modes with multiple inputs, “Reference frame” selects the photograph used for replacement. Auto chooses the frame nearest the midpoint in aperture stops, such as f/4 for a range from f/2 to f/8. Manual choices number the frames used in the merge from the widest aperture to the narrowest. These numbers can differ from the input tab numbers.
+
+The “EXP” modes display intermediate maps. The 16MP and 1MP sharpness maps show fine and coarse detail. W-sobel shows local changes in sharpness. “EXP (raw ratio)” combines these measures. “EXP (CoC)” compares the root mean square and geometric mean of sharpness across apertures and accounts for low texture. Brighter areas tend to receive less protection. “EXP (raw / CoC)” shows confidence before manual adjustments and hole filling. “EXP (Gap support)” shows where surrounding confidence favors filling holes.
 
 #### Manual gate and Smart brush
 
 Under STF Postprocess, open “Tune” and set “Manual gate” to `Edit` to display the aligned reference image and paint protection. The red `+` pen protects an area; the blue `−` pen removes protection; the eraser resets painted areas. Choose the radius directly from `R 0.1%`, `0.2%`, `0.5%`, `1%`, `2%`, `4%`, or `8%` (default R 2%, relative to the image diagonal). “Undo”, “Redo”, and “Clear all” manage strokes.
 
-The “Smart” switch beside the radius selector is **Off by default**. When On, it applies the adopted Sliding-window Smart brush to the red and blue pens, selecting colors and textures based on already painted parts of the **current stroke**. The eraser remains a normal brush. Smart is intended to reduce accidental painting across boundaries, but inspect the result, particularly where the subject and background have similar colors.
+The “Smart” switch beside the radius selector is **Off by default**. When On, it applies the sliding-window Smart brush to the red and blue pens, selecting colors and textures based on already painted parts of the **current stroke**. The eraser remains a normal brush. Smart is intended to reduce accidental painting across boundaries, but inspect the result, particularly where the subject and background have similar colors.
 
 Below the reference image are two icon-only controls: Exposure (−4 to +4 EV) and Clarity (−100 to +100). They immediately change the **editor's reference display**, and subsequent Smart brush strokes use the adjusted display colors. They do not directly change the merged image, previously committed strokes, or the final Tone settings. Changing STF Postprocess parameters or the Restore reference does not by itself erase completed strokes; changing input images or alignment may invalidate them.
 
-After painting, select `Weak`, `Medium`, `Strong`, or `Dominant` to apply the Manual gate. At the centers of red strokes, Weak, Medium, and Strong raise the confidence to powers 1/2, 1/4, and 1/6, then add 0.02, 0.05, and 0.10 respectively. At blue centers they use powers 2, 4, and 6, then subtract 0.02, 0.05, and 0.10 respectively. Results are clamped to [0,1], with smoothly reduced offsets at feathered brush edges; unpainted areas remain unchanged. `Dominant` uses the manual protection mask directly instead of the automatic Sobel-based ratio. If you click Process while Manual gate is still `Edit`, LSS switches it to Medium automatically.
+After painting, choose Weak, Medium, or Strong under “Manual gate” and click “Process”. Red raises low confidence and blue lowers high confidence symmetrically. At Medium, a solid stroke changes a confidence of 0.5 to about 0.89 with red or 0.11 with blue. Clicking “Process” while still in Edit selects Medium. Dominant uses the painted mask directly and skips Gap guard and Area guard. Unpainted areas start at 0.5, so mark both the areas to protect and the areas to blur.
 
 ### Focus
 
@@ -108,7 +134,7 @@ The “Softness” option sets the smoothness of transitions between focused reg
 
 “Panorama” stitches two or more overlapping photographs into a wider view. It estimates image correspondences and camera geometry internally, so the separate Alignment setting is disabled.
 
-The Panorama Options are “Downscale”, “FoV”, and “Finish”. “Downscale” defaults to 24MP; choose None or 4MP, 6MP, 8MP, 12MP, 16MP, 24MP, 32MP, 48MP, or 64MP as an approximate pixel-count target. This is not a strict output-size limit. “FoV” selects the field-of-view input: `EXIF` (default), `Estimate`, or a manually specified 20°–120° in 5° steps. “Finish” defaults to `Trim`, which crops to a large rectangle covered by real photographs. `Fill` keeps the projection bounds and extends adjacent real image colors into uncovered margins.
+The Panorama settings are “Downscale”, “FoV”, and “Finish”. “Downscale” defaults to 24MP; choose None or 4MP, 6MP, 8MP, 12MP, 16MP, 24MP, 32MP, 48MP, or 64MP as an approximate pixel-count target. This is not a strict output-size limit. “FoV” selects the field-of-view input: `EXIF` (default), `Estimate`, or a manually specified 20°–120° in 5° steps. “Finish” defaults to `Trim`, which crops to a large rectangle covered by real photographs. `Fill` keeps the projection bounds and extends adjacent real image colors into uncovered margins.
 
 Trim uses OpenCV camera geometry and the estimated effective crop ratio of the low-resolution GraphCut seams to target approximately the *cropped* size. Fill targets the full spherical projection. The result is not resized again merely to satisfy the selected Downscale value. Uncovered regions are determined from source-image coverage, not by assuming black pixels are empty. Panorama works best with sufficient overlap and visible detail; stitching can fail when correspondences cannot be found or parallax is large.
 
@@ -138,9 +164,9 @@ Make adjacent photographs overlap by roughly half the frame. Ideally, a subject 
 
 When using Content match, if image sizes differ, LSS first center-crops them to a size that can be handled in common and then performs alignment. Automatic alignment can fail with very different fields of view, extreme subject movement, or images with little texture. In that case, try another Alignment method or make the compositions more consistent beforehand.
 
-## Tone adjustments after merging
+## Tone adjustments for inputs and results
 
-After Process completes, eight Tone adjustments appear below the merged result. These adjustments are applied to the final image.
+Each tab has eight sliders below the preview. Adjustments affect only the current tab and are included when you download it.
 
 “Exposure” adjusts overall exposure in EV. “Midtone” mainly changes the brightness of middle tones, and “Contrast” strengthens or weakens the difference between dark and bright regions. “Shadow” mainly adjusts dark areas and “Highlight” mainly adjusts bright areas.
 
@@ -152,15 +178,15 @@ These Tone controls are intended for quick finishing. If you need more editing f
 
 ## Using the image editor with Edit
 
-Click “Edit” to generate the current merged result at full size and open the same image editor used by LIS. If you changed Exposure, Midtone, Contrast, or other LSS Tone settings before clicking “Edit”, the image passed to the editor includes those Tone adjustments.
+Click “Edit” to open the current tab’s full-size image in the same editor as LIS. The editor receives the image with your current Tone adjustments applied.
 
 In the image editor, you can use White balance, Tone, Tone curve, Color, Mixer, Filter, Crop, Text, Draw, Mosaic, Vignette, Denoise, Defringe, Resize, Sharpen, and other features. See [Using Local Image Studio](/posts/0000000000010051) for detailed instructions.
 
-When you click “Finish” in the editor, the edited image replaces the merged result in LSS. At that point, LSS's quick Tone sliders return to 0 because the Tone adjustments made before Edit have already been applied to the image. If you cancel editing, LSS returns to the original merged result.
+Click “Finish” to return the edited image to the same tab. The sliders return to zero because the image already includes the Tone adjustments. To use an edited input in the merge, click “Apply” after returning to LSS. Canceling leaves the tab as it was before you clicked “Edit”.
 
 ## Preview and full-size checking
 
-The merged result is first displayed as a preview that fits on the screen. Click a point in the preview to open a full-size view centered on that point. With high-resolution results, generating the full-size view may take a little time.
+Both inputs and results appear as previews sized to fit the screen. Click a point in the preview to open the full-size view centered there. High-resolution images may take a moment to open.
 
 Drag the full-size view to move to the area you want to inspect. Close it with the “×” at the upper right, by clicking the background, or by pressing Esc. Before Download, use the full-size view to check Focus Stacking boundaries, HDR halos or ghosts, fine detail in median merging, noise, sharpening, and similar issues.
 
@@ -170,13 +196,13 @@ LSS can save JPEG, WebP, TIFF-8, and TIFF-16.
 
 JPEG has broad compatibility and is convenient when photographs will be used in other applications. WebP can produce small files for web use. TIFF-8 is an 8-bit/channel TIFF and is better suited than JPEG or WebP when you plan further processing. TIFF-16 uses 16 bits/channel and is appropriate when you want to preserve more of LSS's internal tonal information before passing the image to another editor.
 
-LSS automatically determines the output color space from the ICC profiles and color spaces of the input images. If all inputs can be treated as sRGB, the output uses sRGB. If the inputs include other wide-gamut images, Display P3 is used for output.
+LSS selects the output color space automatically. An input tab uses that image’s color information. For “Result”, LSS uses sRGB if all images in the merge can be treated as sRGB and Display P3 if the merge includes wide-gamut images.
 
-Under “Output size”, LSS shows Full-size and, when at or below the merged result’s pixel count, 16MP, 8MP, 4MP, 2MP, and 1MP. For example, with a 12-megapixel merged result, 16MP is not shown and you can choose 8MP or below. When reducing the image, LSS preserves the aspect ratio, targets the selected pixel count, and applies sharpening intended to refine the reduced-size result.
+Under “Output size”, LSS shows Full-Size and, when at or below the current image’s pixel count, 16MP, 8MP, 4MP, 2MP, and 1MP. For example, with a 12-megapixel image, 16MP is not shown and you can choose 8MP or below. When reducing the image, LSS preserves the aspect ratio, targets the selected pixel count, and applies sharpening intended to refine the reduced-size result.
 
 ## Preparing source images for merging
 
-LSS merge quality depends strongly on how the source images were captured. For Blend, Median, HDR, and Focus, keep the composition as consistent as possible. A tripod is helpful when available, although Content match can often correct small handheld shifts.
+LSS merge quality depends strongly on how the source images were captured. For Blend, Denoise, HDR, and Focus, keep the composition as consistent as possible. A tripod is helpful when available, although Content match can often correct small handheld shifts.
 
 HDR uses photographs with different brightness levels, but composition and subject state should remain as consistent as possible. If leaves, waves, people, cars, or other objects move substantially between exposures, ghosts or unnatural boundaries may appear.
 
@@ -184,11 +210,13 @@ For Focus Stacking, keep exposure and composition as fixed as possible and chang
 
 For Panorama, give adjacent photographs sufficient overlap and, when possible, rotate the camera from nearly the same position. If the camera position moves while nearby subjects occupy much of the frame, parallax can make seams difficult to align.
 
-Moving subjects also affect noise reduction with Blend and Median. With averaging, moving objects tend to remain as translucent ghosts; with median merging, some moving objects may disappear. Check the final image to make sure the result matches your intention.
+Moving subjects also affect noise reduction with Blend and Denoise. With averaging, moving objects tend to remain as translucent ghosts; with median merging, some moving objects may disappear. Check the final image to make sure the result matches your intention.
 
 ## Processing time and browser temporary storage
 
 Because LSS handles high-resolution images at full size, processing time and memory requirements vary with input count, pixel count, and Merge method. Input selection starts Canonical image preparation in the background, including RAW development when needed. This operation is deliberately silent in the Input field. Process and STF Manual gate Edit can reuse the prepared input data; selecting different input files cancels or discards work belonging to the old selection. Input preparation does not pre-run Alignment, Optical Flow, or merging.
+
+LSS temporarily caches previews of inputs you have viewed to speed up tab switching. When you return to a tab, the image may appear a moment before the sliders and “Edit” become available.
 
 Denoise, Focus, HDR, STF, and similar modes may store intermediate data in browser temporary storage. STF can also cache expensive sharpness and Optical Flow analysis for reuse under matching conditions. Panorama loads its own OpenCV stitching module and may require substantial memory. A first RAW operation can take longer while the decoder or processing modules are loaded.
 
@@ -198,5 +226,5 @@ If processing runs out of browser memory or temporary storage, try fewer or smal
 
 Local Stack Studio does not automatically upload merged images to STGY's image storage. “Download” saves an image file on your own device.
 
-Merged results, Tone adjustments, and images edited through Edit are not retained if you reload or close the page. After checking the final result, choose the format and size you need and Download it.
+Reloading or closing the page discards applied inputs, pending edits, and the merged result. For each image you want to keep, open its tab, choose a format and size, and click “Download”.
 ____EOF____

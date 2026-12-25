@@ -52,12 +52,22 @@ export class CanonicalInputWorkerClient implements CanonicalTaskExecutor {
   } | null = null;
   private nextRequestId = 1;
 
-  constructor(url: URL, private readonly onProgress?: (message: string) => void) {
+  constructor(url: URL, private readonly onProgress?: (message: string) => void,
+    private readonly firstPreview?: {
+      pixels: number;
+      show: (preview: import("./input-preview").DirectPreview) => Promise<void>;
+    }) {
     this.worker = new Worker(url);
     this.worker.onmessage = (event: MessageEvent<CanonicalInputWorkerResponse>) => {
       const message = event.data;
       const pending = this.pending;
       if (!pending || message?.requestId !== pending.requestId) return;
+      if (message.type === "preview") {
+        const resume = () => { message.ack.postMessage(true); message.ack.close(); };
+        // Preview is optional. A failed display must never stall the write.
+        void Promise.resolve().then(() => this.firstPreview?.show(message.preview)).then(resume, resume);
+        return;
+      }
       if (message.type === "progress") {
         pending.progress?.(message.message);
         return;
@@ -94,6 +104,7 @@ export class CanonicalInputWorkerClient implements CanonicalTaskExecutor {
       sessionId,
       imageIndex: task.imageIndex,
       file: task.file,
+      previewPixels: this.firstPreview?.pixels,
       inputInfo: {
         width: task.inputInfo.width,
         height: task.inputInfo.height,

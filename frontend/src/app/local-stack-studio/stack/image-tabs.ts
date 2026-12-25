@@ -1,5 +1,5 @@
 export function createImageTabs<T>(
-  load: (file: File, signal: AbortSignal) => Promise<T>,
+  load: (file: File, signal: AbortSignal, reveal: () => void) => Promise<T>,
   paint: (file: File, preview: T) => void,
   leave: () => void,
   showResult: () => void,
@@ -43,14 +43,22 @@ export function createImageTabs<T>(
     }
     lastInput = index;
     const { signal } = request = new AbortController();
-    void load(files[index], signal).then(preview => {
+    const reveal = () => {
       if (signal.aborted) return;
-      paint(files[index], preview);
       message.hidden = true;
       result.hidden = false;
       source.hidden = true;
+    };
+    void load(files[index], signal, reveal).then(preview => {
+      if (signal.aborted) return;
+      paint(files[index], preview);
+      reveal();
     }).catch(error => {
-      if (!signal.aborted) message.textContent = error instanceof Error ? error.message : String(error);
+      if (signal.aborted) return;
+      result.hidden = true;
+      source.hidden = false;
+      message.hidden = false;
+      message.textContent = error instanceof Error ? error.message : String(error);
     });
   }
 
@@ -71,7 +79,7 @@ export function createImageTabs<T>(
     button.setAttribute("aria-controls", panel.id);
     button.title = title;
     button.textContent = label;
-    button.className = "min-w-9 shrink-0 rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium hover:bg-gray-200" +
+    button.className = "min-w-9 shrink-0 rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium hover:bg-gray-200 aria-selected:bg-gray-200" +
       (index === files.length ? " ml-2" : "");
     button.onclick = () => {
       if (active !== index || (!source.hidden && resultState !== "pending")) select(index);
